@@ -1,0 +1,792 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>Nano-Skydive Startup Launch MG Stage</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: #040711;
+    color: #f8fafc;
+    font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono {
+    font-family: "Cascadia Code", "Consolas", "JetBrains Mono", monospace;
+  }
+  #stage {
+    position: relative;
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 42%, #0b132b 0%, #050814 58%, #02040a 100%);
+  }
+  #bg-canvas, #fg-canvas {
+    position: absolute;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    pointer-events: none;
+  }
+  #bg-canvas { z-index: 1; }
+  #fg-canvas { z-index: 30; }
+
+  /* Top Startup Telemetry Bar */
+  .topbar {
+    position: absolute;
+    top: 34px;
+    left: 64px;
+    right: 64px;
+    height: 52px;
+    z-index: 25;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .brand-pill {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 20px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(56, 189, 248, 0.32);
+    box-shadow: 0 0 28px rgba(56, 189, 248, 0.14);
+  }
+  .brand-dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #38bdf8;
+    box-shadow: 0 0 14px #38bdf8;
+  }
+  .brand-name {
+    font-weight: 800;
+    letter-spacing: 1.5px;
+    font-size: 17px;
+    color: #f8fafc;
+  }
+  .chapter-tag {
+    font-size: 14px;
+    color: #38bdf8;
+    padding-left: 12px;
+    border-left: 1px solid rgba(148, 163, 184, 0.28);
+    letter-spacing: 1px;
+  }
+  .telemetry-right {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .tele-badge {
+    padding: 8px 16px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.68);
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    font-size: 13px;
+    color: #94a3b8;
+    letter-spacing: 0.8px;
+  }
+  .tele-badge strong { color: #e2e8f0; }
+
+  /* Scene Containers */
+  .scene {
+    position: absolute;
+    inset: 102px 64px 118px 64px;
+    z-index: 10;
+    display: none;
+    perspective: 1400px;
+  }
+  .glass-card {
+    background: linear-gradient(145deg, rgba(15, 23, 42, 0.84), rgba(9, 14, 28, 0.92));
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 26px;
+    box-shadow: 0 28px 70px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  /* Subtitle Cinema Pill */
+  .subtitle-wrap {
+    position: absolute;
+    bottom: 34px;
+    left: 0;
+    right: 0;
+    z-index: 28;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  .subtitle-pill {
+    padding: 13px 34px;
+    border-radius: 999px;
+    background: rgba(7, 11, 22, 0.86);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.6);
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: 0.6px;
+    color: #f1f5f9;
+  }
+  .progress-track {
+    width: 560px;
+    height: 4px;
+    border-radius: 99px;
+    background: rgba(148, 163, 184, 0.18);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #38bdf8, #818cf8, #10b981);
+    box-shadow: 0 0 14px #38bdf8;
+  }
+
+  /* Gradient Headline Utility */
+  .grad-cyan {
+    background: linear-gradient(95deg, #ffffff 0%, #7dd3fc 45%, #818cf8 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .grad-emerald {
+    background: linear-gradient(95deg, #6ee7b7 0%, #38bdf8 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="bg-canvas" width="1920" height="1080"></canvas>
+
+  <!-- Top Telemetry Bar -->
+  <div class="topbar">
+    <div class="brand-pill">
+      <div class="brand-dot" id="top-dot"></div>
+      <span class="brand-name mono">NANO-SKYDIVE</span>
+      <span class="chapter-tag mono" id="chapter-label">01 // THE &lt;2,000 LOC CHALLENGE</span>
+    </div>
+    <div class="telemetry-right mono">
+      <div class="tele-badge">GRID <strong>0..1000 NORM</strong></div>
+      <div class="tele-badge">VOICE <strong>16k/24k PCM</strong></div>
+      <div class="tele-badge">SOURCE <strong>1,960 LOC · MIT</strong></div>
+    </div>
+  </div>
+
+  <!-- SCENE 1: HOOK & 1,960 LOC REVEAL -->
+  <div class="scene" id="scene-hook">
+    <!-- Closed Blackbox Card -->
+    <div id="hook-closed" class="glass-card" style="position:absolute; width:920px; left:436px; top:165px; padding:54px 64px; border-color:rgba(239,68,68,0.45); text-align:center;">
+      <div class="mono" style="display:inline-block; padding:7px 18px; border-radius:999px; background:rgba(239,68,68,0.16); color:#fca5a5; border:1px solid rgba(239,68,68,0.4); font-size:16px; font-weight:700; letter-spacing:1.5px; margin-bottom:24px;">
+        🔒 PROPRIETARY DESKTOP AGENT
+      </div>
+      <div style="font-size:66px; font-weight:900; color:#f8fafc; letter-spacing:-1px; margin-bottom:20px;">
+        惊艳，但<span style="color:#f87171;">闭源黑盒</span>
+      </div>
+      <div style="display:flex; justify-content:center; gap:22px; margin-top:28px;">
+        <div class="mono" style="padding:14px 24px; border-radius:14px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.28); color:#fecaca; font-size:20px;">💸 $200+/mo Tier Lock</div>
+        <div class="mono" style="padding:14px 24px; border-radius:14px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.28); color:#fecaca; font-size:20px;">🧱 Zero Custom Models</div>
+        <div class="mono" style="padding:14px 24px; border-radius:14px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.28); color:#fecaca; font-size:20px;">🚫 Unhackable</div>
+      </div>
+    </div>
+
+    <!-- Open-Source Nano Reveal -->
+    <div id="hook-open" style="position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center;">
+      <div class="mono" style="padding:9px 24px; border-radius:999px; background:rgba(56,189,248,0.14); border:1px solid rgba(56,189,248,0.45); color:#7dd3fc; font-size:18px; font-weight:700; letter-spacing:2px; margin-bottom:22px;">
+        ⚡ OPEN-SOURCE MINIMAL REFERENCE IMPLEMENTATION
+      </div>
+      <div class="grad-cyan" style="font-size:112px; font-weight:900; letter-spacing:-3px; line-height:1.05; margin-bottom:18px;">
+        NANO-SKYDIVE
+      </div>
+      <div style="font-size:32px; color:#cbd5e1; font-weight:500; margin-bottom:40px;">
+        用极简纯 Python，复刻实时语音 + 视觉桌面操控核心闭环
+      </div>
+      <div class="glass-card" style="display:flex; align-items:baseline; gap:26px; padding:28px 58px; border-color:rgba(56,189,248,0.45); box-shadow:0 0 65px rgba(56,189,248,0.2);">
+        <span class="mono grad-emerald" id="loc-counter" style="font-size:92px; font-weight:900; line-height:1;">0</span>
+        <div style="text-align:left;">
+          <div class="mono" style="font-size:26px; font-weight:800; color:#f8fafc;">LINES OF PYTHON</div>
+          <div class="mono" style="font-size:16px; color:#38bdf8; letter-spacing:1px;">STRICT &lt; 2,000 LOC BUDGET · MIT LICENSE</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SCENE 2: FULL-DUPLEX VOICE & FRAME-DIFF STREAM -->
+  <div class="scene" id="scene-duplex">
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:38px; height:100%; align-items:center;">
+      <!-- Left: Full-Duplex Audio Card -->
+      <div id="dup-left" class="glass-card" style="height:760px; padding:44px; display:flex; flex-direction:column; justify-content:space-between; border-color:rgba(99,102,241,0.38);">
+        <div>
+          <div class="mono" style="color:#818cf8; font-size:16px; font-weight:700; letter-spacing:1.5px; margin-bottom:12px;">MODULE 01 // audio.py (128 LOC)</div>
+          <div style="font-size:44px; font-weight:800; margin-bottom:12px;">全双工实时语音 &amp; 秒级打断</div>
+          <div style="font-size:21px; color:#94a3b8; line-height:1.5;">16kHz / 24kHz 原生 PCM 双向流，无需笨重 ASR→LLM→TTS 串联，边说边做。</div>
+        </div>
+        <div style="position:relative; height:340px; border-radius:20px; background:rgba(4,7,17,0.85); border:1px solid rgba(99,102,241,0.28); overflow:hidden;">
+          <canvas id="wave-canvas" width="770" height="340"></canvas>
+          <div id="barge-badge" class="mono" style="position:absolute; top:20px; right:22px; padding:8px 18px; border-radius:999px; background:rgba(16,185,129,0.2); border:1px solid #10b981; color:#6ee7b7; font-size:15px; font-weight:800;">
+            ⚡ BARGE-IN FLUSH &lt; 5ms
+          </div>
+        </div>
+        <div style="display:flex; gap:16px;" class="mono">
+          <div style="flex:1; padding:16px 20px; border-radius:16px; background:rgba(56,189,248,0.09); border:1px solid rgba(56,189,248,0.25);">
+            <div style="font-size:13px; color:#7dd3fc;">GEMINI LIVE API</div>
+            <div style="font-size:20px; font-weight:700; margin-top:4px;">Native Audio + Video</div>
+          </div>
+          <div style="flex:1; padding:16px 20px; border-radius:16px; background:rgba(129,140,248,0.09); border:1px solid rgba(129,140,248,0.25);">
+            <div style="font-size:13px; color:#a5b4fc;">OPENAI REALTIME</div>
+            <div style="font-size:20px; font-weight:700; margin-top:4px;">WebSocket Server VAD</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: DPI-Aware Frame-Diff Vision -->
+      <div id="dup-right" class="glass-card" style="height:760px; padding:44px; display:flex; flex-direction:column; justify-content:space-between; border-color:rgba(56,189,248,0.38);">
+        <div>
+          <div class="mono" style="color:#38bdf8; font-size:16px; font-weight:700; letter-spacing:1.5px; margin-bottom:12px;">MODULE 02 // screen.py (177 LOC)</div>
+          <div style="font-size:44px; font-weight:800; margin-bottom:12px;">高 DPI 帧差去重视觉流</div>
+          <div style="font-size:21px; color:#94a3b8; line-height:1.5;">Per-Monitor DPI v2 物理像素 1:1 对齐；64×36 极速帧差门控，静止画面 0 Token 消耗。</div>
+        </div>
+        <div id="frame-slots" style="display:flex; flex-direction:column; gap:16px;">
+          <div class="f-row" style="display:flex; align-items:center; justify-content:space-between; padding:20px 24px; border-radius:16px; background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.45);">
+            <span class="mono" style="font-size:19px; font-weight:700; color:#e0f2fe;">Frame #01 · UI Window Opened</span>
+            <span class="mono" style="padding:6px 14px; border-radius:8px; background:#0284c7; color:#fff; font-weight:700;">Δ = 21.4 → STREAM JPEG</span>
+          </div>
+          <div class="f-row" style="display:flex; align-items:center; justify-content:space-between; padding:20px 24px; border-radius:16px; background:rgba(15,23,42,0.65); border:1px solid rgba(148,163,184,0.18);">
+            <span class="mono" style="font-size:19px; color:#94a3b8;">Frame #02 · Static Desktop</span>
+            <span class="mono" style="padding:6px 14px; border-radius:8px; background:rgba(148,163,184,0.16); color:#94a3b8;">Δ = 0.2 → SKIPPED (0 Tokens)</span>
+          </div>
+          <div class="f-row" style="display:flex; align-items:center; justify-content:space-between; padding:20px 24px; border-radius:16px; background:rgba(15,23,42,0.65); border:1px solid rgba(148,163,184,0.18);">
+            <span class="mono" style="font-size:19px; color:#94a3b8;">Frame #03 · Static Desktop</span>
+            <span class="mono" style="padding:6px 14px; border-radius:8px; background:rgba(148,163,184,0.16); color:#94a3b8;">Δ = 0.1 → SKIPPED (0 Tokens)</span>
+          </div>
+          <div class="f-row" style="display:flex; align-items:center; justify-content:space-between; padding:20px 24px; border-radius:16px; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.45);">
+            <span class="mono" style="font-size:19px; font-weight:700; color:#d1fae5;">Frame #04 · Dialog Popped Up</span>
+            <span class="mono" style="padding:6px 14px; border-radius:8px; background:#059669; color:#fff; font-weight:700;">Δ = 16.8 → STREAM JPEG</span>
+          </div>
+        </div>
+        <div class="mono" style="padding:18px 24px; border-radius:16px; background:rgba(4,7,17,0.75); border:1px solid rgba(56,189,248,0.22); color:#7dd3fc; font-size:17px;">
+          CoordinateMapper: <strong>[0..1000, 0..1000]</strong> ⇄ Multi-Monitor Physical Pixels (125% / 150% / 200% DPI)
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SCENE 3: FAST + ACCURATE DUAL-BRAIN ARCHITECTURE -->
+  <div class="scene" id="scene-dual_brain">
+    <div style="display:flex; flex-direction:column; height:100%; justify-content:space-between;">
+      <div style="text-align:center;">
+        <div class="mono" style="color:#38bdf8; font-size:17px; font-weight:700; letter-spacing:2px; margin-bottom:10px;">KILLER INNOVATION // FAST + ACCURATE ARCHITECTURE</div>
+        <div style="font-size:56px; font-weight:900;" class="grad-cyan">System 1 实时快脑 × System 2 高清准脑</div>
+      </div>
+
+      <div style="display:grid; grid-template-columns:520px 1fr 560px; gap:26px; align-items:center; height:640px;">
+        <!-- System 1 Card -->
+        <div id="db-s1" class="glass-card" style="height:560px; padding:38px; border-color:rgba(56,189,248,0.45); display:flex; flex-direction:column; justify-content:space-between;">
+          <div>
+            <div class="mono" style="display:inline-block; padding:6px 14px; border-radius:8px; background:rgba(56,189,248,0.18); color:#38bdf8; font-weight:700; font-size:15px; margin-bottom:18px;">SYSTEM 1 · FAST LIVE BRAIN</div>
+            <div style="font-size:34px; font-weight:800; margin-bottom:12px;">听懂意图 · 极速响应</div>
+            <div style="font-size:19px; color:#94a3b8; line-height:1.55;">低延迟音视频流理解上下文、即时语音回复，并输出语义目标描述：</div>
+          </div>
+          <div class="mono" style="padding:22px; border-radius:16px; background:#030610; border:1px solid rgba(56,189,248,0.3); font-size:16px; line-height:1.7; color:#e2e8f0;">
+            <div style="color:#64748b;"># Live Function Call</div>
+            <div><span style="color:#38bdf8;">click</span>(</div>
+            <div>&nbsp;&nbsp;x=<span style="color:#fbbf24;">850</span>, y=<span style="color:#fbbf24;">100</span>,</div>
+            <div>&nbsp;&nbsp;target=<span style="color:#6ee7b7;">"Settings gear icon"</span></div>
+            <div>)</div>
+          </div>
+          <div class="mono" style="color:#7dd3fc; font-size:16px;">⚡ Voice Latency: ~180ms</div>
+        </div>
+
+        <!-- Center System 2 Bridge -->
+        <div id="db-s2" class="glass-card" style="padding:32px 28px; text-align:center; border-color:rgba(16,185,129,0.5); box-shadow:0 0 50px rgba(16,185,129,0.16);">
+          <div class="mono" style="color:#34d399; font-size:14px; font-weight:800; letter-spacing:1.5px; margin-bottom:12px;">SYSTEM 2 · GROUNDER</div>
+          <div style="font-size:28px; font-weight:800; margin-bottom:12px;">按需抓 2K 原图精修</div>
+          <div style="font-size:17px; color:#94a3b8; margin-bottom:22px;">UI-TARS · Qwen2.5-VL · Ollama · Gemini</div>
+          <div class="mono" style="padding:14px; border-radius:12px; background:#030610; border:1px solid rgba(16,185,129,0.35); color:#6ee7b7; font-size:17px; font-weight:700;">
+            (850, 100) ➔ (882, 118)
+          </div>
+        </div>
+
+        <!-- Right High-Res Reticle Lock Viewport -->
+        <div id="db-target" class="glass-card" style="height:560px; padding:28px; border-color:rgba(129,140,248,0.42); position:relative; overflow:hidden; display:flex; flex-direction:column; justify-content:space-between;">
+          <div style="display:flex; align-items:center; justify-content:space-between; padding:12px 18px; border-radius:14px; background:rgba(15,23,42,0.9); border:1px solid rgba(148,163,184,0.2);">
+            <div style="display:flex; gap:8px;">
+              <span style="width:12px;height:12px;border-radius:50%;background:#ef4444;"></span>
+              <span style="width:12px;height:12px;border-radius:50%;background:#f59e0b;"></span>
+              <span style="width:12px;height:12px;border-radius:50%;background:#10b981;"></span>
+            </div>
+            <span class="mono" style="font-size:14px; color:#94a3b8;">Workspace — Settings Toolbar (2560×1600)</span>
+            <div id="gear-btn" style="width:38px; height:38px; border-radius:10px; background:rgba(56,189,248,0.18); border:1px solid rgba(56,189,248,0.55); display:flex; align-items:center; justify-content:center; font-size:20px;">⚙️</div>
+          </div>
+          <canvas id="reticle-canvas" width="502" height="390" style="border-radius:16px; background:#050914;"></canvas>
+          <div class="mono" id="lock-status" style="text-align:center; padding:10px; border-radius:10px; background:rgba(16,185,129,0.15); border:1px solid rgba(16,185,129,0.4); color:#6ee7b7; font-weight:700; font-size:16px;">
+            🎯 PIXEL-ACCURATE GROUNDING LOCKED: (882, 118)
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SCENE 4: TUTOR OVERLAY & WDA_EXCLUDEFROMCAPTURE -->
+  <div class="scene" id="scene-tutor_hud">
+    <div id="hud-mockup" style="position:relative; width:100%; height:100%; border-radius:28px; background:#070d1c; overflow:hidden; border:3px solid #10b981; box-shadow:0 0 60px rgba(16,185,129,0.28), inset 0 0 55px rgba(16,185,129,0.18);">
+      <!-- Simulated Floating Skydive Pill -->
+      <div class="mono" style="position:absolute; top:22px; left:50%; transform:translateX(-50%); padding:10px 28px; border-radius:999px; background:rgba(15,23,42,0.92); border:1.5px solid #10b981; color:#f8fafc; font-size:16px; font-weight:700; display:flex; align-items:center; gap:12px; z-index:5;">
+        <span style="width:10px;height:10px;border-radius:50%;background:#10b981;box-shadow:0 0 10px #10b981;"></span>
+        Nano-Skydive · GUIDING (Tutor Mode) &nbsp;&nbsp;[Esc×2 Stop | F9 Pause]
+      </div>
+
+      <!-- Simulated App UI Inside Desktop -->
+      <div style="display:grid; grid-template-columns:340px 1fr; gap:28px; padding:92px 48px 44px 48px; height:100%;">
+        <div class="glass-card" style="padding:28px; background:rgba(15,23,42,0.65);">
+          <div class="mono" style="font-size:14px; color:#64748b; margin-bottom:18px;">NAVIGATION</div>
+          <div style="padding:14px 18px; border-radius:12px; color:#94a3b8; font-size:18px; margin-bottom:10px;">📊 Overview Dashboard</div>
+          <div style="padding:14px 18px; border-radius:12px; background:rgba(56,189,248,0.12); color:#e2e8f0; font-weight:700; font-size:18px; margin-bottom:10px;">⚡ Live Agent Settings</div>
+          <div style="padding:14px 18px; border-radius:12px; color:#94a3b8; font-size:18px; margin-bottom:10px;">🔑 API Providers</div>
+          <div style="padding:14px 18px; border-radius:12px; color:#94a3b8; font-size:18px;">🛡️ Security Rules</div>
+        </div>
+
+        <div class="glass-card" style="padding:38px; background:rgba(15,23,42,0.65); position:relative;">
+          <div style="font-size:32px; font-weight:800; margin-bottom:10px;">不仅能帮你点，更能画框教你点</div>
+          <div style="font-size:19px; color:#94a3b8; margin-bottom:34px;">100% 操作系统级鼠标穿透（WS_EX_TRANSPARENT），不抢焦点、不挡点击</div>
+
+          <!-- Highlighted Target Area -->
+          <div id="tutor-box" style="position:relative; padding:30px 34px; border-radius:18px; background:rgba(16,185,129,0.08); border:3px solid #10b981; box-shadow:0 0 36px rgba(16,185,129,0.22); margin-bottom:32px;">
+            <div class="mono" style="position:absolute; top:-18px; left:22px; padding:5px 16px; border-radius:8px; background:#064e3b; border:1.5px solid #10b981; color:#ecfdf5; font-size:15px; font-weight:700;">
+              highlight_box() · 第一步：找到实时语音推流开关
+            </div>
+            <div style="display:flex; align-items:center; justify-content:space-between;">
+              <div>
+                <div style="font-size:24px; font-weight:700;">Enable Full-Duplex Voice Stream</div>
+                <div style="font-size:17px; color:#94a3b8; margin-top:6px;">Stream 16kHz PCM audio &amp; live JPEG frames simultaneously</div>
+              </div>
+              <div id="tutor-toggle" style="width:88px; height:46px; border-radius:999px; background:#10b981; padding:5px; display:flex; justify-content:flex-end; align-items:center;">
+                <div style="width:36px; height:36px; border-radius:50%; background:#fff;"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Animated Pointer Caption -->
+          <div id="tutor-ptr" style="position:absolute; right:88px; top:165px; display:flex; align-items:center; gap:12px;">
+            <span style="font-size:40px;">↙️</span>
+            <div class="mono" style="padding:10px 18px; border-radius:12px; background:#0f172a; border:2px solid #10b981; color:#6ee7b7; font-size:16px; font-weight:700; box-shadow:0 12px 30px rgba(0,0,0,0.6);">
+              point_at() · 点击右侧开关即可激活
+            </div>
+          </div>
+
+          <!-- Anti-Self-Capture Geek Callout -->
+          <div style="display:flex; gap:18px; margin-top:24px;" class="mono">
+            <div style="flex:1; padding:18px 22px; border-radius:14px; background:rgba(56,189,248,0.1); border:1px solid rgba(56,189,248,0.35); font-size:16px; color:#bae6fd;">
+              👁️ <strong>人眼可见</strong>：丝滑呼吸边框 + 教学高亮标注
+            </div>
+            <div style="flex:1; padding:18px 22px; border-radius:14px; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.35); font-size:16px; color:#a7f3d0;">
+              👻 <strong>WDA_EXCLUDEFROMCAPTURE</strong>：对 AI 截屏完全隐身，零视觉污染
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SCENE 5: SAFETY GUARD & 8-FILE 1,960 LOC BENTO GRID -->
+  <div class="scene" id="scene-safety_code">
+    <div style="display:grid; grid-template-columns:680px 1fr; gap:36px; height:100%; align-items:center;">
+      <!-- Left: Human-in-the-Loop Safety -->
+      <div class="glass-card" style="height:770px; padding:42px; display:flex; flex-direction:column; justify-content:space-between; border-color:rgba(245,158,11,0.42);">
+        <div>
+          <div class="mono" style="color:#fbbf24; font-size:15px; font-weight:800; letter-spacing:1.5px; margin-bottom:10px;">HUMAN-IN-THE-LOOP // actor.py</div>
+          <div style="font-size:42px; font-weight:900; margin-bottom:10px;">随时接管 · 零失控风险</div>
+          <div style="font-size:19px; color:#94a3b8;">你永远拥有桌面最高控制权，AI 绝不和你抢鼠标。</div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:18px;">
+          <div id="safe-1" style="padding:22px 26px; border-radius:18px; background:rgba(245,158,11,0.12); border:1.5px solid rgba(245,158,11,0.5);">
+            <div class="mono" style="color:#fcd34d; font-size:15px; font-weight:800; margin-bottom:6px;">🖱️ PHYSICAL MOUSE TAKEOVER (&gt;45px)</div>
+            <div style="font-size:22px; font-weight:700;">手一动鼠标 → AI 毫秒级切入 PAUSED 让权</div>
+          </div>
+          <div id="safe-2" style="padding:22px 26px; border-radius:18px; background:rgba(239,68,68,0.13); border:1.5px solid rgba(239,68,68,0.55);">
+            <div class="mono" style="color:#fca5a5; font-size:15px; font-weight:800; margin-bottom:6px;">🛑 DOUBLE-ESC KILL SWITCH (&lt;450ms)</div>
+            <div style="font-size:22px; font-weight:700;">连按两下 Esc → 瞬间清空音频并终止会话</div>
+          </div>
+          <div id="safe-3" style="padding:22px 26px; border-radius:18px; background:rgba(56,189,248,0.11); border:1.5px solid rgba(56,189,248,0.4);">
+            <div class="mono" style="color:#7dd3fc; font-size:15px; font-weight:800; margin-bottom:6px;">🛡️ SENSITIVE GATE &amp; --dry-run</div>
+            <div style="font-size:22px; font-weight:700;">高危热键自动挂起确认 · 支持纯视觉空跑预览</div>
+          </div>
+        </div>
+
+        <div class="mono" style="padding:16px 22px; border-radius:14px; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.4); color:#6ee7b7; font-size:17px; font-weight:700; text-align:center;">
+          ✓ 9 / 9 Automated Pytest Suite Passed (0 Warnings)
+        </div>
+      </div>
+
+      <!-- Right: 8-Module 1,960 LOC Bento Grid -->
+      <div class="glass-card" style="height:770px; padding:42px; display:flex; flex-direction:column; justify-content:space-between; border-color:rgba(56,189,248,0.38);">
+        <div style="display:flex; align-items:flex-end; justify-content:space-between;">
+          <div>
+            <div class="mono" style="color:#38bdf8; font-size:15px; font-weight:800; letter-spacing:1.5px; margin-bottom:8px;">ZERO BLACKBOX ARCHITECTURE</div>
+            <div style="font-size:40px; font-weight:900;">8 个模块 · 半小时读透全部源码</div>
+          </div>
+          <div class="mono grad-emerald" style="font-size:42px; font-weight:900;">1,960 LOC</div>
+        </div>
+
+        <div id="code-bento" style="display:grid; grid-template-columns:1fr 1fr; gap:16px;" class="mono">
+          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(56,189,248,0.32);">
+            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>brain.py</span><span style="color:#38bdf8;">458</span></div>
+            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">Gemini Live · OpenAI Realtime · Demo REPL</div>
+          </div>
+          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(99,102,241,0.32);">
+            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>actor.py</span><span style="color:#818cf8;">348</span></div>
+            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">OS Input · SafetyGuard · Esc×2 &amp; Takeover</div>
+          </div>
+          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(16,185,129,0.32);">
+            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>overlay.py</span><span style="color:#34d399;">323</span></div>
+            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">Click-Through PyQt6 Aura · Tutor Arrows</div>
+          </div>
+          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(56,189,248,0.25);">
+            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>protocol.py</span><span style="color:#7dd3fc;">216</span></div>
+            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">0..1000 Tool Schemas · Config · State</div>
+          </div>
+          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(56,189,248,0.25);">
+            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>main.py</span><span style="color:#7dd3fc;">194</span></div>
+            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">CLI &amp; Qt Main-Thread + Asyncio Runtime</div>
+          </div>
+          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(56,189,248,0.25);">
+            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>screen.py</span><span style="color:#7dd3fc;">177</span></div>
+            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">DPI-Aware mss · Frame-Diff Deduplication</div>
+          </div>
+          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(99,102,241,0.25);">
+            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>audio.py</span><span style="color:#a5b4fc;">128</span></div>
+            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">Full-Duplex PortAudio · &lt;5ms Barge-In</div>
+          </div>
+          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(16,185,129,0.25);">
+            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>grounder.py</span><span style="color:#6ee7b7;">113</span></div>
+            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">System-2 Hi-Res Vision Refiner (+ __init__ 3)</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SCENE 6: STARTUP LAUNCH FINALE & GITHUB CTA -->
+  <div class="scene" id="scene-finale">
+    <div style="height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center;">
+      <div class="mono" style="padding:8px 22px; border-radius:999px; background:rgba(16,185,129,0.15); border:1px solid rgba(16,185,129,0.5); color:#6ee7b7; font-size:17px; font-weight:800; letter-spacing:2px; margin-bottom:20px;">
+        🚀 AVAILABLE NOW · MIT OPEN SOURCE
+      </div>
+      <div class="grad-cyan" style="font-size:104px; font-weight:900; letter-spacing:-2.5px; line-height:1.06; margin-bottom:14px;">
+        🪂 NANO-SKYDIVE
+      </div>
+      <div style="font-size:30px; color:#cbd5e1; margin-bottom:36px;">
+        Your Desktop Now Listens, Sees, Guides, and Acts — in &lt; 2,000 Lines of Python.
+      </div>
+
+      <!-- Live Typing Terminal Card -->
+      <div class="glass-card mono" style="width:1040px; padding:28px 38px; text-align:left; border-color:rgba(56,189,248,0.45); margin-bottom:36px; background:rgba(3,6,15,0.92);">
+        <div style="display:flex; gap:8px; margin-bottom:16px;">
+          <span style="width:12px;height:12px;border-radius:50%;background:#ef4444;"></span>
+          <span style="width:12px;height:12px;border-radius:50%;background:#f59e0b;"></span>
+          <span style="width:12px;height:12px;border-radius:50%;background:#10b981;"></span>
+          <span style="margin-left:10px; font-size:13px; color:#64748b;">PowerShell / bash — Quickstart</span>
+        </div>
+        <div id="term-line-1" style="font-size:21px; color:#e2e8f0; margin-bottom:8px;"></div>
+        <div id="term-line-2" style="font-size:21px; color:#38bdf8; margin-bottom:8px;"></div>
+        <div id="term-line-3" style="font-size:18px; color:#34d399;"></div>
+      </div>
+
+      <!-- GitHub Star CTA Pill -->
+      <div id="gh-cta" style="display:inline-flex; align-items:center; gap:18px; padding:20px 44px; border-radius:999px; background:linear-gradient(90deg, rgba(56,189,248,0.22), rgba(99,102,241,0.25)); border:2px solid #38bdf8; box-shadow:0 0 55px rgba(56,189,248,0.32);">
+        <span style="font-size:32px;">⭐</span>
+        <span class="mono" style="font-size:30px; font-weight:800; color:#ffffff; letter-spacing:0.5px;">
+          github.com/IatomicreactorI/nano-skydive
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <canvas id="fg-canvas" width="1920" height="1080"></canvas>
+
+  <!-- Bottom Cinema Subtitle & Progress -->
+  <div class="subtitle-wrap">
+    <div class="subtitle-pill" id="subtitle-text">Nano-Skydive</div>
+    <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+  </div>
+</div>
+
+<script>
+  const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
+  const easeOutCubic = (x) => 1 - Math.pow(1 - clamp(x), 3);
+  const easeOutBack = (x) => {
+    const t = clamp(x);
+    const c1 = 1.70158, c3 = c1 + 1;
+    return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+  };
+
+  // Pre-seed deterministic particles
+  const PARTICLES = Array.from({ length: 58 }, (_, i) => ({
+    x: (i * 197.3) % 1920,
+    y: (i * 131.7) % 1080,
+    vx: ((i % 7) - 3) * 14,
+    vy: -12 - (i % 5) * 9,
+    r: 1.4 + (i % 4) * 0.9,
+    hue: i % 3 === 0 ? "56,189,248" : (i % 3 === 1 ? "129,140,248" : "16,185,129"),
+  }));
+
+  window.TIMELINE = null;
+
+  function drawBackground(t, accentRgb) {
+    const c = document.getElementById("bg-canvas");
+    const ctx = c.getContext("2d");
+    ctx.clearRect(0, 0, 1920, 1080);
+
+    // Moving volumetric spotlight
+    const gx = 960 + Math.sin(t * 0.7) * 280;
+    const gy = 480 + Math.cos(t * 0.5) * 140;
+    const grad = ctx.createRadialGradient(gx, gy, 30, gx, gy, 760);
+    grad.addColorStop(0, `rgba(${accentRgb}, 0.17)`);
+    grad.addColorStop(1, "rgba(4, 7, 17, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 1920, 1080);
+
+    // Subtle cyber grid
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.055)";
+    ctx.lineWidth = 1;
+    const offset = (t * 28) % 64;
+    for (let x = -64 + offset; x < 1920; x += 64) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 1080); ctx.stroke();
+    }
+    for (let y = -64 + offset * 0.5; y < 1080; y += 64) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(1920, y); ctx.stroke();
+    }
+
+    // Floating particles
+    for (const p of PARTICLES) {
+      const px = ((p.x + p.vx * t) % 1920 + 1920) % 1920;
+      const py = ((p.y + p.vy * t) % 1080 + 1080) % 1080;
+      const alpha = 0.25 + 0.35 * Math.sin(t * 2.5 + p.x);
+      ctx.fillStyle = `rgba(${p.hue}, ${alpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(px, py, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawWaveforms(t, localP) {
+    const c = document.getElementById("wave-canvas");
+    const ctx = c.getContext("2d");
+    ctx.clearRect(0, 0, 770, 340);
+
+    const interrupted = localP > 0.46;
+    const badge = document.getElementById("barge-badge");
+    badge.style.opacity = interrupted ? "1" : "0.28";
+    badge.style.transform = interrupted ? `scale(${1 + 0.06 * Math.sin(t * 14)})` : "scale(0.95)";
+
+    // AI Indigo wave (attenuates immediately after barge-in!)
+    const aiAmp = interrupted ? Math.max(2, 68 * Math.exp(-(localP - 0.46) * 18)) : 64;
+    ctx.strokeStyle = "rgba(129, 140, 248, 0.85)";
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    for (let x = 0; x < 770; x += 4) {
+      const env = Math.sin((x / 770) * Math.PI);
+      const y = 115 + Math.sin(x * 0.035 + t * 14) * Math.cos(x * 0.012 - t * 6) * aiAmp * env;
+      x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // User Cyan wave (surges in at localP > 0.42)
+    const userAmp = localP > 0.40 ? 74 * easeOutCubic((localP - 0.40) * 5) : 8;
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.95)";
+    ctx.lineWidth = 3.6;
+    ctx.beginPath();
+    for (let x = 0; x < 770; x += 4) {
+      const env = Math.sin((x / 770) * Math.PI);
+      const y = 235 + Math.sin(x * 0.045 - t * 17) * Math.cos(x * 0.018 + t * 9) * userAmp * env;
+      x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    ctx.fillStyle = "#a5b4fc";
+    ctx.font = "600 14px Consolas, monospace";
+    ctx.fillText(interrupted ? "AI OUTPUT: FLUSHED (YIELDED TO USER)" : "AI OUTPUT: STREAMING 24kHz PCM...", 22, 34);
+    ctx.fillStyle = "#7dd3fc";
+    ctx.fillText(interrupted ? "USER MIC: LIVE VOICE BARGE-IN ACTIVE" : "USER MIC: LISTENING (16kHz PCM)", 22, 194);
+  }
+
+  function drawReticleViewport(t, localP) {
+    const c = document.getElementById("reticle-canvas");
+    const ctx = c.getContext("2d");
+    ctx.clearRect(0, 0, 502, 390);
+
+    // Draw zoomed UI grid & target button inside viewport
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.09)";
+    for (let x = 0; x < 502; x += 32) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 390); ctx.stroke(); }
+    for (let y = 0; y < 390; y += 32) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(502, y); ctx.stroke(); }
+
+    // Mock dense toolbar buttons
+    const btns = [
+      { x: 130, y: 185, label: "Run" },
+      { x: 235, y: 185, label: "Debug" },
+      { x: 365, y: 145, label: "⚙️", target: true },
+    ];
+    for (const b of btns) {
+      ctx.fillStyle = b.target ? "rgba(56, 189, 248, 0.18)" : "rgba(30, 41, 59, 0.85)";
+      ctx.strokeStyle = b.target ? "rgba(56, 189, 248, 0.7)" : "rgba(148, 163, 184, 0.28)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(b.x - 38, b.y - 24, 76, 48, 10);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "700 18px Segoe UI, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(b.label, b.x, b.y);
+    }
+
+    // Coarse System-1 estimate at (255, 225) snapping to exact target (365, 145)
+    const snap = easeOutCubic((localP - 0.28) * 2.6);
+    const rx = 255 + (365 - 255) * snap;
+    const ry = 225 + (145 - 225) * snap;
+
+    // Dashed coarse circle
+    ctx.save();
+    ctx.setLineDash([6, 6]);
+    ctx.strokeStyle = "rgba(251, 191, 36, 0.55)";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath(); ctx.arc(255, 225, 34, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+
+    // Active Grounder Reticle
+    const locked = snap > 0.96;
+    const col = locked ? "16, 185, 129" : "56, 189, 248";
+    ctx.strokeStyle = `rgba(${col}, 0.95)`;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.arc(rx, ry, 24 - 6 * snap, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(rx - 34, ry); ctx.lineTo(rx - 10, ry);
+    ctx.moveTo(rx + 10, ry); ctx.lineTo(rx + 34, ry);
+    ctx.moveTo(rx, ry - 34); ctx.lineTo(rx, ry - 10);
+    ctx.moveTo(rx, ry + 10); ctx.lineTo(rx, ry + 34);
+    ctx.stroke();
+
+    // Click ripples once locked
+    if (localP > 0.66) {
+      const rp = ((localP - 0.66) * 2.4) % 1;
+      ctx.strokeStyle = `rgba(16, 185, 129, ${(1 - rp).toFixed(3)})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(365, 145, 12 + rp * 58, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+
+  window.setTime = function(t) {
+    const tl = window.TIMELINE;
+    if (!tl) return;
+    const total = tl.total_duration;
+    document.getElementById("progress-fill").style.width = `${(clamp(t / total) * 100).toFixed(2)}%`;
+
+    let active = tl.scenes[tl.scenes.length - 1];
+    let idx = tl.scenes.length - 1;
+    for (let i = 0; i < tl.scenes.length; i++) {
+      if (t < tl.scenes[i].end || i === tl.scenes.length - 1) {
+        active = tl.scenes[i];
+        idx = i;
+        break;
+      }
+    }
+
+    const localT = Math.max(0, t - active.start);
+    const localP = clamp(localT / Math.max(0.01, active.duration));
+
+    // Update top chapter & subtitle
+    document.getElementById("chapter-label").textContent = `0${idx + 1} // ${active.title}`;
+    document.getElementById("subtitle-text").textContent = active.subtitle;
+
+    const accents = ["56,189,248", "99,102,241", "16,185,129", "16,185,129", "245,158,11", "56,189,248"];
+    drawBackground(t, accents[idx] || "56,189,248");
+
+    // Hide all scenes, show active with smooth entrance/exit
+    for (const sc of tl.scenes) {
+      const el = document.getElementById(`scene-${sc.id}`);
+      if (!el) continue;
+      if (sc.id === active.id) {
+        el.style.display = "block";
+        const enter = easeOutCubic(localT / 0.45);
+        const exit = clamp((active.end - t) / 0.28);
+        const vis = Math.min(enter, exit);
+        el.style.opacity = vis.toFixed(3);
+        el.style.transform = `scale(${(0.96 + 0.04 * vis).toFixed(4)}) translateY(${((1 - enter) * 24).toFixed(1)}px)`;
+      } else {
+        el.style.display = "none";
+      }
+    }
+
+    // Scene-specific MG choreography
+    const fg = document.getElementById("fg-canvas");
+    const fctx = fg.getContext("2d");
+    fctx.clearRect(0, 0, 1920, 1080);
+
+    if (active.id === "hook") {
+      const closedEl = document.getElementById("hook-closed");
+      const openEl = document.getElementById("hook-open");
+      if (localP < 0.44) {
+        const p = easeOutBack(localP / 0.22);
+        const fade = clamp((0.44 - localP) / 0.08);
+        closedEl.style.display = "block";
+        openEl.style.display = "none";
+        closedEl.style.opacity = Math.min(1, p * fade).toFixed(3);
+        closedEl.style.transform = `scale(${(0.88 + 0.12 * p).toFixed(3)}) rotateX(${((1 - p) * 14).toFixed(1)}deg)`;
+      } else {
+        closedEl.style.display = "none";
+        openEl.style.display = "flex";
+        const p = easeOutBack((localP - 0.44) / 0.22);
+        openEl.style.opacity = clamp((localP - 0.44) / 0.12).toFixed(3);
+        openEl.style.transform = `scale(${(0.86 + 0.14 * p).toFixed(3)})`;
+        const countP = easeOutCubic((localP - 0.48) / 0.34);
+        document.getElementById("loc-counter").textContent = Math.round(1960 * countP).toLocaleString();
+      }
+    } else if (active.id === "duplex") {
+      drawWaveforms(t, localP);
+      const rows = document.querySelectorAll("#frame-slots .f-row");
+      rows.forEach((r, i) => {
+        const rp = easeOutCubic((localP - 0.08 - i * 0.14) * 4);
+        r.style.opacity = rp.toFixed(3);
+        r.style.transform = `translateX(${((1 - rp) * 36).toFixed(1)}px)`;
+      });
+    } else if (active.id === "dual_brain") {
+      drawReticleViewport(t, localP);
+      const s2 = document.getElementById("db-s2");
+      const pulse = 1 + 0.03 * Math.sin(t * 7);
+      s2.style.transform = `scale(${pulse.toFixed(4)})`;
+    } else if (active.id === "tutor_hud") {
+      const box = document.getElementById("tutor-box");
+      const ptr = document.getElementById("tutor-ptr");
+      const bp = easeOutBack((localP - 0.12) * 3.2);
+      box.style.opacity = clamp((localP - 0.12) * 4).toFixed(3);
+      box.style.transform = `scale(${(0.92 + 0.08 * bp).toFixed(3)})`;
+      const bounce = Math.abs(Math.sin(t * 5.5)) * 12;
+      ptr.style.opacity = clamp((localP - 0.32) * 4).toFixed(3);
+      ptr.style.transform = `translate(${bounce.toFixed(1)}px, ${(-bounce).toFixed(1)}px)`;
+    } else if (active.id === "safety_code") {
+      const items = document.querySelectorAll("#code-bento .b-item");
+      items.forEach((el, i) => {
+        const ip = easeOutCubic((localP - 0.06 - i * 0.06) * 4.5);
+        el.style.opacity = ip.toFixed(3);
+        el.style.transform = `translateY(${((1 - ip) * 24).toFixed(1)}px)`;
+      });
+    } else if (active.id === "finale") {
+      const cmd1 = "$ git clone https://github.com/IatomicreactorI/nano-skydive";
+      const cmd2 = "$ nano-skydive --provider gemini";
+      const cmd3 = "✓ [Nano-Skydive] Live voice + vision active (1,960 LOC · <5ms barge-in)";
+      const n1 = Math.floor(clamp(localP / 0.32) * cmd1.length);
+      const n2 = Math.floor(clamp((localP - 0.34) / 0.24) * cmd2.length);
+      document.getElementById("term-line-1").textContent = cmd1.slice(0, n1);
+      document.getElementById("term-line-2").textContent = n2 > 0 ? cmd2.slice(0, n2) : "";
+      document.getElementById("term-line-3").textContent = localP > 0.62 ? cmd3 : "";
+      const cta = document.getElementById("gh-cta");
+      const s = 1 + 0.035 * Math.sin(t * 6);
+      cta.style.transform = `scale(${s.toFixed(4)})`;
+    }
+  };
+</script>
+</body>
+</html>

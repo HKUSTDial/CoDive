@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nano-skydive"
+version = "0.1.0"
+description = "A <2,000-line minimal open-source implementation of real-time voice + vision desktop computer use (inspired by OpenAI Skydive)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "mss>=9.0.0",
+    "Pillow>=10.0.0",
+    "numpy>=1.26.0",
+    "sounddevice>=0.5.0",
+    "pynput>=1.7.7",
+    "PyQt6>=6.6.0",
+    "websockets>=13.0",
+    "httpx>=0.27.0",
+    "google-genai>=1.0.0",
+    "python-dotenv>=1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[project.scripts]
+nano-skydive = "nano_skydive.main:main"
+
+[tool.setuptools.packages.find]
+include = ["nano_skydive*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

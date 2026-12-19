@@ -1,0 +1,194 @@
+"""CLI entrypoint and Qt main-thread + asyncio background runtime coordinator."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import signal
+import sys
+import threading
+from typing import Optional
+
+from dotenv import load_dotenv
+
+from .actor import DesktopActor, SafetyGuard
+from .brain import DemoBrain, GeminiLiveBrain, OpenAIRealtimeBrain, ToolDispatcher
+from .grounder import VisualGrounder
+from .overlay import NullOverlay, SkydiveOverlay
+from .protocol import AgentState, Config, OverlayEvent
+from .screen import CoordinateMapper, ScreenStreamer, enable_dpi_awareness
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="nano-skydive",
+        description="Nano-Skydive: <2,000-line real-time voice + vision desktop agent.",
+    )
+    p.add_argument("--provider", choices=["gemini", "openai", "mock"], help="System-1 real-time model provider.")
+    p.add_argument("--demo", action="store_true", help="Run zero-API-key visual HUD & Tutor showcase (safe dry-run).")
+    p.add_argument("--demo-once", action="store_true", help="Run visual demo tour once and exit automatically.")
+    p.add_argument("--dry-run", action="store_true", help="Visualize clicks/actions on HUD without OS input injection.")
+    p.add_argument("--text-only", action="store_true", help="Disable mic/speaker audio and interact via terminal text.")
+    p.add_argument("--no-overlay", action="store_true", help="Run headless without transparent desktop HUD overlay.")
+    p.add_argument(
+        "--capture-overlay",
+        action="store_true",
+        help="Allow screen recorders (OBS) to see the HUD overlay (disabled by default so AI screenshots stay clean).",
+    )
+    p.add_argument("--grounder", choices=["none", "openai_compat", "gemini"], help="Optional System-2 high-res grounder.")
+    p.add_argument("--grounder-url", help="Base URL for openai_compat grounder (e.g. Ollama / vLLM / UI-TARS).")
+    p.add_argument("--grounder-model", help="Model name for System-2 visual grounder.")
+    p.add_argument("--monitor", type=int, help="Target monitor index (1 = primary monitor).")
+    p.add_argument("--fps", type=float, help="Screen streaming frame rate (default: 1.0 FPS).")
+    p.add_argument("--no-confirm", action="store_true", help="Skip confirmation hold on sensitive actions.")
+    return p
+
+
+def load_config(argv: Optional[list[str]] = None) -> tuple[Config, argparse.Namespace]:
+    load_dotenv()
+    args = build_parser().parse_args(argv)
+    cfg = Config()
+
+    if args.provider:
+        cfg.provider = args.provider
+    if args.demo or args.demo_once:
+        cfg.demo_mode = True
+        cfg.provider = "mock"
+        cfg.dry_run = True
+    if args.dry_run:
+        cfg.dry_run = True
+    if args.text_only:
+        cfg.voice_enabled = False
+    if args.no_overlay:
+        cfg.overlay_enabled = False
+    if args.grounder:
+        cfg.grounder = args.grounder
+    if args.grounder_url:
+        cfg.grounder_base_url = args.grounder_url
+    if args.grounder_model:
+        cfg.grounder_model = args.grounder_model
+    if args.monitor is not None:
+        cfg.monitor_index = args.monitor
+    if args.fps is not None:
+        cfg.fps = args.fps
+    if args.no_confirm:
+        cfg.confirm_sensitive = False
+    return cfg, args
+
+
+def _terminal_confirm(summary: str) -> bool:
+    if not sys.stdin or not sys.stdin.isatty():
+        return False
+    try:
+        ans = input(f"\n[Safety Gate] Approve sensitive action {summary}? [y/N]: ").strip().lower()
+        return ans in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    enable_dpi_awareness()
+    cfg, args = load_config(argv)
+
+    streamer = ScreenStreamer(
+        monitor_index=cfg.monitor_index,
+        max_dim=cfg.max_frame_dim,
+        jpeg_quality=cfg.jpeg_quality,
+        diff_threshold=cfg.frame_diff_threshold,
+        heartbeat_sec=cfg.heartbeat_frame_sec,
+    )
+    mapper = CoordinateMapper(streamer.monitor_rect)
+
+    app = None
+    if cfg.overlay_enabled:
+        from PyQt6.QtWidgets import QApplication
+
+        app = QApplication.instance() or QApplication(sys.argv[:1])
+        exclude_capture = not (args.capture_overlay or cfg.demo_mode)
+        overlay = SkydiveOverlay(streamer.monitor_rect, exclude_from_capture=exclude_capture)
+        overlay.show()
+    else:
+        overlay = NullOverlay()  # type: ignore[assignment]
+
+    def on_state_change(state: AgentState, reason: str) -> None:
+        overlay.push(OverlayEvent("state", {"state": state, "reason": reason}))
+        if reason:
+            print(f"[State -> {state.value}] {reason}")
+
+    guard = SafetyGuard(takeover_threshold_px=cfg.takeover_threshold_px, on_state_change=on_state_change)
+    guard.start_listeners()
+
+    actor = DesktopActor(
+        mapper=mapper,
+        guard=guard,
+        emit_overlay=overlay.push,
+        dry_run=cfg.dry_run,
+        confirm_sensitive=cfg.confirm_sensitive,
+        confirm_callback=_terminal_confirm,
+    )
+    grounder = VisualGrounder(cfg, streamer)
+    dispatcher = ToolDispatcher(actor=actor, grounder=grounder, emit_overlay=overlay.push)
+
+    auto_exit = 0.8 if (args.demo_once or (cfg.demo_mode and not sys.stdin.isatty())) else None
+    provider = cfg.provider.lower().strip()
+    if provider == "mock" or cfg.demo_mode:
+        brain: Any = DemoBrain(cfg, streamer, dispatcher, guard, overlay.push, auto_exit_sec=auto_exit)
+    elif provider == "openai":
+        brain = OpenAIRealtimeBrain(cfg, streamer, dispatcher, guard, overlay.push)
+    else:
+        brain = GeminiLiveBrain(cfg, streamer, dispatcher, guard, overlay.push)
+
+    exit_code = 0
+    worker_done = threading.Event()
+    worker_err: list[BaseException] = []
+
+    def run_async_worker() -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        stop_ev = asyncio.Event()
+        try:
+            loop.run_until_complete(brain.run(stop_ev))
+        except KeyboardInterrupt:
+            pass
+        except BaseException as exc:
+            worker_err.append(exc)
+        finally:
+            loop.close()
+            worker_done.set()
+
+    signal.signal(signal.SIGINT, lambda *_: guard.set_state(AgentState.STOPPED, "Ctrl+C"))
+
+    try:
+        if app is not None:
+            from PyQt6.QtCore import QTimer
+
+            thread = threading.Thread(target=run_async_worker, name="skydive-brain", daemon=True)
+            thread.start()
+
+            watchdog = QTimer()
+
+            def _poll_shutdown() -> None:
+                if worker_done.is_set():
+                    app.quit()
+                elif guard.state == AgentState.STOPPED and not worker_done.is_set():
+                    # Give worker brief moment to unwind then quit UI
+                    app.quit()
+
+            watchdog.timeout.connect(_poll_shutdown)
+            watchdog.start(100)
+            app.exec()
+            thread.join(timeout=2.0)
+        else:
+            run_async_worker()
+    finally:
+        guard.stop_listeners()
+        overlay.close()
+
+    if worker_err:
+        print(f"[Nano-Skydive Error] {worker_err[0]}", file=sys.stderr)
+        exit_code = 1
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
