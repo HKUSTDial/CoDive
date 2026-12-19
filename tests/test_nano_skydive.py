@@ -158,8 +158,11 @@ def test_p0_3_mock_provider_always_enforces_dry_run() -> None:
     assert cfg_direct.dry_run is True
 
 
-def test_p0_4_openai_realtime_ga_schema_and_gemini_text_only() -> None:
+def test_p0_4_openai_realtime_ga_schema_and_gemini_text_only(monkeypatch: pytest.MonkeyPatch) -> None:
     """P0-4: OpenAI defaults to GA `gpt-realtime` nested schema; Gemini `--text-only` avoids audio-only Live trap."""
+    monkeypatch.delenv("NANO_SKYDIVE_OPENAI_MODEL", raising=False)
+    monkeypatch.delenv("NANO_SKYDIVE_GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("NANO_SKYDIVE_GEMINI_TEXT_MODEL", raising=False)
     cfg = Config()
     assert cfg.openai_model == "gpt-realtime"
     ga_payload = build_openai_realtime_session_update(cfg)
@@ -458,3 +461,76 @@ def test_pyqt6_overlay_rendering_cycle() -> None:
     overlay.render(canvas)
     overlay.close()
     assert app is not None
+
+
+def test_floating_spotlight_command_bar_interactions() -> None:
+    from PyQt6.QtCore import QRect
+    from PyQt6.QtWidgets import QApplication
+    from nano_skydive.overlay import SkydiveCommandBar
+
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    submitted: list[str] = []
+    mic_states: list[bool] = []
+    tts_states: list[bool] = []
+    paused_clicks: list[bool] = []
+    quit_clicks: list[bool] = []
+
+    bar = SkydiveCommandBar(
+        monitor_geo=QRect(0, 0, 1920, 1080),
+        initial_mode=CollabMode.AUTO,
+        on_submit_command=submitted.append,
+        on_toggle_mic=mic_states.append,
+        on_toggle_tts=tts_states.append,
+        on_toggle_pause=lambda: paused_clicks.append(True),
+        on_quit=lambda: quit_clicks.append(True),
+        exclude_from_capture=False,
+        mic_active=False,
+        tts_active=True,
+    )
+
+    # Submit text command
+    bar.input.setText("教我怎么开启深色模式")
+    bar._submit_input()
+    assert bar.input.text() == ""
+    assert submitted == ["教我怎么开启深色模式"]
+
+    # Mode pill switch
+    bar._select_mode(CollabMode.TEACH)
+    assert submitted[-1] == "/mode teach"
+
+    # Mic & TTS toggles
+    bar._click_mic()
+    assert mic_states == [True]
+    bar._click_tts()
+    assert tts_states == [False]
+
+    # State sync for PAUSED
+    bar.update_agent_state(AgentState.PAUSED)
+    assert bar.pause_btn.text() == "▶"
+    bar.update_agent_state(AgentState.WATCHING)
+    assert bar.pause_btn.text() == "⏸"
+
+    bar.pause_btn.click()
+    bar.quit_btn.click()
+    assert paused_clicks == [True]
+    assert quit_clicks == [True]
+    bar.close()
+    assert app is not None
+
+
+@pytest.mark.asyncio
+async def test_ui_queue_reader_pumps_floating_bar_and_voice_commands() -> None:
+    import queue as sync_queue
+    from nano_skydive.brain import _ui_queue_reader
+
+    ui_q: sync_queue.Queue[str] = sync_queue.Queue()
+    async_q: asyncio.Queue[str] = asyncio.Queue()
+    stop_ev = asyncio.Event()
+
+    task = asyncio.create_task(_ui_queue_reader(async_q, ui_q, stop_ev))
+    ui_q.put("  打开浏览器搜索 DeepSeek  ")
+    got = await asyncio.wait_for(async_q.get(), timeout=0.5)
+    assert got == "打开浏览器搜索 DeepSeek"
+    stop_ev.set()
+    await asyncio.wait_for(task, timeout=0.5)
+

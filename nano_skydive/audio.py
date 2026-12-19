@@ -1,25 +1,27 @@
-"""Low-latency full-duplex PCM audio streaming with instant barge-in playback flush."""
+"""Full-duplex PCM audio streaming, hands-free VAD SpeechListener (ASR), and Edge-TTS speaker."""
 
 from __future__ import annotations
 
 import asyncio
 import collections
+import io
+import os
+import queue
+import tempfile
 import threading
-from typing import Optional
+import wave
+from pathlib import Path
+from typing import Callable, Optional
 
+import httpx
+import numpy as np
 import sounddevice as sd
 
 
 class AudioDuplex:
     """Streams raw 16-bit mono PCM from microphone and plays 16-bit mono PCM to speakers."""
 
-    def __init__(
-        self,
-        input_rate: int = 16000,
-        output_rate: int = 24000,
-        chunk_ms: int = 60,
-        enabled: bool = True,
-    ) -> None:
+    def __init__(self, input_rate: int = 16000, output_rate: int = 24000, chunk_ms: int = 60, enabled: bool = True) -> None:
         self.input_rate = input_rate
         self.output_rate = output_rate
         self.chunk_ms = chunk_ms
@@ -39,31 +41,20 @@ class AudioDuplex:
         self._loop = loop
         if not self.enabled:
             return
-
         in_frames = max(256, int(self.input_rate * self.chunk_ms / 1000))
         out_frames = max(256, int(self.output_rate * self.chunk_ms / 1000))
-
         try:
             self._in_stream = sd.RawInputStream(
-                samplerate=self.input_rate,
-                channels=1,
-                dtype="int16",
-                blocksize=in_frames,
-                callback=self._mic_callback,
+                samplerate=self.input_rate, channels=1, dtype="int16", blocksize=in_frames, callback=self._mic_callback
             )
             self._in_stream.start()
             self.has_input = True
         except Exception as exc:
             self.recent_errors.append(f"Mic unavailable: {exc}")
             self._in_stream = None
-
         try:
             self._out_stream = sd.RawOutputStream(
-                samplerate=self.output_rate,
-                channels=1,
-                dtype="int16",
-                blocksize=out_frames,
-                callback=self._speaker_callback,
+                samplerate=self.output_rate, channels=1, dtype="int16", blocksize=out_frames, callback=self._speaker_callback
             )
             self._out_stream.start()
             self.has_output = True
@@ -80,10 +71,8 @@ class AudioDuplex:
                     stream.close()
                 except Exception:
                     pass
-        self._in_stream = None
-        self._out_stream = None
-        self.has_input = False
-        self.has_output = False
+        self._in_stream = self._out_stream = None
+        self.has_input = self.has_output = False
 
     def enqueue_playback(self, pcm_bytes: bytes) -> None:
         if not self.has_output or not pcm_bytes:
@@ -97,10 +86,8 @@ class AudioDuplex:
             self._out_buf.clear()
 
     def _mic_callback(self, indata, frames: int, time_info, status) -> None:
-        if self._loop is None:
-            return
-        chunk = bytes(indata)
-        self._loop.call_soon_threadsafe(self._push_mic_nowait, chunk)
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(self._push_mic_nowait, bytes(indata))
 
     def _push_mic_nowait(self, chunk: bytes) -> None:
         if self.mic_queue.full():
@@ -114,7 +101,7 @@ class AudioDuplex:
             pass
 
     def _speaker_callback(self, outdata, frames: int, time_info, status) -> None:
-        needed = frames * 2  # int16 mono = 2 bytes/frame
+        needed = frames * 2
         with self._out_lock:
             avail = len(self._out_buf)
             if avail >= needed:
@@ -126,3 +113,186 @@ class AudioDuplex:
                 self._out_buf.clear()
             else:
                 outdata[:] = b"\x00" * needed
+
+
+class VoiceListener:
+    """Hands-free adaptive VAD + Chinese/English ASR for Vision models (e.g. DeepSeek V4.1 Flash)."""
+
+    def __init__(
+        self,
+        on_transcript: Callable[[str], None],
+        on_barge_in: Callable[[], None],
+        on_status: Callable[[str, bool], None],
+        is_tts_playing: Optional[Callable[[], bool]] = None,
+        sample_rate: int = 16000,
+    ) -> None:
+        self.on_transcript = on_transcript
+        self.on_barge_in = on_barge_in
+        self.on_status = on_status
+        self.is_tts_playing = is_tts_playing
+        self.sample_rate = sample_rate
+        self._active = False
+        self._stream: Optional[sd.RawInputStream] = None
+        self._q: queue.Queue[bytes] = queue.Queue()
+        self._worker: Optional[threading.Thread] = None
+
+    def set_enabled(self, enabled: bool) -> None:
+        if enabled and not self._active:
+            self.start()
+        elif not enabled and self._active:
+            self.stop()
+
+    def start(self) -> None:
+        if self._active:
+            return
+        self._active = True
+        block = int(self.sample_rate * 0.06)  # 60ms frames
+        try:
+            self._stream = sd.RawInputStream(
+                samplerate=self.sample_rate,
+                channels=1,
+                dtype="int16",
+                blocksize=block,
+                callback=lambda indata, f, ti, st: self._q.put_nowait(bytes(indata)),
+            )
+            self._stream.start()
+            self._worker = threading.Thread(target=self._vad_loop, name="skydive-vad", daemon=True)
+            self._worker.start()
+            self.on_status("🎙️ 语音聆听中：直接开口说话即可（支持随时插话打断）…", False)
+        except Exception as exc:
+            self._active = False
+            self.on_status(f"麦克风启动失败: {exc}", False)
+
+    def stop(self) -> None:
+        self._active = False
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None
+        self.on_status("输入指令回车执行，或点左侧 🎙️ 直接开口说话…", False)
+
+    def _vad_loop(self) -> None:
+        preroll: collections.deque[bytes] = collections.deque(maxlen=6)  # ~360ms pre-roll
+        utterance = bytearray()
+        speaking = False
+        onset_hits = 0
+        silence_frames = 0
+        noise_floor = 0.008
+
+        while self._active:
+            try:
+                chunk = self._q.get(timeout=0.15)
+            except Exception:
+                continue
+            samples = np.frombuffer(chunk, dtype=np.int16).astype(np.float32) / 32768.0
+            rms = float(np.sqrt(np.mean(samples * samples)))
+            tts_busy = bool(self.is_tts_playing and self.is_tts_playing())
+            thresh = max(0.042 if tts_busy else 0.017, noise_floor * (3.6 if tts_busy else 2.6))
+
+            if not speaking:
+                preroll.append(chunk)
+                if rms >= thresh:
+                    onset_hits += 1
+                    if onset_hits >= 2:  # 120ms confirmed speech onset -> instant barge-in!
+                        speaking = True
+                        silence_frames = 0
+                        utterance.clear()
+                        for pre in preroll:
+                            utterance.extend(pre)
+                        self.on_barge_in()
+                        self.on_status("🎙️ 正在听你说话…", True)
+                else:
+                    onset_hits = 0
+                    noise_floor = 0.96 * noise_floor + 0.04 * min(rms, 0.025)
+            else:
+                utterance.extend(chunk)
+                if rms < thresh * 0.72:
+                    silence_frames += 1
+                else:
+                    silence_frames = 0
+
+                # ~0.66s post-speech silence or 15s max utterance
+                if silence_frames >= 11 or len(utterance) >= self.sample_rate * 2 * 15:
+                    pcm_data = bytes(utterance)
+                    speaking = False
+                    onset_hits = 0
+                    silence_frames = 0
+                    self.on_status("🎙️ 正在识别语音…", False)
+                    text = transcribe_pcm16(pcm_data, self.sample_rate)
+                    if not self._active:
+                        break
+                    if text:
+                        self.on_status(f"🎙️ 已识别: {text}  (继续开口可随时打断)", False)
+                        self.on_transcript(text)
+                    else:
+                        self.on_status("🎙️ 未听清，请直接再说一遍…", False)
+
+
+def transcribe_pcm16(pcm_bytes: bytes, sample_rate: int = 16000) -> str:
+    """Transcribe 16-bit mono PCM speech (custom OpenAI-compat Whisper/SenseVoice -> Google zh-CN -> offline)."""
+    if len(pcm_bytes) < sample_rate * 2 * 0.25:
+        return ""
+
+    # 1. Optional custom OpenAI-compatible ASR endpoint (e.g. SiliconFlow FunAudioLLM/SenseVoiceSmall)
+    asr_url = os.getenv("NANO_SKYDIVE_ASR_URL", "").strip()
+    asr_key = os.getenv("NANO_SKYDIVE_ASR_KEY", "").strip()
+    asr_model = os.getenv("NANO_SKYDIVE_ASR_MODEL", "FunAudioLLM/SenseVoiceSmall").strip()
+    if asr_url:
+        try:
+            wav_buf = io.BytesIO()
+            with wave.open(wav_buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sample_rate)
+                wf.writeframes(pcm_bytes)
+            headers = {"Authorization": f"Bearer {asr_key}"} if asr_key else {}
+            endpoint = asr_url if asr_url.endswith("/transcriptions") else f"{asr_url.rstrip('/')}/audio/transcriptions"
+            with httpx.Client(timeout=8.0) as client:
+                resp = client.post(
+                    endpoint,
+                    headers=headers,
+                    data={"model": asr_model},
+                    files={"file": ("speech.wav", wav_buf.getvalue(), "audio/wav")},
+                )
+                if resp.status_code == 200:
+                    return str(resp.json().get("text", "")).strip()
+        except Exception:
+            pass
+
+    # 2. Zero-API-key Google Speech Recognition (`zh-CN`, supports mixed Chinese + English!)
+    try:
+        import speech_recognition as sr
+
+        rec = sr.Recognizer()
+        audio_data = sr.AudioData(pcm_bytes, sample_rate, 2)
+        return str(rec.recognize_google(audio_data, language="zh-CN")).strip()
+    except Exception:
+        return ""
+
+
+_TTS_CACHE_DIR = Path(tempfile.gettempdir()) / "nano_skydive_tts"
+_tts_counter = 0
+
+
+async def synthesize_tts_mp3(text: str) -> Optional[str]:
+    """Synthesize expressive neural TTS (`edge-tts`) to a temp MP3 file for instant Qt playback."""
+    global _tts_counter
+    clean = text.strip()
+    if not clean:
+        return None
+    try:
+        import edge_tts
+
+        _TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        _tts_counter = (_tts_counter + 1) % 12
+        out_path = _TTS_CACHE_DIR / f"say_{os.getpid()}_{_tts_counter}.mp3"
+        has_cjk = any("\u4e00" <= c <= "\u9fff" for c in clean)
+        voice = "zh-CN-YunxiNeural" if has_cjk else "en-US-AvaNeural"
+        comm = edge_tts.Communicate(clean, voice=voice, rate="+10%")
+        await comm.save(str(out_path))
+        return str(out_path)
+    except Exception:
+        return None

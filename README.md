@@ -80,12 +80,15 @@ nano-skydive --provider gemini --text-only
 # Set OPENAI_API_KEY in .env
 nano-skydive --provider openai
 
-# Option C: Any OpenAI-Compatible Vision LLM (OpenRouter, SiliconFlow, Qwen2.5-VL, vLLM, Ollama)
-# Streams `SAY:` / `ACT:` lines over SSE for low-latency action dispatch:
+# Option C: Any OpenAI-Compatible Vision LLM (DeepSeek V4.1 Flash `deepseek-flash`, Qwen2.5-VL, OpenRouter, vLLM, Ollama)
+# Includes floating Spotlight desktop command & voice dock (`--mic` for hands-free VAD + ASR + neural Edge-TTS):
 nano-skydive --provider openai_compat \
-  --base-url https://api.openai.com/v1 \
-  --model gpt-4.1 \
-  --task "Highlight the Settings icon and show me where to enable dark mode" --mode teach
+  --base-url https://api.deepseek.com/v1 \
+  --model deepseek-flash \
+  --mic
+
+# Windows console-free desktop launch (no terminal window — just the floating Spotlight dock & perimeter HUD):
+# Double-click `start.bat` (typing + click-to-talk) or `start-voice.bat` (hands-free mic auto-on)
 ```
 
 ### 4. Pair with a 2K System-2 Visual Grounder (Optional)

@@ -1,4 +1,4 @@
-"""Click-through transparent desktop HUD overlay (breathing aura, ripples, tutor boxes/arrows)."""
+"""Click-through desktop HUD overlay + floating Spotlight command & voice dock."""
 
 from __future__ import annotations
 
@@ -8,9 +8,10 @@ import queue
 import sys
 import time
 from dataclasses import dataclass
-from typing import Optional
+from pathlib import Path
+from typing import Callable, Optional
 
-from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
+from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, QUrl
 from PyQt6.QtGui import (
     QColor,
     QFont,
@@ -21,9 +22,9 @@ from PyQt6.QtGui import (
     QPen,
     QPolygonF,
 )
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
 
-from .protocol import AgentState, MonitorRect, OverlayEvent
+from .protocol import AgentState, CollabMode, MonitorRect, OverlayEvent
 
 STATE_COLORS: dict[AgentState, tuple[int, int, int]] = {
     AgentState.IDLE: (120, 130, 145),
@@ -74,6 +75,290 @@ class NullOverlay:
         pass
 
 
+class SkydiveCommandBar(QWidget):
+    """Floating bottom Spotlight-style desktop command & voice dock (excluded from AI screenshots)."""
+
+    def __init__(
+        self,
+        monitor_geo,
+        initial_mode: CollabMode,
+        on_submit_command: Callable[[str], None],
+        on_toggle_mic: Callable[[bool], None],
+        on_toggle_tts: Callable[[bool], None],
+        on_toggle_pause: Callable[[], None],
+        on_quit: Callable[[], None],
+        exclude_from_capture: bool = True,
+        mic_active: bool = False,
+        tts_active: bool = True,
+    ) -> None:
+        super().__init__(None)
+        self._exclude_from_capture = exclude_from_capture
+        self._on_submit = on_submit_command
+        self._on_toggle_mic = on_toggle_mic
+        self._on_toggle_tts = on_toggle_tts
+        self._on_toggle_pause = on_toggle_pause
+        self._on_quit = on_quit
+        self._mic_active = mic_active
+        self._tts_active = tts_active
+        self._active_mode = initial_mode
+        self._drag_offset: Optional[QPoint] = None
+        self._last_external_hwnd: int = 0
+        self._player = None
+        self._audio_out = None
+
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        bar_w = min(920, max(680, monitor_geo.width() - 40))
+        self.setFixedSize(bar_w, 58)
+        cx = monitor_geo.x() + (monitor_geo.width() - bar_w) // 2
+        cy = monitor_geo.y() + monitor_geo.height() - 106
+        self.move(cx, cy)
+
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        self.card = QFrame(self)
+        self.card.setObjectName("dockCard")
+        self._apply_card_border((56, 189, 248))
+        outer.addWidget(self.card)
+
+        row = QHBoxLayout(self.card)
+        row.setContentsMargins(14, 7, 12, 7)
+        row.setSpacing(8)
+
+        # Drag Handle
+        self.grip = QLabel("🪂")
+        self.grip.setToolTip("按住拖动悬浮栏")
+        self.grip.setStyleSheet("font-size: 18px; background: transparent; border: none; padding: 0 2px;")
+        self.grip.setCursor(Qt.CursorShape.SizeAllCursor)
+        row.addWidget(self.grip)
+
+        # Hands-Free Mic Toggle
+        self.mic_btn = QPushButton()
+        self.mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mic_btn.setFixedHeight(36)
+        self.mic_btn.clicked.connect(self._click_mic)
+        row.addWidget(self.mic_btn)
+
+        # TTS Voice Reply Toggle
+        self.tts_btn = QPushButton()
+        self.tts_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.tts_btn.setFixedSize(36, 36)
+        self.tts_btn.setToolTip("开启/静音 AI 语音播报回复")
+        self.tts_btn.clicked.connect(self._click_tts)
+        row.addWidget(self.tts_btn)
+
+        # Floating Input Field
+        self.input = QLineEdit()
+        self.input.setPlaceholderText("输入指令回车执行，或点左侧 🎙️ 直接开口说话…")
+        self.input.setFixedHeight(38)
+        self.input.setStyleSheet(
+            "QLineEdit { background: rgba(2, 6, 23, 210); color: #f8fafc; border: 1px solid rgba(148, 163, 184, 80); "
+            "border-radius: 11px; padding: 0 14px; font-size: 14px; font-family: 'Segoe UI', 'Microsoft YaHei UI'; }"
+            "QLineEdit:focus { border: 1.5px solid #38bdf8; }"
+        )
+        self.input.returnPressed.connect(self._submit_input)
+        row.addWidget(self.input, stretch=1)
+
+        # 4 Collaboration Mode Pills
+        self._mode_btns: dict[CollabMode, QPushButton] = {}
+        mode_labels = [
+            (CollabMode.AUTO, "Auto", "自动判断代劳或教学"),
+            (CollabMode.ACT, "Act", "Act for me: 直接帮我操作"),
+            (CollabMode.TEACH, "Teach", "Teach me: 只画框指路，绝不代点"),
+            (CollabMode.COLLAB, "Collab", "Work with me: 关键步骤交棒协作"),
+        ]
+        for m, title, tip in mode_labels:
+            b = QPushButton(title)
+            b.setToolTip(tip)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFixedHeight(32)
+            b.clicked.connect(lambda _, mode=m: self._select_mode(mode))
+            self._mode_btns[m] = b
+            row.addWidget(b)
+
+        # Pause / Resume & Quit
+        self.pause_btn = QPushButton("⏸")
+        self.pause_btn.setToolTip("暂停 / 恢复 AI 控制 (快捷键 F9)")
+        self.pause_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pause_btn.setFixedSize(34, 34)
+        self.pause_btn.setStyleSheet(self._icon_btn_css("#334155", "#f8fafc"))
+        self.pause_btn.clicked.connect(self._on_toggle_pause)
+        row.addWidget(self.pause_btn)
+
+        self.quit_btn = QPushButton("✕")
+        self.quit_btn.setToolTip("紧急停止并退出 (快捷键 Esc×2)")
+        self.quit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.quit_btn.setFixedSize(34, 34)
+        self.quit_btn.setStyleSheet(self._icon_btn_css("rgba(127,29,29,190)", "#fecaca"))
+        self.quit_btn.clicked.connect(self._on_quit)
+        row.addWidget(self.quit_btn)
+
+        self._refresh_mic_ui()
+        self._refresh_tts_ui()
+        self._refresh_mode_ui()
+        self._init_media_player()
+
+        # Track previous foreground window so pressing Enter yields focus back to user's target app!
+        self._fg_timer = QTimer(self)
+        self._fg_timer.timeout.connect(self._track_foreground_hwnd)
+        self._fg_timer.start(150)
+
+    def _init_media_player(self) -> None:
+        try:
+            from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
+
+            self._audio_out = QAudioOutput(self)
+            self._audio_out.setVolume(0.95)
+            self._player = QMediaPlayer(self)
+            self._player.setAudioOutput(self._audio_out)
+        except Exception:
+            self._player = None
+
+    def is_speaking(self) -> bool:
+        if self._player is None:
+            return False
+        from PyQt6.QtMultimedia import QMediaPlayer
+
+        return self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+
+    def play_speech_file(self, path_str: str) -> None:
+        if not self._tts_active or self._player is None or not Path(path_str).exists():
+            return
+        self._player.stop()
+        self._player.setSource(QUrl.fromLocalFile(path_str))
+        self._player.play()
+
+    def stop_speech(self) -> None:
+        if self._player is not None:
+            self._player.stop()
+
+    @staticmethod
+    def _icon_btn_css(bg: str, fg: str) -> str:
+        return (
+            f"QPushButton {{ background: {bg}; color: {fg}; border: 1px solid rgba(148,163,184,70); "
+            "border-radius: 10px; font-size: 13px; font-weight: bold; }"
+            "QPushButton:hover { border-color: #f8fafc; }"
+        )
+
+    def _apply_card_border(self, rgb: tuple[int, int, int]) -> None:
+        self.card.setStyleSheet(
+            f"#dockCard {{ background: rgba(15, 23, 42, 238); "
+            f"border: 1.6px solid rgba({rgb[0]}, {rgb[1]}, {rgb[2]}, 210); border-radius: 22px; }}"
+        )
+
+    def _refresh_mic_ui(self, listening_speech: bool = False) -> None:
+        if self._mic_active:
+            bg = "#dc2626" if listening_speech else "rgba(16, 185, 129, 210)"
+            txt = "🎙️ 说话中…" if listening_speech else "🎙️ 聆听中"
+        else:
+            bg = "rgba(30, 41, 59, 210)"
+            txt = "🎙️ 开麦"
+        self.mic_btn.setText(txt)
+        self.mic_btn.setStyleSheet(
+            f"QPushButton {{ background: {bg}; color: #ffffff; border: 1px solid rgba(255,255,255,70); "
+            "border-radius: 11px; padding: 0 11px; font-size: 13px; font-weight: bold; }"
+        )
+
+    def _refresh_tts_ui(self) -> None:
+        self.tts_btn.setText("🔊" if self._tts_active else "🔇")
+        bg = "rgba(2, 132, 199, 190)" if self._tts_active else "rgba(30, 41, 59, 190)"
+        self.tts_btn.setStyleSheet(self._icon_btn_css(bg, "#f8fafc"))
+
+    def _refresh_mode_ui(self) -> None:
+        for m, btn in self._mode_btns.items():
+            active = m == self._active_mode
+            bg = "#0284c7" if active else "rgba(30, 41, 59, 175)"
+            fg = "#ffffff" if active else "#94a3b8"
+            btn.setStyleSheet(
+                f"QPushButton {{ background: {bg}; color: {fg}; border: none; border-radius: 9px; "
+                "padding: 0 9px; font-size: 12px; font-weight: bold; }"
+                "QPushButton:hover { color: #ffffff; }"
+            )
+
+    def _click_mic(self) -> None:
+        self._mic_active = not self._mic_active
+        self._refresh_mic_ui()
+        self._on_toggle_mic(self._mic_active)
+
+    def _click_tts(self) -> None:
+        self._tts_active = not self._tts_active
+        if not self._tts_active:
+            self.stop_speech()
+        self._refresh_tts_ui()
+        self._on_toggle_tts(self._tts_active)
+
+    def _select_mode(self, mode: CollabMode) -> None:
+        self._active_mode = mode
+        self._refresh_mode_ui()
+        self._on_submit(f"/mode {mode.value}")
+
+    def _submit_input(self) -> None:
+        text = self.input.text().strip()
+        if not text:
+            return
+        self.input.clear()
+        self.input.clearFocus()
+        self._restore_external_focus()
+        self.stop_speech()
+        self._on_submit(text)
+
+    def update_agent_state(self, state: AgentState) -> None:
+        self._apply_card_border(STATE_COLORS.get(state, (56, 189, 248)))
+        if state == AgentState.PAUSED:
+            self.pause_btn.setText("▶")
+            self.pause_btn.setStyleSheet(self._icon_btn_css("#d97706", "#ffffff"))
+        else:
+            self.pause_btn.setText("⏸")
+            self.pause_btn.setStyleSheet(self._icon_btn_css("#334155", "#f8fafc"))
+
+    def show_voice_status(self, status_text: str, speaking_now: bool = False) -> None:
+        self._refresh_mic_ui(listening_speech=speaking_now)
+        if status_text:
+            self.input.setPlaceholderText(status_text)
+
+    def _track_foreground_hwnd(self) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            fg = int(ctypes.windll.user32.GetForegroundWindow())
+            my_hwnd = int(self.winId())
+            if fg and fg != my_hwnd:
+                self._last_external_hwnd = fg
+        except Exception:
+            pass
+
+    def _restore_external_focus(self) -> None:
+        if sys.platform == "win32" and self._last_external_hwnd:
+            try:
+                ctypes.windll.user32.SetForegroundWindow(self._last_external_hwnd)
+            except Exception:
+                pass
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        if sys.platform == "win32" and self._exclude_from_capture:
+            try:
+                ctypes.windll.user32.SetWindowDisplayAffinity(int(self.winId()), 0x00000011)
+            except Exception:
+                pass
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, event) -> None:  # type: ignore[override]
+        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+
+    def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
+        self._drag_offset = None
+
+
 class SkydiveOverlay(QWidget):
     """Frameless, always-on-top, OS click-through HUD rendered over the target monitor."""
 
@@ -90,6 +375,7 @@ class SkydiveOverlay(QWidget):
         self._pointers: list[_Pointer] = []
         self._boxes: list[_HighlightBox] = []
         self._t0 = time.monotonic()
+        self.command_bar: Optional[SkydiveCommandBar] = None
 
         flags = (
             Qt.WindowType.FramelessWindowHint
@@ -106,7 +392,16 @@ class SkydiveOverlay(QWidget):
         self._sync_geometry()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
-        self._timer.start(33)  # ~30 FPS low-overhead smooth animation
+        self._timer.start(33)
+
+    def attach_command_bar(self, bar: SkydiveCommandBar) -> None:
+        self.command_bar = bar
+
+    def close(self) -> bool:  # type: ignore[override]
+        if self.command_bar is not None:
+            self.command_bar.stop_speech()
+            self.command_bar.close()
+        return super().close()
 
     def _sync_geometry(self) -> None:
         screens = QGuiApplication.screens()
@@ -131,14 +426,11 @@ class SkydiveOverlay(QWidget):
         try:
             hwnd = int(self.winId())
             user32 = ctypes.windll.user32
-            gwl_exstyle = -20
             ws_ex_flags = 0x00080000 | 0x00000020 | 0x00000080 | 0x08000000
             get_long = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
             set_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
-            cur = get_long(hwnd, gwl_exstyle)
-            set_long(hwnd, gwl_exstyle, cur | ws_ex_flags)
+            set_long(hwnd, -20, get_long(hwnd, -20) | ws_ex_flags)
             if self._exclude_from_capture:
-                # WDA_EXCLUDEFROMCAPTURE = 0x00000011 prevents AI screenshots seeing our own HUD
                 user32.SetWindowDisplayAffinity(hwnd, 0x00000011)
         except Exception:
             pass
@@ -173,6 +465,8 @@ class SkydiveOverlay(QWidget):
             elif isinstance(st, str) and st in AgentState.__members__:
                 self._state = AgentState[st]
             self._status_detail = str(p.get("reason", "")) or self._state.value
+            if self.command_bar is not None:
+                self.command_bar.update_agent_state(self._state)
         elif ev.kind == "ripple":
             lx, ly = self._to_logical(float(p["x"]), float(p["y"]))
             self._ripples.append(_Ripple(lx, ly, str(p.get("label", "")), now))
@@ -189,6 +483,12 @@ class SkydiveOverlay(QWidget):
         elif ev.kind == "toast":
             self._toast_text = str(p.get("text", ""))
             self._toast_until = now + float(p.get("duration", 3.2))
+        elif ev.kind == "speak_file" and self.command_bar is not None:
+            self.command_bar.play_speech_file(str(p.get("path", "")))
+        elif ev.kind == "stop_speech" and self.command_bar is not None:
+            self.command_bar.stop_speech()
+        elif ev.kind == "voice_status" and self.command_bar is not None:
+            self.command_bar.show_voice_status(str(p.get("text", "")), bool(p.get("speaking", False)))
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
         now = time.monotonic()
@@ -197,29 +497,20 @@ class SkydiveOverlay(QWidget):
         w, h = float(self.width()), float(self.height())
         r, g, b = STATE_COLORS.get(self._state, (56, 189, 248))
 
-        # 1. Breathing Skydive perimeter aura
         pulse = 0.55 + 0.45 * math.sin((now - self._t0) * 3.0)
         if self._state != AgentState.IDLE:
             for i, thickness in enumerate((10.0, 5.0, 2.0)):
                 alpha = int((24 + i * 38) * pulse)
-                pen = QPen(QColor(r, g, b, min(220, alpha)), thickness)
-                painter.setPen(pen)
+                painter.setPen(QPen(QColor(r, g, b, min(220, alpha)), thickness))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 half = thickness / 2.0
                 painter.drawRoundedRect(QRectF(half, half, w - thickness, h - thickness), 12.0, 12.0)
 
-        # 2. Top floating status pill
         self._draw_status_pill(painter, w, now, (r, g, b))
-
-        # 3. Tutor highlight boxes
         for box in self._boxes:
             self._draw_highlight_box(painter, box, now)
-
-        # 4. Tutor animated pointers
         for ptr in self._pointers:
             self._draw_pointer(painter, ptr, now)
-
-        # 5. Click ripples
         for rip in self._ripples:
             self._draw_ripple(painter, rip, now, (r, g, b))
         painter.end()
@@ -229,8 +520,7 @@ class SkydiveOverlay(QWidget):
         detail = f" ({self._status_detail})" if self._status_detail and self._status_detail != self._state.value else ""
         label = f"Nano-Skydive · {self._state.value}{detail}{toast}   [Esc×2 Stop | F9 Pause]"
 
-        font = QFont("Segoe UI", 10, QFont.Weight.DemiBold)
-        painter.setFont(font)
+        painter.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
         fm = painter.fontMetrics()
         tw = fm.horizontalAdvance(label) + 42
         pill_rect = QRectF((w - tw) / 2.0, 14.0, tw, 32.0)
@@ -239,7 +529,6 @@ class SkydiveOverlay(QWidget):
         painter.setBrush(QColor(15, 23, 42, 210))
         painter.drawRoundedRect(pill_rect, 16.0, 16.0)
 
-        # Status dot
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(rgb[0], rgb[1], rgb[2], 245))
         painter.drawEllipse(QPointF(pill_rect.left() + 16.0, pill_rect.center().y()), 5.0, 5.0)
@@ -272,27 +561,19 @@ class SkydiveOverlay(QWidget):
         pulse_r = 12.0 + 5.0 * math.sin(now * 5.0)
         color = QColor(16, 185, 129, 235)
 
-        # Target reticle
         painter.setBrush(QColor(16, 185, 129, 45))
         painter.setPen(QPen(color, 2.4))
         painter.drawEllipse(QPointF(ptr.x, ptr.y), pulse_r, pulse_r)
         painter.setBrush(color)
         painter.drawEllipse(QPointF(ptr.x, ptr.y), 3.5, 3.5)
 
-        # Angled pointer arrow coming from upper-right (or upper-left near right edge)
         dx = -1.0 if ptr.x > self.width() * 0.75 else 1.0
         tip = QPointF(ptr.x + dx * (16.0 + bounce), ptr.y - (16.0 + bounce))
         tail = QPointF(tip.x() + dx * 38.0, tip.y() - 38.0)
         painter.setPen(QPen(color, 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.drawLine(tail, tip)
 
-        head = QPolygonF(
-            [
-                tip,
-                QPointF(tip.x() + dx * 13.0, tip.y() - 3.0),
-                QPointF(tip.x() + dx * 3.0, tip.y() - 13.0),
-            ]
-        )
+        head = QPolygonF([tip, QPointF(tip.x() + dx * 13.0, tip.y() - 3.0), QPointF(tip.x() + dx * 3.0, tip.y() - 13.0)])
         painter.setBrush(color)
         painter.drawPolygon(head)
 
@@ -301,8 +582,7 @@ class SkydiveOverlay(QWidget):
             self._draw_caption(painter, max(12.0, cx), max(54.0, tail.y() - 16.0), ptr.label, QColor(16, 185, 129))
 
     def _draw_caption(self, painter: QPainter, x: float, y: float, text: str, accent: QColor) -> None:
-        font = QFont("Segoe UI", 10, QFont.Weight.Bold)
-        painter.setFont(font)
+        painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
         fm = painter.fontMetrics()
         tw = min(420, fm.horizontalAdvance(text) + 26)
         x = max(10.0, min(float(self.width()) - tw - 10.0, x))

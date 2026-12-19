@@ -1,9 +1,11 @@
-"""CLI entrypoint and Qt main-thread + asyncio background runtime coordinator."""
+"""CLI & Console-Free Desktop GUI entrypoint (HUD + Floating Spotlight Command & Voice Bar)."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import os
+import queue
 import signal
 import sys
 import threading
@@ -12,11 +14,20 @@ from typing import Any, Optional
 from dotenv import load_dotenv
 
 from .actor import DesktopActor, SafetyGuard
+from .audio import VoiceListener
 from .brain import DemoBrain, GeminiLiveBrain, OpenAICompatBrain, OpenAIRealtimeBrain, ToolDispatcher
 from .grounder import VisualGrounder
-from .overlay import NullOverlay, SkydiveOverlay
+from .overlay import NullOverlay, SkydiveCommandBar, SkydiveOverlay
 from .protocol import AgentState, CollabMode, Config, OverlayEvent
 from .screen import CoordinateMapper, ScreenStreamer, enable_dpi_awareness
+
+
+def _ensure_stdio_for_pythonw() -> None:
+    """Prevent print(..., flush=True) errors when launched console-free via pythonw.exe on Windows."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -28,13 +39,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mode", choices=["auto", "act", "teach", "collab"], help="Collaboration mode (Act / Teach / Work-with-me).")
     p.add_argument("--base-url", help="Base URL for openai_compat provider.")
     p.add_argument("--model", help="Override model name for the selected provider.")
-    p.add_argument("--task", help="Execute an initial instruction immediately.")
+    p.add_argument("--task", help="Execute an initial instruction immediately and exit.")
+    p.add_argument("--mic", action="store_true", help="Start hands-free microphone voice listening immediately.")
+    p.add_argument("--no-bar", action="store_true", help="Hide the bottom floating Spotlight command & voice dock.")
     p.add_argument("--demo", action="store_true", help="Run zero-API-key visual HUD & Tutor showcase (safe dry-run).")
     p.add_argument("--demo-once", action="store_true", help="Run visual demo tour once and exit automatically.")
     p.add_argument("--dry-run", action="store_true", help="Visualize clicks/actions on HUD without OS input injection.")
-    p.add_argument("--text-only", action="store_true", help="Disable mic/speaker audio and interact via text stream.")
-    p.add_argument("--no-overlay", action="store_true", help="Run headless without transparent desktop HUD overlay.")
-    p.add_argument("--capture-overlay", action="store_true", help="Make HUD visible to OBS / screen recorders.")
+    p.add_argument("--text-only", action="store_true", help="Mute AI voice output and disable mic audio.")
+    p.add_argument("--no-overlay", action="store_true", help="Run headless without desktop HUD or floating bar.")
+    p.add_argument("--capture-overlay", action="store_true", help="Make HUD & floating bar visible to OBS / screen recorders.")
     p.add_argument("--grounder", choices=["none", "openai_compat", "gemini"], help="Optional System-2 high-res grounder.")
     p.add_argument("--grounder-strict", action="store_true", help="Abort click instead of falling back if grounder fails.")
     p.add_argument("--grounder-url", help="Base URL for openai_compat grounder (e.g. Ollama / vLLM / UI-TARS).")
@@ -94,7 +107,6 @@ def load_config(argv: Optional[list[str]] = None) -> tuple[Config, argparse.Name
     if args.no_confirm:
         cfg.confirm_sensitive = False
 
-    # Re-enforce post-init safety invariants (P0-3: mock & demo ALWAYS dry-run by default)
     cfg.__post_init__()
     return cfg, args
 
@@ -109,6 +121,7 @@ def _terminal_confirm(summary: str) -> bool:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    _ensure_stdio_for_pythonw()
     enable_dpi_awareness()
     cfg, args = load_config(argv)
 
@@ -120,6 +133,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         heartbeat_sec=cfg.heartbeat_frame_sec,
     )
     mapper = CoordinateMapper(streamer.monitor_rect)
+    ui_cmd_queue: queue.Queue[str] = queue.Queue()
 
     app = None
     if cfg.overlay_enabled:
@@ -134,10 +148,13 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     def on_state_change(state: AgentState, reason: str) -> None:
         overlay.push(OverlayEvent("state", {"state": state, "reason": reason}))
+        if state in (AgentState.PAUSED, AgentState.STOPPED):
+            overlay.push(OverlayEvent("stop_speech", {}))
         if reason:
             print(f"[State -> {state.value}] {reason}")
 
     def on_interrupt(reason: str) -> None:
+        overlay.push(OverlayEvent("stop_speech", {}))
         overlay.push(OverlayEvent("toast", {"text": f"Interrupted: {reason}"}))
 
     guard = SafetyGuard(
@@ -146,6 +163,46 @@ def main(argv: Optional[list[str]] = None) -> int:
         on_interrupt=on_interrupt,
     )
     guard.start_listeners()
+
+    provider = cfg.provider.lower().strip()
+    uses_vad_listener = provider in ("openai_compat", "mock") or not cfg.voice_enabled
+    auto_mic = args.mic or os.getenv("NANO_SKYDIVE_MIC", "false").lower() in ("1", "true", "yes")
+    voice_listener: Optional[VoiceListener] = None
+
+    if app is not None and not args.no_bar and not args.demo_once and not cfg.initial_task:
+        def toggle_pause() -> None:
+            if guard.state == AgentState.PAUSED:
+                guard.resume("Resumed from floating bar")
+            else:
+                guard.pause("Paused from floating bar")
+
+        def toggle_tts(enabled: bool) -> None:
+            cfg.voice_enabled = enabled
+
+        if uses_vad_listener:
+            voice_listener = VoiceListener(
+                on_transcript=lambda txt: ui_cmd_queue.put(txt),
+                on_barge_in=lambda: guard.interrupt("Voice barge-in"),
+                on_status=lambda txt, spk: overlay.push(OverlayEvent("voice_status", {"text": txt, "speaking": spk})),
+                is_tts_playing=lambda: bool(overlay.command_bar and overlay.command_bar.is_speaking()),
+            )
+
+        bar = SkydiveCommandBar(
+            monitor_geo=overlay.geometry(),
+            initial_mode=cfg.collab_mode,
+            on_submit_command=lambda cmd: ui_cmd_queue.put(cmd),
+            on_toggle_mic=lambda on: voice_listener.set_enabled(on) if voice_listener else None,
+            on_toggle_tts=toggle_tts,
+            on_toggle_pause=toggle_pause,
+            on_quit=lambda: guard.emergency_stop("Closed from floating bar"),
+            exclude_from_capture=not (args.capture_overlay or cfg.demo_mode),
+            mic_active=auto_mic if uses_vad_listener else cfg.voice_enabled,
+            tts_active=cfg.voice_enabled,
+        )
+        overlay.attach_command_bar(bar)
+        bar.show()
+        if voice_listener and auto_mic:
+            voice_listener.start()
 
     actor = DesktopActor(
         mapper=mapper,
@@ -161,16 +218,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     grounder = VisualGrounder(cfg, streamer)
     dispatcher = ToolDispatcher(actor=actor, grounder=grounder, emit_overlay=overlay.push)
 
-    auto_exit = 0.6 if (args.demo_once or (cfg.demo_mode and not sys.stdin.isatty())) else None
-    provider = cfg.provider.lower().strip()
+    has_ui_input = (app is not None and not args.no_bar) or (sys.stdin is not None and sys.stdin.isatty())
+    auto_exit = 0.6 if (args.demo_once or (cfg.demo_mode and not has_ui_input)) else None
     if provider == "mock" or cfg.demo_mode:
-        brain: Any = DemoBrain(cfg, streamer, dispatcher, guard, overlay.push, auto_exit_sec=auto_exit)
+        brain: Any = DemoBrain(cfg, streamer, dispatcher, guard, overlay.push, auto_exit_sec=auto_exit, ui_queue=ui_cmd_queue)
     elif provider == "openai_compat":
-        brain = OpenAICompatBrain(cfg, streamer, dispatcher, guard, overlay.push)
+        brain = OpenAICompatBrain(cfg, streamer, dispatcher, guard, overlay.push, ui_queue=ui_cmd_queue)
     elif provider == "openai":
-        brain = OpenAIRealtimeBrain(cfg, streamer, dispatcher, guard, overlay.push)
+        brain = OpenAIRealtimeBrain(cfg, streamer, dispatcher, guard, overlay.push, ui_queue=ui_cmd_queue)
     else:
-        brain = GeminiLiveBrain(cfg, streamer, dispatcher, guard, overlay.push)
+        brain = GeminiLiveBrain(cfg, streamer, dispatcher, guard, overlay.push, ui_queue=ui_cmd_queue)
 
     exit_code = 0
     worker_done = threading.Event()
@@ -210,6 +267,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         else:
             run_async_worker()
     finally:
+        if voice_listener is not None:
+            voice_listener.stop()
         guard.stop_listeners()
         overlay.close()
 
