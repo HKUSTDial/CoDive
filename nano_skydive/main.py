@@ -12,7 +12,7 @@ from typing import Optional
 from dotenv import load_dotenv
 
 from .actor import DesktopActor, SafetyGuard
-from .brain import DemoBrain, GeminiLiveBrain, OpenAIRealtimeBrain, ToolDispatcher
+from .brain import DemoBrain, GeminiLiveBrain, OpenAICompatBrain, OpenAIRealtimeBrain, ToolDispatcher
 from .grounder import VisualGrounder
 from .overlay import NullOverlay, SkydiveOverlay
 from .protocol import AgentState, Config, OverlayEvent
@@ -24,7 +24,14 @@ def build_parser() -> argparse.ArgumentParser:
         prog="nano-skydive",
         description="Nano-Skydive: <2,000-line real-time voice + vision desktop agent.",
     )
-    p.add_argument("--provider", choices=["gemini", "openai", "mock"], help="System-1 real-time model provider.")
+    p.add_argument(
+        "--provider",
+        choices=["gemini", "openai", "openai_compat", "mock"],
+        help="System-1 model provider (gemini/openai live WebSocket, or openai_compat Vision API).",
+    )
+    p.add_argument("--base-url", help="Base URL for openai_compat provider.")
+    p.add_argument("--model", help="Override model name for the selected provider.")
+    p.add_argument("--task", help="Execute an initial instruction immediately (great for openai_compat).")
     p.add_argument("--demo", action="store_true", help="Run zero-API-key visual HUD & Tutor showcase (safe dry-run).")
     p.add_argument("--demo-once", action="store_true", help="Run visual demo tour once and exit automatically.")
     p.add_argument("--dry-run", action="store_true", help="Visualize clicks/actions on HUD without OS input injection.")
@@ -51,6 +58,15 @@ def load_config(argv: Optional[list[str]] = None) -> tuple[Config, argparse.Name
 
     if args.provider:
         cfg.provider = args.provider
+    if args.base_url:
+        cfg.openai_base_url = args.base_url
+    if args.model:
+        if cfg.provider == "gemini":
+            cfg.gemini_model = args.model
+        else:
+            cfg.openai_model = args.model
+    if args.task:
+        cfg.initial_task = args.task
     if args.demo or args.demo_once:
         cfg.demo_mode = True
         cfg.provider = "mock"
@@ -133,6 +149,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     provider = cfg.provider.lower().strip()
     if provider == "mock" or cfg.demo_mode:
         brain: Any = DemoBrain(cfg, streamer, dispatcher, guard, overlay.push, auto_exit_sec=auto_exit)
+    elif provider == "openai_compat":
+        brain = OpenAICompatBrain(cfg, streamer, dispatcher, guard, overlay.push)
     elif provider == "openai":
         brain = OpenAIRealtimeBrain(cfg, streamer, dispatcher, guard, overlay.push)
     else:

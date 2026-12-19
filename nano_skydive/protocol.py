@@ -27,6 +27,9 @@ class Config:
         )
     )
     openai_api_key: str = field(default_factory=lambda: os.getenv("OPENAI_API_KEY", ""))
+    openai_base_url: str = field(
+        default_factory=lambda: os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    )
     openai_model: str = field(
         default_factory=lambda: os.getenv("NANO_SKYDIVE_OPENAI_MODEL", "gpt-4o-realtime-preview")
     )
@@ -50,6 +53,7 @@ class Config:
     overlay_enabled: bool = True
     confirm_sensitive: bool = True
     demo_mode: bool = False
+    initial_task: str = ""
 
 
 @dataclass(frozen=True)
@@ -92,125 +96,55 @@ BEHAVIOR RULES:
 """
 
 
+def _tool(name: str, desc: str, props: dict[str, Any], req: list[str] | None = None) -> dict[str, Any]:
+    schema: dict[str, Any] = {"type": "object", "properties": props}
+    if req:
+        schema["required"] = req
+    return {"name": name, "description": desc, "parameters": schema}
+
+
 TOOL_SCHEMAS: list[dict[str, Any]] = [
-    {
-        "name": "click",
-        "description": "Click at normalized screen coordinates (0..1000).",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "x": {"type": "number", "description": "Normalized X coordinate (0..1000)."},
-                "y": {"type": "number", "description": "Normalized Y coordinate (0..1000)."},
-                "button": {"type": "string", "enum": ["left", "right", "middle"]},
-                "clicks": {"type": "integer", "description": "1 for single click, 2 for double click."},
-                "target": {"type": "string", "description": "Short visual description of target UI element."},
-                "sensitive": {"type": "boolean", "description": "True if action is irreversible/sensitive."},
-            },
-            "required": ["x", "y"],
-        },
-    },
-    {
-        "name": "type_text",
-        "description": "Type text into the focused field, optionally clicking (x, y) first.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "text": {"type": "string", "description": "Text content to type."},
-                "press_enter": {"type": "boolean", "description": "Press Enter after typing."},
-                "x": {"type": "number", "description": "Optional normalized X (0..1000) to click first."},
-                "y": {"type": "number", "description": "Optional normalized Y (0..1000) to click first."},
-                "target": {"type": "string", "description": "Optional target description if clicking first."},
-                "sensitive": {"type": "boolean", "description": "True if submitting sensitive content."},
-            },
-            "required": ["text"],
-        },
-    },
-    {
-        "name": "hotkey",
-        "description": "Press a keyboard shortcut combination such as ['ctrl', 'l'] or ['alt', 'tab'].",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "keys": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Ordered list of keys to hold and press.",
-                },
-                "sensitive": {"type": "boolean", "description": "True if shortcut performs destructive action."},
-            },
-            "required": ["keys"],
-        },
-    },
-    {
-        "name": "scroll",
-        "description": "Scroll mouse wheel at optional normalized (x, y). Negative dy scrolls down.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "dx": {"type": "integer", "description": "Horizontal scroll ticks."},
-                "dy": {"type": "integer", "description": "Vertical scroll ticks (negative = down, positive = up)."},
-                "x": {"type": "number", "description": "Optional normalized X (0..1000)."},
-                "y": {"type": "number", "description": "Optional normalized Y (0..1000)."},
-            },
-            "required": ["dy"],
-        },
-    },
-    {
-        "name": "drag",
-        "description": "Click and drag from normalized (x1, y1) to (x2, y2).",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "x1": {"type": "number"},
-                "y1": {"type": "number"},
-                "x2": {"type": "number"},
-                "y2": {"type": "number"},
-                "duration_ms": {"type": "integer", "description": "Drag duration in milliseconds."},
-            },
-            "required": ["x1", "y1", "x2", "y2"],
-        },
-    },
-    {
-        "name": "point_at",
-        "description": "Draw an on-screen animated pointer arrow and label at (x, y) to guide the user.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "x": {"type": "number", "description": "Normalized X (0..1000)."},
-                "y": {"type": "number", "description": "Normalized Y (0..1000)."},
-                "label": {"type": "string", "description": "Short guidance caption displayed next to pointer."},
-            },
-            "required": ["x", "y", "label"],
-        },
-    },
-    {
-        "name": "highlight_box",
-        "description": "Draw a glowing highlight rectangle and guidance caption over a screen region.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "x1": {"type": "number", "description": "Left X (0..1000)."},
-                "y1": {"type": "number", "description": "Top Y (0..1000)."},
-                "x2": {"type": "number", "description": "Right X (0..1000)."},
-                "y2": {"type": "number", "description": "Bottom Y (0..1000)."},
-                "label": {"type": "string", "description": "Guidance label shown above the highlight box."},
-            },
-            "required": ["x1", "y1", "x2", "y2", "label"],
-        },
-    },
-    {
-        "name": "clear_annotations",
-        "description": "Clear all on-screen guidance pointers and highlight boxes.",
-        "parameters": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "wait",
-        "description": "Pause briefly for UI animations or page loads to settle.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "ms": {"type": "integer", "description": "Duration to wait in milliseconds (100..5000)."}
-            },
-        },
-    },
+    _tool("click", "Click at normalized screen coordinates (0..1000).", {
+        "x": {"type": "number", "description": "Normalized X (0..1000)."},
+        "y": {"type": "number", "description": "Normalized Y (0..1000)."},
+        "button": {"type": "string", "enum": ["left", "right", "middle"]},
+        "clicks": {"type": "integer", "description": "1=single, 2=double click."},
+        "target": {"type": "string", "description": "Short visual description of target element."},
+        "sensitive": {"type": "boolean", "description": "True if action is irreversible/sensitive."},
+    }, ["x", "y"]),
+    _tool("type_text", "Type text into the focused field, optionally clicking (x, y) first.", {
+        "text": {"type": "string", "description": "Text content to type (supports Unicode/CJK)."},
+        "press_enter": {"type": "boolean", "description": "Press Enter after typing."},
+        "x": {"type": "number", "description": "Optional normalized X (0..1000) to click first."},
+        "y": {"type": "number", "description": "Optional normalized Y (0..1000) to click first."},
+        "target": {"type": "string", "description": "Optional target description if clicking first."},
+        "sensitive": {"type": "boolean", "description": "True if submitting sensitive content."},
+    }, ["text"]),
+    _tool("hotkey", "Press a keyboard shortcut combination such as ['ctrl', 'l'].", {
+        "keys": {"type": "array", "items": {"type": "string"}, "description": "Ordered keys to press."},
+        "sensitive": {"type": "boolean", "description": "True if destructive shortcut."},
+    }, ["keys"]),
+    _tool("scroll", "Scroll mouse wheel at optional normalized (x, y). Negative dy scrolls down.", {
+        "dx": {"type": "integer", "description": "Horizontal scroll ticks."},
+        "dy": {"type": "integer", "description": "Vertical scroll ticks (negative=down, positive=up)."},
+        "x": {"type": "number"}, "y": {"type": "number"},
+    }, ["dy"]),
+    _tool("drag", "Click and drag from normalized (x1, y1) to (x2, y2).", {
+        "x1": {"type": "number"}, "y1": {"type": "number"},
+        "x2": {"type": "number"}, "y2": {"type": "number"},
+        "duration_ms": {"type": "integer", "description": "Drag duration in ms."},
+    }, ["x1", "y1", "x2", "y2"]),
+    _tool("point_at", "Draw an on-screen animated pointer arrow and label at (x, y) to guide the user.", {
+        "x": {"type": "number"}, "y": {"type": "number"},
+        "label": {"type": "string", "description": "Guidance caption next to pointer."},
+    }, ["x", "y", "label"]),
+    _tool("highlight_box", "Draw a glowing highlight rectangle and guidance caption over a screen region.", {
+        "x1": {"type": "number"}, "y1": {"type": "number"},
+        "x2": {"type": "number"}, "y2": {"type": "number"},
+        "label": {"type": "string", "description": "Guidance label above the box."},
+    }, ["x1", "y1", "x2", "y2", "label"]),
+    _tool("clear_annotations", "Clear all on-screen guidance pointers and highlight boxes.", {}),
+    _tool("wait", "Pause briefly for UI animations to settle.", {
+        "ms": {"type": "integer", "description": "Duration in ms (100..5000)."},
+    }),
 ]

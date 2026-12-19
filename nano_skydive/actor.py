@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ctypes
 import math
+import sys
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -12,46 +14,58 @@ from pynput import keyboard, mouse
 from .protocol import AgentState, OverlayEvent
 from .screen import CoordinateMapper
 
-DANGEROUS_HOTKEYS = {
-    ("alt", "f4"),
-    ("ctrl", "alt", "delete"),
-    ("ctrl", "shift", "delete"),
-    ("cmd", "q"),
-    ("cmd", "option", "esc"),
-}
+DANGEROUS_HOTKEYS = {("alt", "f4"), ("ctrl", "alt", "delete"), ("ctrl", "shift", "delete"), ("cmd", "q"), ("cmd", "option", "esc")}
 
 KEY_ALIASES: dict[str, keyboard.Key] = {
-    "ctrl": keyboard.Key.ctrl,
-    "control": keyboard.Key.ctrl,
-    "alt": keyboard.Key.alt,
-    "option": keyboard.Key.alt,
-    "shift": keyboard.Key.shift,
-    "win": keyboard.Key.cmd,
-    "cmd": keyboard.Key.cmd,
-    "command": keyboard.Key.cmd,
-    "super": keyboard.Key.cmd,
-    "enter": keyboard.Key.enter,
-    "return": keyboard.Key.enter,
-    "esc": keyboard.Key.esc,
-    "escape": keyboard.Key.esc,
-    "tab": keyboard.Key.tab,
-    "space": keyboard.Key.space,
-    "backspace": keyboard.Key.backspace,
-    "delete": keyboard.Key.delete,
-    "del": keyboard.Key.delete,
-    "up": keyboard.Key.up,
-    "down": keyboard.Key.down,
-    "left": keyboard.Key.left,
-    "right": keyboard.Key.right,
-    "home": keyboard.Key.home,
-    "end": keyboard.Key.end,
-    "pageup": keyboard.Key.page_up,
-    "pagedown": keyboard.Key.page_down,
+    "ctrl": keyboard.Key.ctrl, "control": keyboard.Key.ctrl, "alt": keyboard.Key.alt, "option": keyboard.Key.alt,
+    "shift": keyboard.Key.shift, "win": keyboard.Key.cmd, "cmd": keyboard.Key.cmd, "command": keyboard.Key.cmd,
+    "super": keyboard.Key.cmd, "enter": keyboard.Key.enter, "return": keyboard.Key.enter, "esc": keyboard.Key.esc,
+    "escape": keyboard.Key.esc, "tab": keyboard.Key.tab, "space": keyboard.Key.space, "backspace": keyboard.Key.backspace,
+    "delete": keyboard.Key.delete, "del": keyboard.Key.delete, "up": keyboard.Key.up, "down": keyboard.Key.down,
+    "left": keyboard.Key.left, "right": keyboard.Key.right, "home": keyboard.Key.home, "end": keyboard.Key.end,
+    "pageup": keyboard.Key.page_up, "pagedown": keyboard.Key.page_down,
 }
 for _i in range(1, 13):
     _k = getattr(keyboard.Key, f"f{_i}", None)
     if _k is not None:
         KEY_ALIASES[f"f{_i}"] = _k
+
+
+def _win32_send_unicode(text: str) -> bool:
+    """Bypass active IME (e.g. Chinese Pinyin) on Windows via direct UTF-16 KEYEVENTF_UNICODE."""
+    if sys.platform != "win32" or not text:
+        return False
+    try:
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long), ("mouseData", ctypes.c_ulong),
+                        ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort), ("dwFlags", ctypes.c_ulong),
+                        ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+        class INPUT_UNION(ctypes.Union):
+            _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT)]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", ctypes.c_ulong), ("u", INPUT_UNION)]
+
+        events: list[tuple[int, int]] = []
+        for ch in text:
+            b = ch.encode("utf-16-le")
+            units = [int.from_bytes(b[i : i + 2], "little") for i in range(0, len(b), 2)]
+            for u in units:
+                events.append((u, 0x0004))
+            for u in reversed(units):
+                events.append((u, 0x0004 | 0x0002))
+        arr = (INPUT * len(events))()
+        for idx, (code, flags) in enumerate(events):
+            arr[idx].type = 1
+            arr[idx].u.ki = KEYBDINPUT(0, code, flags, 0, 0)
+        sent = ctypes.windll.user32.SendInput(len(arr), ctypes.byref(arr), ctypes.sizeof(INPUT))
+        return sent == len(arr)
+    except Exception:
+        return False
 
 
 class SafetyGuard:
@@ -277,13 +291,14 @@ class DesktopActor:
                 self.emit_overlay(OverlayEvent("ripple", {"x": lx, "y": ly, "label": "focus & type"}))
                 if not self.dry_run:
                     self._mouse.click(mouse.Button.left, 1)
-                    time.sleep(0.05)
+                    time.sleep(0.08)
             text = str(args.get("text", ""))
             press_enter = bool(args.get("press_enter", False))
             preview = text if len(text) <= 24 else text[:21] + "..."
             self.emit_overlay(OverlayEvent("toast", {"text": f"Type: {preview}"}))
             if not self.dry_run:
-                self._kb.type(text)
+                if not _win32_send_unicode(text):
+                    self._kb.type(text)
                 if press_enter:
                     time.sleep(0.02)
                     self._kb.tap(keyboard.Key.enter)

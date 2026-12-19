@@ -8,6 +8,7 @@ import json
 import sys
 from typing import Any, Callable, Optional
 
+import httpx
 import websockets
 from google import genai
 from google.genai import types
@@ -22,31 +23,15 @@ from .screen import ScreenStreamer
 class ToolDispatcher:
     """Bridges live model tool calls -> optional System-2 VisualGrounder -> DesktopActor."""
 
-    def __init__(
-        self,
-        actor: DesktopActor,
-        grounder: VisualGrounder,
-        emit_overlay: Callable[[OverlayEvent], None],
-    ) -> None:
-        self.actor = actor
-        self.grounder = grounder
-        self.emit_overlay = emit_overlay
+    def __init__(self, actor: DesktopActor, grounder: VisualGrounder, emit_overlay: Callable[[OverlayEvent], None]) -> None:
+        self.actor, self.grounder, self.emit_overlay = actor, grounder, emit_overlay
 
     async def dispatch(self, name: str, raw_args: Optional[dict[str, Any]]) -> dict[str, Any]:
         args = dict(raw_args or {})
-        if (
-            self.grounder.enabled
-            and name in ("click", "type_text")
-            and args.get("target")
-            and "x" in args
-            and "y" in args
-            and args["x"] is not None
-            and args["y"] is not None
-        ):
+        if self.grounder.enabled and name in ("click", "type_text") and args.get("target") and args.get("x") is not None and args.get("y") is not None:
             gx, gy = await self.grounder.refine(str(args["target"]), float(args["x"]), float(args["y"]))
             args["x"], args["y"] = gx, gy
             self.emit_overlay(OverlayEvent("toast", {"text": f"Grounded: {args['target']} -> ({gx:.0f}, {gy:.0f})"}))
-
         return await asyncio.to_thread(self.actor.execute, name, args)
 
 
@@ -67,19 +52,8 @@ async def _stdin_line_reader(queue: asyncio.Queue[str], stop_event: asyncio.Even
 class GeminiLiveBrain:
     """Native bidirectional audio + live screen frame streaming over Google Gemini Live API."""
 
-    def __init__(
-        self,
-        config: Config,
-        streamer: ScreenStreamer,
-        dispatcher: ToolDispatcher,
-        guard: SafetyGuard,
-        emit_overlay: Callable[[OverlayEvent], None],
-    ) -> None:
-        self.config = config
-        self.streamer = streamer
-        self.dispatcher = dispatcher
-        self.guard = guard
-        self.emit_overlay = emit_overlay
+    def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None]) -> None:
+        self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay = config, streamer, dispatcher, guard, emit_overlay
         self.audio = AudioDuplex(input_rate=16000, output_rate=24000, enabled=config.voice_enabled)
 
     async def run(self, stop_event: asyncio.Event) -> None:
@@ -206,19 +180,8 @@ class GeminiLiveBrain:
 class OpenAIRealtimeBrain:
     """Bidirectional PCM16 voice + periodic screen frames over OpenAI Realtime WebSocket."""
 
-    def __init__(
-        self,
-        config: Config,
-        streamer: ScreenStreamer,
-        dispatcher: ToolDispatcher,
-        guard: SafetyGuard,
-        emit_overlay: Callable[[OverlayEvent], None],
-    ) -> None:
-        self.config = config
-        self.streamer = streamer
-        self.dispatcher = dispatcher
-        self.guard = guard
-        self.emit_overlay = emit_overlay
+    def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None]) -> None:
+        self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay = config, streamer, dispatcher, guard, emit_overlay
         self.audio = AudioDuplex(input_rate=24000, output_rate=24000, enabled=config.voice_enabled)
 
     async def run(self, stop_event: asyncio.Event) -> None:
@@ -369,6 +332,85 @@ class OpenAIRealtimeBrain:
                 if fresh is not None:
                     await self._send_frame(ws, fresh.jpeg_bytes)
                 await ws.send(json.dumps({"type": "response.create"}))
+
+
+class OpenAICompatBrain:
+    """Universal /v1/chat/completions Vision + Tool-Calling brain (OpenRouter, Qwen-VL, vLLM, Ollama, proxies)."""
+
+    def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None]) -> None:
+        self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay = config, streamer, dispatcher, guard, emit_overlay
+
+    async def run(self, stop_event: asyncio.Event) -> None:
+        base_url = self.config.openai_base_url.rstrip("/")
+        headers = {"Content-Type": "application/json"}
+        if self.config.openai_api_key:
+            headers["Authorization"] = f"Bearer {self.config.openai_api_key}"
+        tools = [{"type": "function", "function": s} for s in TOOL_SCHEMAS]
+        self.guard.set_state(AgentState.WATCHING, f"Connected ({self.config.openai_model})")
+
+        if self.config.initial_task:
+            await self.run_task(self.config.initial_task, base_url, headers, tools, stop_event)
+            stop_event.set()
+            return
+
+        print(f"[Nano-Skydive] OpenAI-Compatible Vision ready ({self.config.openai_model}). Type a task or /quit:")
+        text_q: asyncio.Queue[str] = asyncio.Queue()
+        reader = asyncio.create_task(_stdin_line_reader(text_q, stop_event))
+        try:
+            while not stop_event.is_set() and self.guard.state != AgentState.STOPPED:
+                try:
+                    task = await asyncio.wait_for(text_q.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    continue
+                if task.lower() in ("/quit", "/exit"):
+                    stop_event.set()
+                    break
+                await self.run_task(task, base_url, headers, tools, stop_event)
+        finally:
+            reader.cancel()
+
+    async def run_task(
+        self, task: str, base_url: str, headers: dict[str, str], tools: list[dict[str, Any]], stop_event: asyncio.Event
+    ) -> None:
+        messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            for step in range(8):
+                if stop_event.is_set() or self.guard.state == AgentState.STOPPED:
+                    return
+                # Prune prior screenshots so multi-step HTTP payloads stay O(1) (~115 KB)
+                for m in messages:
+                    if m.get("role") == "user" and isinstance(m.get("content"), list):
+                        m["content"] = [c for c in m["content"] if c.get("type") != "image_url"]
+                frame = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
+                b64 = base64.b64encode(frame.jpeg_bytes).decode("ascii") if frame else ""
+                prompt = task if step == 0 else "Observe the updated screen after your action. Continue remaining steps or finish concisely."
+                messages.append({
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                    ],
+                })
+                resp = await client.post(
+                    f"{base_url}/chat/completions",
+                    headers=headers,
+                    json={"model": self.config.openai_model, "messages": messages, "tools": tools, "temperature": 0.1},
+                )
+                resp.raise_for_status()
+                msg = resp.json()["choices"][0]["message"]
+                messages.append(msg)
+                if msg.get("content"):
+                    print(f"[AI] {msg['content']}")
+                    self.emit_overlay(OverlayEvent("toast", {"text": str(msg["content"])[:60]}))
+                tcalls = msg.get("tool_calls") or []
+                if not tcalls:
+                    return
+                for tc in tcalls:
+                    fn = tc["function"]["name"]
+                    fargs = json.loads(tc["function"].get("arguments") or "{}")
+                    print(f"[Action] {fn}({fargs})")
+                    res = await self.dispatcher.dispatch(fn, fargs)
+                    messages.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(res)})
 
 
 class DemoBrain:

@@ -5,8 +5,9 @@ from __future__ import annotations
 import ctypes
 import io
 import sys
+import threading
 import time
-from typing import Optional
+from typing import Any, Optional
 
 import mss
 import numpy as np
@@ -88,39 +89,41 @@ class ScreenStreamer:
         self.heartbeat_sec = heartbeat_sec
         self._prev_thumb: Optional[np.ndarray] = None
         self._last_emit_ts: float = 0.0
+        self._tls = threading.local()
         self._cached_monitor: MonitorRect = self.probe_monitor()
 
+    def _get_sct(self) -> Any:
+        sct = getattr(self._tls, "sct", None)
+        if sct is None:
+            sct = _MSS_CLS()
+            self._tls.sct = sct
+        return sct
+
     def probe_monitor(self) -> MonitorRect:
-        with _MSS_CLS() as sct:
-            monitors = sct.monitors
-            idx = self.monitor_index if 0 <= self.monitor_index < len(monitors) else 1
-            if idx >= len(monitors):
-                idx = 0
-            m = monitors[idx]
-            self._cached_monitor = MonitorRect(
-                left=int(m["left"]),
-                top=int(m["top"]),
-                width=int(m["width"]),
-                height=int(m["height"]),
-            )
-            return self._cached_monitor
+        sct = self._get_sct()
+        monitors = sct.monitors
+        idx = self.monitor_index if 0 <= self.monitor_index < len(monitors) else 1
+        if idx >= len(monitors):
+            idx = 0
+        m = monitors[idx]
+        self._cached_monitor = MonitorRect(int(m["left"]), int(m["top"]), int(m["width"]), int(m["height"]))
+        return self._cached_monitor
 
     @property
     def monitor_rect(self) -> MonitorRect:
         return self._cached_monitor
 
     def _grab_pil(self) -> tuple[Image.Image, MonitorRect]:
-        with _MSS_CLS() as sct:
-            monitors = sct.monitors
-            idx = self.monitor_index if 0 <= self.monitor_index < len(monitors) else 1
-            if idx >= len(monitors):
-                idx = 0
-            m = monitors[idx]
-            rect = MonitorRect(int(m["left"]), int(m["top"]), int(m["width"]), int(m["height"]))
-            self._cached_monitor = rect
-            raw = sct.grab(m)
-            img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
-            return img, rect
+        sct = self._get_sct()
+        monitors = sct.monitors
+        idx = self.monitor_index if 0 <= self.monitor_index < len(monitors) else 1
+        if idx >= len(monitors):
+            idx = 0
+        m = monitors[idx]
+        rect = MonitorRect(int(m["left"]), int(m["top"]), int(m["width"]), int(m["height"]))
+        self._cached_monitor = rect
+        raw = sct.grab(m)
+        return Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX"), rect
 
     def capture_stream_frame(self, force: bool = False) -> Optional[ScreenFrame]:
         """Grab a resized JPEG frame; returns None if screen hasn't meaningfully changed."""
