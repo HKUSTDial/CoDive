@@ -591,7 +591,9 @@ class OpenAICompatBrain:
         parser = ActionStreamParser()
         running_actions: list[asyncio.Task[dict[str, Any]]] = []
         full_text: list[str] = []
-        payload = {"model": self.config.openai_model, "messages": messages, "temperature": 0.1, "stream": True}
+        payload: dict[str, Any] = {"model": self.config.openai_model, "messages": messages, "temperature": 0.1, "stream": True}
+        if "deepseek" in self.config.openai_model.lower():
+            payload["thinking"] = {"type": "disabled"}
 
         async with client.stream("POST", f"{base_url}/chat/completions", headers=headers, json=payload) as resp:
             resp.raise_for_status()

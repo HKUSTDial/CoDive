@@ -187,6 +187,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         except BaseException as exc:
             worker_err.append(exc)
         finally:
+            try:
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            except Exception:
+                pass
             loop.close()
             worker_done.set()
 

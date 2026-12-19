@@ -103,7 +103,7 @@ class VisualGrounder:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "temperature": 0.0,
             "max_tokens": 64,
@@ -115,6 +115,8 @@ class VisualGrounder:
                 ],
             }],
         }
+        if "deepseek" in self.model.lower():
+            payload["thinking"] = {"type": "disabled"}
         async with httpx.AsyncClient(timeout=3.5) as client:
             resp = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=payload)
             resp.raise_for_status()
