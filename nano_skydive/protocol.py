@@ -71,6 +71,7 @@ class Config:
     confirm_sensitive: bool = True
     verify_execution: bool = True
     stream_actions: bool = True
+    max_steps: int = 30
     demo_mode: bool = False
     initial_task: str = ""
 
@@ -120,6 +121,8 @@ RELIABILITY & PRECISION RULES:
 - For opening desktop apps (Chrome, Edge, Notepad, Calculator, Explorer, VS Code), prefer `launch_app`.
 - Inside an open browser, `hotkey` `["ctrl", "l"]` followed by `type_text` (`press_enter=true`) focuses the address/search bar reliably.
 - Desktop icons require `clicks=2` (double-click); taskbar buttons, menus, and web links use `clicks=1`.
+- On video sites (e.g. Bilibili / YouTube), hover/click or `drag` along the bottom timeline of the video frame to scrub progress; if clicking Like pops up a login modal, close the modal (`✕` or `hotkey` `["esc"]`) and continue remaining tasks.
+- In PowerPoint (`launch_app` `"powerpoint"`), click a slide's title or body placeholder before `type_text` (use `\n` for bullet lines), and press `hotkey` `["ctrl", "m"]` to insert a new slide.
 - Always pass a clear visual `target` description on `click` and `type_text` so high-res grounding can lock onto the exact center.
 - Set `sensitive=true` for irreversible actions (sending messages, deleting files, payments, closing unsaved work).
 """
@@ -196,7 +199,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "url": {"type": "string", "description": "Full https:// URL or search query."},
         "sensitive": {"type": "boolean"},
     }, ["url"]),
-    _tool("launch_app", "Launch a desktop application reliably by name (e.g. chrome, edge, browser, notepad, calc, explorer, code).", {
+    _tool("launch_app", "Launch a desktop application reliably by name (e.g. powerpoint, ppt, excel, word, chrome, edge, browser, notepad, calc, explorer, code).", {
         "app": {"type": "string", "description": "Application name or alias."},
         "sensitive": {"type": "boolean"},
     }, ["app"]),

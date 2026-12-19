@@ -32,9 +32,10 @@ dev = [
 
 [project.scripts]
 nano-skydive = "nano_skydive.main:main"
+nano-skydive-bench = "benchmarks.long_horizon_bench:main"
 
 [tool.setuptools.packages.find]
-include = ["nano_skydive*"]
+include = ["nano_skydive*", "benchmarks*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

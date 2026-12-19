@@ -193,3 +193,66 @@ async def test_e2e_interrupt_anytime_mid_task_redirect(tmp_path: Path) -> None:
     assert all(r["status"] == "ok" for r in res_new)
     assert h.excel_chart == "bar_chart"
     assert any(e.kind == "pointer" and "Your turn:" in e.payload.get("label", "") for e in h.events)
+
+
+def test_bilibili_powerpoint_long_horizon_evaluator_and_com_parser() -> None:
+    """Verify standardized 8-checkpoint Bilibili + PowerPoint benchmark evaluator & strict PPT COM slide scoring."""
+    import time
+    from benchmarks.long_horizon_bench import (
+        RealDesktopEvaluator,
+        is_bilibili_video_title,
+        parse_ppt_com_json,
+    )
+
+    # Homepage and search index titles MUST NOT falsely trigger C2 (video playback page)
+    assert is_bilibili_video_title("哔哩哔哩 (゜-゜)つロ 干杯~-bilibili - Google Chrome") is False
+    assert is_bilibili_video_title("天气 - 搜索结果_哔哩哔哩_bilibili - Google Chrome") is False
+    assert is_bilibili_video_title("全国未来三天强降雨天气预报解读_哔哩哔哩_bilibili - Google Chrome") is True
+
+    ev = RealDesktopEvaluator()
+    # C1: Search page
+    ev.poll_os_windows(["天气 - 搜索结果_哔哩哔哩_bilibili - Google Chrome"])
+    assert "C1_bilibili_search" in ev.passed_at
+    assert "C2_open_video_page" not in ev.passed_at
+
+    # C2: Real weather video page opened
+    ev.poll_os_windows(["全国未来三天强降雨天气预报解读_哔哩哔哩_bilibili - Google Chrome"])
+    assert "C2_open_video_page" in ev.passed_at
+
+    now = time.monotonic()
+    trace = [
+        {"kind": "act", "ts": now + 0.1, "tool": "drag", "args": {"x1": 220, "y1": 620, "x2": 520, "y2": 620}, "target": "视频进度条", "result": {"status": "ok"}},
+        {"kind": "act", "ts": now + 0.2, "tool": "click", "args": {"x": 180, "y": 710}, "target": "视频下方点赞大拇指按钮", "result": {"status": "ok"}},
+        {"kind": "say", "ts": now + 0.3, "text": "视频总结：该视频详细解读了未来三天南方强降雨与气温变化趋势。"},
+        {"kind": "act", "ts": now + 0.4, "tool": "scroll", "args": {"x": 450, "y": 650, "dy": -8}, "target": "评论区", "result": {"status": "ok"}},
+        {"kind": "say", "ts": now + 0.5, "text": "评论区观察：网友们主要在讨论周末出门要不要带伞以及各地降温体感。"},
+    ]
+    ev.evaluate_trace(trace)
+    for cid in ("C3_scrub_progress", "C4_like_video", "C5_summarize_video", "C6_browse_comments"):
+        assert cid in ev.passed_at
+
+    # 1-slide incomplete PPT MUST NOT pass C8
+    incomplete_ppt = parse_ppt_com_json({
+        "running": True,
+        "presentation_name": "演示文稿1",
+        "slide_count": 1,
+        "slides_text": ["Nano-Skydive 报告"],
+    })
+    ev.finalize_with_ppt(incomplete_ppt)
+    assert "C7_open_powerpoint" in ev.passed_at
+    assert "C8_author_arch_slides" not in ev.passed_at
+
+    # >=2 genuine architecture slides pass C8
+    valid_ppt = parse_ppt_com_json({
+        "running": True,
+        "presentation_name": "演示文稿1",
+        "slide_count": 2,
+        "slides_text": [
+            "Nano-Skydive 架构特点报告 | 全双工实时语音视觉桌面智能体",
+            "核心架构特点 | 1. System-1 + crop_zoom 局部放大双脑定位\n2. 流式 FIFO ACT 零等待执行\n3. 随时插话打断与 Teach/Collab 四大协作模式",
+        ],
+    })
+    ev.finalize_with_ppt(valid_ppt)
+    assert "C8_author_arch_slides" in ev.passed_at
+    assert len(ev.passed_at) == 8
+

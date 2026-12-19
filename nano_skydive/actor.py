@@ -72,6 +72,14 @@ def _win32_send_unicode_char(ch: str) -> bool:
 
 def _type_char_cross_platform(kb: keyboard.Controller, ch: str) -> None:
     """Type one character reliably across Windows (IME-proof), macOS, and Linux X11/Xvfb (keymap-synced)."""
+    if ch == "\n":
+        kb.tap(keyboard.Key.enter)
+        time.sleep(0.025)
+        return
+    if ch == "\t":
+        kb.tap(keyboard.Key.tab)
+        time.sleep(0.02)
+        return
     if sys.platform == "win32" and _win32_send_unicode_char(ch):
         return
     disp = getattr(kb, "_display", None)
@@ -426,9 +434,9 @@ class DesktopActor:
         sx, sy = self.mapper.to_screen(norm_x, norm_y)
         lx, ly = sx - self.mapper.monitor.left, sy - self.mapper.monitor.top
         if not self.dry_run:
-            self.guard.mark_ai_cursor(sx, sy, grace_sec=0.3)
+            self.guard.mark_ai_cursor(sx, sy, grace_sec=0.35)
             self._mouse.position = (sx, sy)
-            time.sleep(0.02)
+            time.sleep(0.045)
         return sx, sy, lx, ly
 
     def _dispatch_input(self, name: str, args: dict[str, Any], epoch: int) -> dict[str, Any]:
@@ -454,7 +462,7 @@ class DesktopActor:
                     time.sleep(0.10)
             else:
                 self.guard.clear_ai_cursor()
-            text = str(args.get("text", ""))
+            text = str(args.get("text", "")).replace("\r\n", "\n").replace("\r", "\n")
             press_enter = bool(args.get("press_enter", False))
             self.emit_overlay(OverlayEvent("toast", {"text": f"Type: {text[:24]}"}))
             typed = 0
@@ -499,8 +507,17 @@ class DesktopActor:
             if args.get("x") is not None and args.get("y") is not None:
                 _, _, lx, ly = self._move_cursor(args["x"], args["y"])
                 self.emit_overlay(OverlayEvent("ripple", {"x": lx, "y": ly, "label": f"scroll {dy}"}))
+            self.guard.clear_ai_cursor()
             if not self.dry_run:
-                self._mouse.scroll(dx, dy)
+                if dy != 0 and dx == 0:
+                    step_y = -1 if dy < 0 else 1
+                    for _ in range(min(24, abs(dy))):
+                        if self.guard.should_abort(epoch)[0]:
+                            break
+                        self._mouse.scroll(0, step_y)
+                        time.sleep(0.018)
+                else:
+                    self._mouse.scroll(dx, dy)
             return {"status": "ok", "dry_run": self.dry_run, "dx": dx, "dy": dy}
 
         if name == "drag":
@@ -512,7 +529,7 @@ class DesktopActor:
             steps = max(8, int(dur * 60))
             completed = 0
             if not self.dry_run:
-                self.guard.mark_ai_cursor(sx1, sy1, grace_sec=0.3)
+                self.guard.mark_ai_cursor(sx1, sy1, grace_sec=0.35)
                 self._mouse.press(mouse.Button.left)
                 try:
                     for i in range(1, steps + 1):
@@ -550,7 +567,8 @@ class DesktopActor:
             self.emit_overlay(OverlayEvent("toast", {"text": f"Open URL: {final_url[:42]}"}))
             if not self.dry_run:
                 webbrowser.open(final_url, new=2)
-                wait_res = self._interruptible_sleep_ms(900, epoch)
+                _win32_focus_window_matching(None, ("chrome", "edge", "firefox", "哔哩哔哩", "bilibili"), wait_sec=1.2)
+                wait_res = self._interruptible_sleep_ms(700, epoch)
                 if wait_res["status"] != "ok":
                     return wait_res
             return {"status": "ok", "dry_run": self.dry_run, "url": final_url}
@@ -583,14 +601,107 @@ class DesktopActor:
         return {"status": "ok", "waited_ms": ms}
 
 
+def _win32_lookup_app_path(exe_name: str) -> Optional[str]:
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                with winreg.OpenKey(hive, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}") as k:
+                    val, _ = winreg.QueryValueEx(k, "")
+                    if val and os.path.isfile(str(val)):
+                        return str(val)
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return None
+
+
+def _win32_focus_window_matching(pid: Optional[int], title_keywords: tuple[str, ...], wait_sec: float = 3.2) -> None:
+    """Wait briefly for a newly launched window (e.g. PowerPoint or Chrome) and bring it to foreground."""
+    if sys.platform != "win32":
+        return
+    user32 = ctypes.windll.user32
+    WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    deadline = time.monotonic() + wait_sec
+
+    while time.monotonic() < deadline:
+        matched_hwnd: list[int] = []
+
+        def _cb(hwnd: int, _lparam: int) -> bool:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            title = buf.value.lower()
+            wpid = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
+            if (pid and wpid.value == pid) or any(kw in title for kw in title_keywords):
+                matched_hwnd.append(hwnd)
+                return False
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(_cb), 0)
+        if matched_hwnd:
+            hwnd = matched_hwnd[0]
+            try:
+                if user32.IsIconic(hwnd):
+                    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                else:
+                    user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE for crisp desktop visibility
+                # Press & release Alt virtual key (0x12) so Windows allows background SetForegroundWindow
+                user32.keybd_event(0x12, 0, 0, 0)
+                user32.SetForegroundWindow(hwnd)
+                user32.keybd_event(0x12, 0, 2, 0)
+            except Exception:
+                pass
+            return
+        time.sleep(0.18)
+
+
 def _launch_safe_app(app_raw: str) -> tuple[bool, str]:
-    """Safely launch common desktop apps across Windows/macOS/Linux without shell injection."""
+    """Safely launch common desktop apps (including Office PowerPoint/Excel/Word) without shell injection."""
     key = app_raw.lower().strip()
     if key in ("browser", "web", "浏览器", "默认浏览器"):
         webbrowser.open("https://www.bing.com", new=2)
+        _win32_focus_window_matching(None, ("chrome", "edge", "firefox", "bing"), wait_sec=1.8)
         return True, "default_browser"
 
+    # Registry App Paths + standard paths for Office & desktop apps
+    reg_map: dict[str, tuple[str, list[str], tuple[str, ...]]] = {
+        "ppt": ("powerpnt.exe", ["/B"], ("powerpoint", "演示文稿", "wps")),
+        "powerpoint": ("powerpnt.exe", ["/B"], ("powerpoint", "演示文稿", "wps")),
+        "powerpnt": ("powerpnt.exe", ["/B"], ("powerpoint", "演示文稿", "wps")),
+        "幻灯片": ("powerpnt.exe", ["/B"], ("powerpoint", "演示文稿", "wps")),
+        "microsoft powerpoint": ("powerpnt.exe", ["/B"], ("powerpoint", "演示文稿")),
+        "excel": ("excel.exe", [], ("excel", "工作簿")),
+        "表格": ("excel.exe", [], ("excel", "工作簿")),
+        "word": ("winword.exe", [], ("word", "文档")),
+        "winword": ("winword.exe", [], ("word", "文档")),
+        "chrome": ("chrome.exe", [], ("chrome",)),
+        "谷歌浏览器": ("chrome.exe", [], ("chrome",)),
+        "google chrome": ("chrome.exe", [], ("chrome",)),
+        "edge": ("msedge.exe", [], ("edge",)),
+        "msedge": ("msedge.exe", [], ("edge",)),
+    }
+
+    if key in reg_map:
+        exe_name, extra_args, title_kws = reg_map[key]
+        reg_exe = _win32_lookup_app_path(exe_name)
+        if reg_exe:
+            proc = subprocess.Popen([reg_exe, *extra_args], close_fds=True)
+            _win32_focus_window_matching(proc.pid, title_kws, wait_sec=3.5)
+            return True, reg_exe
+
     win_aliases: dict[str, list[str]] = {
+        "ppt": [r"C:\Program Files\Microsoft Office\root\Office16\POWERPNT.EXE", "wpp.exe"],
+        "powerpoint": [r"C:\Program Files\Microsoft Office\root\Office16\POWERPNT.EXE", "wpp.exe"],
         "chrome": ["chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"],
         "谷歌浏览器": ["chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe"],
         "google chrome": ["chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe"],
@@ -619,7 +730,9 @@ def _launch_safe_app(app_raw: str) -> tuple[bool, str]:
     for cand in candidates:
         resolved = shutil.which(cand) or (cand if os.path.isfile(cand) else None)
         if resolved:
-            subprocess.Popen([resolved], close_fds=True)
+            extra = ["/B"] if resolved.lower().endswith("powerpnt.exe") else []
+            proc = subprocess.Popen([resolved, *extra], close_fds=True)
+            _win32_focus_window_matching(proc.pid, (key, "powerpoint", "chrome", "edge", "记事本", "notepad"), wait_sec=2.5)
             return True, resolved
     if sys.platform == "win32" and key.isalnum():
         try:

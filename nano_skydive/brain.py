@@ -219,6 +219,7 @@ class GeminiLiveBrain:
 
     def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None], ui_queue: Optional[queue.Queue[str]] = None) -> None:
         self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay, self.ui_queue = config, streamer, dispatcher, guard, emit_overlay, ui_queue
+        self.last_trace: list[dict[str, Any]] = []
         self.audio = AudioDuplex(input_rate=16000, output_rate=24000, enabled=config.voice_enabled)
         self._bg_tasks: set[asyncio.Task[Any]] = set()
 
@@ -411,6 +412,7 @@ class OpenAIRealtimeBrain:
 
     def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None], ui_queue: Optional[queue.Queue[str]] = None) -> None:
         self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay, self.ui_queue = config, streamer, dispatcher, guard, emit_overlay, ui_queue
+        self.last_trace: list[dict[str, Any]] = []
         self.audio = AudioDuplex(input_rate=24000, output_rate=24000, enabled=config.voice_enabled)
         self._bg_tasks: set[asyncio.Task[Any]] = set()
 
@@ -542,6 +544,7 @@ class OpenAICompatBrain:
 
     def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None], ui_queue: Optional[queue.Queue[str]] = None) -> None:
         self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay, self.ui_queue = config, streamer, dispatcher, guard, emit_overlay, ui_queue
+        self.last_trace: list[dict[str, Any]] = []
 
     async def run(self, stop_event: asyncio.Event) -> None:
         base_url = self.config.openai_base_url.rstrip("/")
@@ -604,6 +607,7 @@ class OpenAICompatBrain:
 
     async def run_task(self, task: str, base_url: str, headers: dict[str, str], stop_event: asyncio.Event) -> None:
         epoch = self.guard.current_epoch
+        self.last_trace = []
         use_stream_act = self.config.stream_actions
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": build_system_prompt(self.dispatcher.actor.collab_mode, streaming_protocol=use_stream_act)}
@@ -614,7 +618,7 @@ class OpenAICompatBrain:
 
         async with httpx.AsyncClient(timeout=60.0) as client:
             try:
-                for step in range(15):
+                for step in range(max(1, self.config.max_steps)):
                     if stop_event.is_set() or self.guard.should_abort(epoch)[0]:
                         return
                     for m in messages:
@@ -724,7 +728,9 @@ class OpenAICompatBrain:
                         await asyncio.sleep(0.16)
                     idx += 1
                     res = await self.dispatcher.dispatch(item["tool"], item["args"], epoch)
-                    action_logs.append({"tool": item["tool"], "target": item["args"].get("target") or item["args"].get("url") or item["args"].get("app", ""), "result": res})
+                    entry = {"tool": item["tool"], "args": item["args"], "target": item["args"].get("target") or item["args"].get("url") or item["args"].get("app", ""), "result": res}
+                    action_logs.append({"tool": entry["tool"], "target": entry["target"], "result": res})
+                    self.last_trace.append({"kind": "act", "ts": time.monotonic(), **entry})
 
             worker = asyncio.create_task(fifo_executor())
 
@@ -732,11 +738,13 @@ class OpenAICompatBrain:
                 nonlocal said_any, saw_done
                 if kind == "say":
                     said_any = True
+                    self.last_trace.append({"kind": "say", "ts": time.monotonic(), "text": ev["text"]})
                     print(f"[AI] {ev['text']}")
                     self.emit_overlay(OverlayEvent("toast", {"text": ev["text"][:64]}))
                     asyncio.create_task(_speak_text_async(ev["text"], self.config.voice_enabled, epoch, self.guard, self.emit_overlay))
                 elif kind == "done":
                     saw_done = True
+                    self.last_trace.append({"kind": "done", "ts": time.monotonic(), "text": ev["text"]})
                     if ev["text"] and not said_any:
                         said_any = True
                         print(f"[DONE] {ev['text']}")

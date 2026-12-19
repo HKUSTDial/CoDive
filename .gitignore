@@ -8,3 +8,4 @@ build/
 .env
 *.log
 assets/_build_audio/
+benchmarks/results/

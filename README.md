@@ -106,6 +106,22 @@ nano-skydive --provider gemini \
 
 > Add `--grounder-strict` to abort clicks cleanly (`status="grounding_failed"`) rather than falling back to System-1 coordinates when an element is off-screen.
 
+### 5. Standardized Long-Horizon Real-Desktop Benchmark (`Bilibili + PowerPoint`)
+
+Measure repeatable multi-app task success rate across **8 objective OS / Win32 / PowerPoint-COM ground-truth checkpoints** (Browser → Bilibili weather video search → open video → scrub timeline → click Like → spoken video summary → scroll & summarize comments → launch Microsoft PowerPoint → author `>= 2` architecture report slides):
+
+```bash
+# Pre-flight environment check (Browser, PowerPoint COM, DPI, API Key):
+python -m benchmarks.long_horizon_bench --dry-check
+
+# Run 1 standardized live trial (or double-click `run-benchmark.bat` on Windows):
+python -m benchmarks.long_horizon_bench
+
+# Run 3 consecutive trials (auto-resetting scratch PPT) or A/B compare `crop_zoom` vs `none`:
+python -m benchmarks.long_horizon_bench --trials 3 --reset-ppt
+python -m benchmarks.long_horizon_bench --ab-grounder --trials 2 --reset-ppt
+```
+
 ---
 
 ## Architecture & Measured Performance
