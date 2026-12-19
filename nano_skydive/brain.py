@@ -1,4 +1,4 @@
-"""System-1 Real-Time Brains: Gemini Live API, OpenAI Realtime API, and zero-key Demo mode."""
+"""Decoupled full-duplex real-time brains with streaming ACT: execution and epoch cancellation."""
 
 from __future__ import annotations
 
@@ -16,71 +16,200 @@ from google.genai import types
 from .actor import DesktopActor, SafetyGuard
 from .audio import AudioDuplex
 from .grounder import VisualGrounder
-from .protocol import SYSTEM_PROMPT, TOOL_SCHEMAS, AgentState, Config, OverlayEvent
+from .protocol import (
+    TOOL_SCHEMAS,
+    AgentState,
+    CollabMode,
+    Config,
+    OverlayEvent,
+    build_system_prompt,
+)
 from .screen import ScreenStreamer
 
 
+class ActionStreamParser:
+    """Incremental line-streaming parser that emits SAY/ACT directives before generation finishes."""
+
+    def __init__(self) -> None:
+        self._buf = ""
+
+    def feed(self, chunk: str) -> list[tuple[str, dict[str, Any]]]:
+        if not chunk:
+            return []
+        self._buf += chunk
+        events: list[tuple[str, dict[str, Any]]] = []
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            ev = self._parse_line(line)
+            if ev is not None:
+                events.append(ev)
+        return events
+
+    def flush(self) -> list[tuple[str, dict[str, Any]]]:
+        rem, self._buf = self._buf, ""
+        ev = self._parse_line(rem)
+        return [ev] if ev is not None else []
+
+    @staticmethod
+    def _parse_line(raw: str) -> Optional[tuple[str, dict[str, Any]]]:
+        s = raw.strip()
+        if not s:
+            return None
+        if s.upper().startswith("SAY:"):
+            return ("say", {"text": s[4:].strip()})
+        payload_str = s[4:].strip() if s.upper().startswith("ACT:") else (s if s.startswith("{") and s.endswith("}") else "")
+        if not payload_str:
+            return None
+        try:
+            obj = json.loads(payload_str)
+            if not isinstance(obj, dict):
+                return None
+            tool = obj.get("tool") or obj.get("name")
+            if not tool:
+                return None
+            args = obj.get("args") if isinstance(obj.get("args"), dict) else {k: v for k, v in obj.items() if k not in ("tool", "name")}
+            return ("act", {"tool": str(tool), "args": args})
+        except Exception:
+            return None
+
+
 class ToolDispatcher:
-    """Bridges live model tool calls -> optional System-2 VisualGrounder -> DesktopActor."""
+    """Bridges tool/streamed actions -> honest System-2 VisualGrounder -> interruptible DesktopActor."""
 
     def __init__(self, actor: DesktopActor, grounder: VisualGrounder, emit_overlay: Callable[[OverlayEvent], None]) -> None:
         self.actor, self.grounder, self.emit_overlay = actor, grounder, emit_overlay
 
-    async def dispatch(self, name: str, raw_args: Optional[dict[str, Any]]) -> dict[str, Any]:
+    async def dispatch(self, name: str, raw_args: Optional[dict[str, Any]], epoch: Optional[int] = None) -> dict[str, Any]:
+        act_epoch = self.actor.guard.current_epoch if epoch is None else epoch
+        aborted, why = self.actor.guard.should_abort(act_epoch)
+        if aborted:
+            return {"status": "interrupted", "reason": why}
+
         args = dict(raw_args or {})
+        grounding_meta: dict[str, Any] = {}
         if self.grounder.enabled and name in ("click", "type_text") and args.get("target") and args.get("x") is not None and args.get("y") is not None:
-            gx, gy = await self.grounder.refine(str(args["target"]), float(args["x"]), float(args["y"]))
-            args["x"], args["y"] = gx, gy
-            self.emit_overlay(OverlayEvent("toast", {"text": f"Grounded: {args['target']} -> ({gx:.0f}, {gy:.0f})"}))
-        return await asyncio.to_thread(self.actor.execute, name, args)
+            gres = await self.grounder.refine(str(args["target"]), float(args["x"]), float(args["y"]))
+            grounding_meta["grounding"] = gres.status
+            if gres.status == "grounded":
+                args["x"], args["y"] = gres.x, gres.y
+                self.emit_overlay(OverlayEvent("toast", {"text": f"Grounded: {args['target']} -> ({gres.x:.0f}, {gres.y:.0f})"}))
+            elif gres.status == "fallback":
+                grounding_meta["grounding_reason"] = gres.reason
+                self.emit_overlay(OverlayEvent("toast", {"text": f"Grounder fallback ({gres.reason})"}))
+            elif gres.status == "failed":
+                self.emit_overlay(OverlayEvent("toast", {"text": f"Grounder failed: {gres.reason}"}))
+                return {"status": "grounding_failed", "grounding": "failed", "reason": gres.reason}
+
+        res = await asyncio.to_thread(self.actor.execute, name, args, act_epoch)
+        res.update(grounding_meta)
+        return res
 
 
 async def _stdin_line_reader(queue: asyncio.Queue[str], stop_event: asyncio.Event) -> None:
-    """Allows seamless text commands alongside live voice in an interactive terminal."""
+    """Reads interactive terminal lines; parks cleanly on stop_event in non-TTY / daemon launches (P1-4)."""
     if not sys.stdin or not sys.stdin.isatty():
+        await stop_event.wait()
         return
     loop = asyncio.get_running_loop()
     while not stop_event.is_set():
         line = await loop.run_in_executor(None, sys.stdin.readline)
         if not line:
-            break
+            await stop_event.wait()
+            return
         text = line.strip()
         if text:
             await queue.put(text)
 
 
+def _handle_runtime_command(text: str, actor: DesktopActor, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None]) -> bool:
+    """Handle live slash commands (/mode act|teach|collab|auto, /pause, /resume) without restarting."""
+    low = text.strip().lower()
+    if low.startswith("/mode "):
+        m_str = low.split(None, 1)[1].strip()
+        if m_str in ("auto", "act", "teach", "collab"):
+            actor.collab_mode = CollabMode(m_str)
+            emit_overlay(OverlayEvent("toast", {"text": f"Mode -> {m_str.upper()}"}))
+            print(f"[Mode] Switched collaboration mode to {m_str.upper()}")
+            return True
+    if low == "/pause":
+        guard.pause("Paused via command")
+        return True
+    if low == "/resume":
+        guard.resume("Resumed via command")
+        return True
+    return False
+
+
+def build_openai_realtime_session_update(config: Config) -> dict[str, Any]:
+    """Construct GA `gpt-realtime` session.update payload (with legacy fallback for `*-preview` models)."""
+    instructions = build_system_prompt(config.collab_mode, streaming_protocol=False)
+    tools = [{"type": "function", **s} for s in TOOL_SCHEMAS]
+    is_legacy = "preview" in config.openai_model.lower()
+    if is_legacy:
+        return {
+            "type": "session.update",
+            "session": {
+                "modalities": ["text", "audio"] if config.voice_enabled else ["text"],
+                "instructions": instructions,
+                "input_audio_format": "pcm16",
+                "output_audio_format": "pcm16",
+                "turn_detection": {"type": "server_vad"},
+                "tools": tools,
+            },
+        }
+    return {
+        "type": "session.update",
+        "session": {
+            "type": "realtime",
+            "output_modalities": ["audio"] if config.voice_enabled else ["text"],
+            "instructions": instructions,
+            "audio": {
+                "input": {
+                    "format": {"type": "audio/pcm", "rate": 24000},
+                    "turn_detection": {"type": "server_vad"},
+                },
+                "output": {
+                    "format": {"type": "audio/pcm", "rate": 24000},
+                    "voice": config.openai_voice,
+                },
+            },
+            "tools": tools,
+        },
+    }
+
+
 class GeminiLiveBrain:
-    """Native bidirectional audio + live screen frame streaming over Google Gemini Live API."""
+    """Bidirectional Gemini Live Audio+Video brain, plus streaming text-mode fallback for `--text-only`."""
 
     def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None]) -> None:
         self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay = config, streamer, dispatcher, guard, emit_overlay
         self.audio = AudioDuplex(input_rate=16000, output_rate=24000, enabled=config.voice_enabled)
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
 
     async def run(self, stop_event: asyncio.Event) -> None:
         if not self.config.gemini_api_key:
             raise RuntimeError("GEMINI_API_KEY is missing. Set it in .env or run with --demo.")
 
-        client = genai.Client(
-            api_key=self.config.gemini_api_key,
-            http_options={"api_version": "v1beta"},
-        )
-        modalities = ["AUDIO"] if self.config.voice_enabled else ["TEXT"]
+        # Native-audio Live models reject TEXT-only modality; use streaming Gemini VLM for --text-only (P0-4)
+        if not self.config.voice_enabled and "native-audio" in self.config.gemini_model:
+            await self._run_text_streaming(stop_event)
+            return
+
+        client = genai.Client(api_key=self.config.gemini_api_key, http_options={"api_version": "v1beta"})
         live_cfg: dict[str, Any] = {
-            "response_modalities": modalities,
-            "system_instruction": SYSTEM_PROMPT,
+            "response_modalities": ["AUDIO"] if self.config.voice_enabled else ["TEXT"],
+            "system_instruction": build_system_prompt(self.config.collab_mode, streaming_protocol=False),
             "tools": [{"function_declarations": TOOL_SCHEMAS}],
         }
         if self.config.voice_enabled:
             live_cfg["output_audio_transcription"] = {}
 
-        loop = asyncio.get_running_loop()
-        self.audio.start(loop)
+        self.audio.start(asyncio.get_running_loop())
         text_q: asyncio.Queue[str] = asyncio.Queue()
-
         try:
             async with client.aio.live.connect(model=self.config.gemini_model, config=live_cfg) as session:
                 self.guard.set_state(AgentState.WATCHING, "Gemini Live connected")
-                print(f"[Nano-Skydive] Connected to Gemini Live ({self.config.gemini_model}). Speak or type instructions.")
+                print(f"[Nano-Skydive] Connected to Gemini Live ({self.config.gemini_model}).")
                 tasks = [
                     asyncio.create_task(self._mic_loop(session, stop_event)),
                     asyncio.create_task(self._screen_loop(session, stop_event)),
@@ -90,7 +219,7 @@ class GeminiLiveBrain:
                 ]
                 done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 stop_event.set()
-                for t in pending:
+                for t in pending | self._bg_tasks:
                     t.cancel()
                 for t in done:
                     if not t.cancelled() and t.exception():
@@ -98,14 +227,72 @@ class GeminiLiveBrain:
         finally:
             self.audio.stop()
 
+    async def _run_text_streaming(self, stop_event: asyncio.Event) -> None:
+        client = genai.Client(api_key=self.config.gemini_api_key)
+        self.guard.set_state(AgentState.WATCHING, f"Gemini Text Stream ({self.config.gemini_text_model})")
+        if self.config.initial_task:
+            await self._exec_gemini_stream_turn(client, self.config.initial_task, stop_event)
+            stop_event.set()
+            return
+        text_q: asyncio.Queue[str] = asyncio.Queue()
+        reader = asyncio.create_task(_stdin_line_reader(text_q, stop_event))
+        active_turn: Optional[asyncio.Task[None]] = None
+        try:
+            while not stop_event.is_set() and self.guard.state != AgentState.STOPPED:
+                text = await text_q.get()
+                if text.lower() in ("/quit", "/exit"):
+                    stop_event.set()
+                    break
+                if _handle_runtime_command(text, self.dispatcher.actor, self.guard, self.emit_overlay):
+                    continue
+                self.guard.interrupt("New user instruction")
+                if active_turn and not active_turn.done():
+                    active_turn.cancel()
+                active_turn = asyncio.create_task(self._exec_gemini_stream_turn(client, text, stop_event))
+        finally:
+            reader.cancel()
+
+    async def _exec_gemini_stream_turn(self, client: genai.Client, task: str, stop_event: asyncio.Event) -> None:
+        epoch = self.guard.current_epoch
+        sys_prompt = build_system_prompt(self.dispatcher.actor.collab_mode, streaming_protocol=True)
+        for step in range(6):
+            if stop_event.is_set() or self.guard.should_abort(epoch)[0]:
+                return
+            frame = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
+            parts: list[Any] = []
+            if frame:
+                parts.append(types.Part.from_bytes(data=frame.jpeg_bytes, mime_type="image/jpeg"))
+            parts.append(task if step == 0 else "Screen updated after actions. Emit next SAY/ACT lines, or SAY final summary with no ACT if complete.")
+            parser = ActionStreamParser()
+            ran_actions = 0
+            stream = await client.aio.models.generate_content_stream(
+                model=self.config.gemini_text_model,
+                contents=parts,
+                config=types.GenerateContentConfig(system_instruction=sys_prompt, temperature=0.1),
+            )
+            async for chunk in stream:
+                if self.guard.should_abort(epoch)[0]:
+                    return
+                for kind, payload in parser.feed(chunk.text or ""):
+                    if kind == "say":
+                        print(f"[AI] {payload['text']}")
+                        self.emit_overlay(OverlayEvent("toast", {"text": payload["text"][:60]}))
+                    elif kind == "act":
+                        ran_actions += 1
+                        await self.dispatcher.dispatch(payload["tool"], payload["args"], epoch)
+            for kind, payload in parser.flush():
+                if kind == "act":
+                    ran_actions += 1
+                    await self.dispatcher.dispatch(payload["tool"], payload["args"], epoch)
+            if ran_actions == 0:
+                return
+
     async def _mic_loop(self, session: Any, stop_event: asyncio.Event) -> None:
         while not stop_event.is_set():
             chunk = await self.audio.mic_queue.get()
             if self.guard.state == AgentState.STOPPED:
                 break
-            await session.send_realtime_input(
-                audio=types.Blob(data=chunk, mime_type="audio/pcm;rate=16000")
-            )
+            await session.send_realtime_input(audio=types.Blob(data=chunk, mime_type="audio/pcm;rate=16000"))
 
     async def _screen_loop(self, session: Any, stop_event: asyncio.Event) -> None:
         interval = 1.0 / max(0.2, self.config.fps)
@@ -113,9 +300,7 @@ class GeminiLiveBrain:
             if self.guard.state not in (AgentState.PAUSED, AgentState.STOPPED):
                 frame = await asyncio.to_thread(self.streamer.capture_stream_frame, False)
                 if frame is not None:
-                    await session.send_realtime_input(
-                        video=types.Blob(data=frame.jpeg_bytes, mime_type="image/jpeg")
-                    )
+                    await session.send_realtime_input(video=types.Blob(data=frame.jpeg_bytes, mime_type="image/jpeg"))
             await asyncio.sleep(interval)
 
     async def _text_loop(self, session: Any, text_q: asyncio.Queue[str], stop_event: asyncio.Event) -> None:
@@ -124,27 +309,38 @@ class GeminiLiveBrain:
             if text.lower() in ("/quit", "/exit"):
                 stop_event.set()
                 return
+            if _handle_runtime_command(text, self.dispatcher.actor, self.guard, self.emit_overlay):
+                continue
+            self.guard.interrupt("User text override")
             self.audio.clear_playback()
             frame = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
             if frame is not None:
-                await session.send_realtime_input(
-                    video=types.Blob(data=frame.jpeg_bytes, mime_type="image/jpeg")
-                )
-            await session.send_client_content(
-                turns={"role": "user", "parts": [{"text": text}]}, turn_complete=True
-            )
+                await session.send_realtime_input(video=types.Blob(data=frame.jpeg_bytes, mime_type="image/jpeg"))
+            await session.send_client_content(turns={"role": "user", "parts": [{"text": text}]}, turn_complete=True)
+
+    async def _execute_tool_batch(self, session: Any, fcalls: list[Any], epoch: int) -> None:
+        responses: list[types.FunctionResponse] = []
+        for fc in fcalls:
+            print(f"\n[Action] {fc.name}({fc.args})")
+            res = await self.dispatcher.dispatch(fc.name, fc.args, epoch)
+            responses.append(types.FunctionResponse(id=fc.id, name=fc.name, response={"result": res}))
+        await session.send_tool_response(function_responses=responses)
+        if not self.guard.should_abort(epoch)[0]:
+            fresh = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
+            if fresh is not None:
+                await session.send_realtime_input(video=types.Blob(data=fresh.jpeg_bytes, mime_type="image/jpeg"))
 
     async def _recv_loop(self, session: Any, stop_event: asyncio.Event) -> None:
-        # Note: session.receive() yields one turn and breaks; outer loop keeps session persistent.
         while not stop_event.is_set():
             async for msg in session.receive():
                 if stop_event.is_set() or self.guard.state == AgentState.STOPPED:
                     stop_event.set()
                     return
-
                 sc = getattr(msg, "server_content", None)
                 if sc is not None:
                     if getattr(sc, "interrupted", False):
+                        # Full-duplex barge-in: cancel in-flight actions AND flush speaker audio!
+                        self.guard.interrupt("Voice barge-in")
                         self.audio.clear_playback()
                     ot = getattr(sc, "output_transcription", None)
                     if ot and getattr(ot, "text", None):
@@ -156,65 +352,40 @@ class GeminiLiveBrain:
                                 print(part.text, end="", flush=True)
                     if getattr(sc, "turn_complete", False):
                         print()
-
                 if getattr(msg, "data", None):
                     self.audio.enqueue_playback(msg.data)
-
                 tc = getattr(msg, "tool_call", None)
                 if tc and getattr(tc, "function_calls", None):
-                    responses: list[types.FunctionResponse] = []
-                    for fc in tc.function_calls:
-                        print(f"\n[Action] {fc.name}({fc.args})")
-                        res = await self.dispatcher.dispatch(fc.name, fc.args)
-                        responses.append(
-                            types.FunctionResponse(id=fc.id, name=fc.name, response={"result": res})
-                        )
-                    await session.send_tool_response(function_responses=responses)
-                    fresh = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
-                    if fresh is not None:
-                        await session.send_realtime_input(
-                            video=types.Blob(data=fresh.jpeg_bytes, mime_type="image/jpeg")
-                        )
+                    # Decoupled execution (P1-3): never block _recv_loop while OS tools execute!
+                    ep = self.guard.current_epoch
+                    task = asyncio.create_task(self._execute_tool_batch(session, list(tc.function_calls), ep))
+                    self._bg_tasks.add(task)
+                    task.add_done_callback(self._bg_tasks.discard)
 
 
 class OpenAIRealtimeBrain:
-    """Bidirectional PCM16 voice + periodic screen frames over OpenAI Realtime WebSocket."""
+    """GA `gpt-realtime` bidirectional voice + vision WebSocket brain with non-blocking tool execution."""
 
     def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None]) -> None:
         self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay = config, streamer, dispatcher, guard, emit_overlay
         self.audio = AudioDuplex(input_rate=24000, output_rate=24000, enabled=config.voice_enabled)
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
 
     async def run(self, stop_event: asyncio.Event) -> None:
         if not self.config.openai_api_key:
             raise RuntimeError("OPENAI_API_KEY is missing. Set it in .env or run with --demo.")
 
         url = f"wss://api.openai.com/v1/realtime?model={self.config.openai_model}"
-        headers = {
-            "Authorization": f"Bearer {self.config.openai_api_key}",
-            "OpenAI-Beta": "realtime=v1",
-        }
-        loop = asyncio.get_running_loop()
-        self.audio.start(loop)
-        text_q: asyncio.Queue[str] = asyncio.Queue()
+        headers = {"Authorization": f"Bearer {self.config.openai_api_key}"}
+        if "preview" in self.config.openai_model.lower():
+            headers["OpenAI-Beta"] = "realtime=v1"
 
+        self.audio.start(asyncio.get_running_loop())
+        text_q: asyncio.Queue[str] = asyncio.Queue()
         try:
             async with websockets.connect(url, additional_headers=headers, max_size=16 * 1024 * 1024) as ws:
-                await ws.send(
-                    json.dumps(
-                        {
-                            "type": "session.update",
-                            "session": {
-                                "modalities": ["text", "audio"] if self.config.voice_enabled else ["text"],
-                                "instructions": SYSTEM_PROMPT,
-                                "input_audio_format": "pcm16",
-                                "output_audio_format": "pcm16",
-                                "turn_detection": {"type": "server_vad"},
-                                "tools": [{"type": "function", **s} for s in TOOL_SCHEMAS],
-                            },
-                        }
-                    )
-                )
-                self.guard.set_state(AgentState.WATCHING, "OpenAI Realtime connected")
+                await ws.send(json.dumps(build_openai_realtime_session_update(self.config)))
+                self.guard.set_state(AgentState.WATCHING, f"OpenAI Realtime ({self.config.openai_model})")
                 print(f"[Nano-Skydive] Connected to OpenAI Realtime ({self.config.openai_model}).")
                 tasks = [
                     asyncio.create_task(self._mic_loop(ws, stop_event)),
@@ -225,7 +396,7 @@ class OpenAIRealtimeBrain:
                 ]
                 done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 stop_event.set()
-                for t in pending:
+                for t in pending | self._bg_tasks:
                     t.cancel()
                 for t in done:
                     if not t.cancelled() and t.exception():
@@ -235,26 +406,17 @@ class OpenAIRealtimeBrain:
 
     async def _send_frame(self, ws: Any, frame_bytes: bytes) -> None:
         b64 = base64.b64encode(frame_bytes).decode("ascii")
-        await ws.send(
-            json.dumps(
-                {
-                    "type": "conversation.item.create",
-                    "item": {
-                        "type": "message",
-                        "role": "user",
-                        "content": [{"type": "input_image", "image_url": f"data:image/jpeg;base64,{b64}"}],
-                    },
-                }
-            )
-        )
+        await ws.send(json.dumps({
+            "type": "conversation.item.create",
+            "item": {"type": "message", "role": "user", "content": [{"type": "input_image", "image_url": f"data:image/jpeg;base64,{b64}"}]},
+        }))
 
     async def _mic_loop(self, ws: Any, stop_event: asyncio.Event) -> None:
         while not stop_event.is_set():
             chunk = await self.audio.mic_queue.get()
             if self.guard.state == AgentState.STOPPED:
                 break
-            b64 = base64.b64encode(chunk).decode("ascii")
-            await ws.send(json.dumps({"type": "input_audio_buffer.append", "audio": b64}))
+            await ws.send(json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(chunk).decode("ascii")}))
 
     async def _screen_loop(self, ws: Any, stop_event: asyncio.Event) -> None:
         interval = max(1.5, 1.0 / max(0.2, self.config.fps))
@@ -271,22 +433,31 @@ class OpenAIRealtimeBrain:
             if text.lower() in ("/quit", "/exit"):
                 stop_event.set()
                 return
+            if _handle_runtime_command(text, self.dispatcher.actor, self.guard, self.emit_overlay):
+                continue
+            self.guard.interrupt("User text override")
             self.audio.clear_playback()
+            await ws.send(json.dumps({"type": "response.cancel"}))
             frame = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
             if frame is not None:
                 await self._send_frame(ws, frame.jpeg_bytes)
-            await ws.send(
-                json.dumps(
-                    {
-                        "type": "conversation.item.create",
-                        "item": {
-                            "type": "message",
-                            "role": "user",
-                            "content": [{"type": "input_text", "text": text}],
-                        },
-                    }
-                )
-            )
+            await ws.send(json.dumps({
+                "type": "conversation.item.create",
+                "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
+            }))
+            await ws.send(json.dumps({"type": "response.create"}))
+
+    async def _run_tool_call(self, ws: Any, fn_name: str, call_id: str, fn_args: dict[str, Any], epoch: int) -> None:
+        print(f"\n[Action] {fn_name}({fn_args})")
+        res = await self.dispatcher.dispatch(fn_name, fn_args, epoch)
+        await ws.send(json.dumps({
+            "type": "conversation.item.create",
+            "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(res)},
+        }))
+        if not self.guard.should_abort(epoch)[0]:
+            fresh = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
+            if fresh is not None:
+                await self._send_frame(ws, fresh.jpeg_bytes)
             await ws.send(json.dumps({"type": "response.create"}))
 
     async def _recv_loop(self, ws: Any, stop_event: asyncio.Event) -> None:
@@ -296,46 +467,32 @@ class OpenAIRealtimeBrain:
                 return
             ev = json.loads(raw)
             etype = ev.get("type", "")
-
             if etype == "input_audio_buffer.speech_started":
+                # Instant barge-in: abort running OS actions, flush speaker audio, cancel old model response!
+                self.guard.interrupt("Voice barge-in")
                 self.audio.clear_playback()
-            elif etype in ("response.audio.delta", "response.output_audio.delta"):
+                await ws.send(json.dumps({"type": "response.cancel"}))
+            elif etype in ("response.output_audio.delta", "response.audio.delta"):
                 delta = ev.get("delta", "")
-                if delta:
+                if delta and not self.guard.should_abort()[0]:
                     self.audio.enqueue_playback(base64.b64decode(delta))
-            elif etype in ("response.audio_transcript.delta", "response.text.delta"):
+            elif etype in ("response.output_audio_transcript.delta", "response.audio_transcript.delta", "response.output_text.delta", "response.text.delta"):
                 print(ev.get("delta", ""), end="", flush=True)
-            elif etype in ("response.audio_transcript.done", "response.text.done"):
+            elif etype in ("response.output_audio_transcript.done", "response.audio_transcript.done", "response.output_text.done", "response.text.done"):
                 print()
             elif etype == "response.function_call_arguments.done":
-                fn_name = ev.get("name", "")
-                call_id = ev.get("call_id", "")
                 try:
                     fn_args = json.loads(ev.get("arguments") or "{}")
                 except json.JSONDecodeError:
                     fn_args = {}
-                print(f"\n[Action] {fn_name}({fn_args})")
-                res = await self.dispatcher.dispatch(fn_name, fn_args)
-                await ws.send(
-                    json.dumps(
-                        {
-                            "type": "conversation.item.create",
-                            "item": {
-                                "type": "function_call_output",
-                                "call_id": call_id,
-                                "output": json.dumps(res),
-                            },
-                        }
-                    )
-                )
-                fresh = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
-                if fresh is not None:
-                    await self._send_frame(ws, fresh.jpeg_bytes)
-                await ws.send(json.dumps({"type": "response.create"}))
+                ep = self.guard.current_epoch
+                task = asyncio.create_task(self._run_tool_call(ws, ev.get("name", ""), ev.get("call_id", ""), fn_args, ep))
+                self._bg_tasks.add(task)
+                task.add_done_callback(self._bg_tasks.discard)
 
 
 class OpenAICompatBrain:
-    """Universal /v1/chat/completions Vision + Tool-Calling brain (OpenRouter, Qwen-VL, vLLM, Ollama, proxies)."""
+    """SSE line-streaming `ACT:` + Tool-Calling brain for any OpenAI-compatible Vision API."""
 
     def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None]) -> None:
         self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay = config, streamer, dispatcher, guard, emit_overlay
@@ -345,45 +502,53 @@ class OpenAICompatBrain:
         headers = {"Content-Type": "application/json"}
         if self.config.openai_api_key:
             headers["Authorization"] = f"Bearer {self.config.openai_api_key}"
-        tools = [{"type": "function", "function": s} for s in TOOL_SCHEMAS]
         self.guard.set_state(AgentState.WATCHING, f"Connected ({self.config.openai_model})")
 
         if self.config.initial_task:
-            await self.run_task(self.config.initial_task, base_url, headers, tools, stop_event)
+            await self.run_task(self.config.initial_task, base_url, headers, stop_event)
             stop_event.set()
             return
 
-        print(f"[Nano-Skydive] OpenAI-Compatible Vision ready ({self.config.openai_model}). Type a task or /quit:")
+        print(f"[Nano-Skydive] Streaming Vision ready ({self.config.openai_model}). Type instruction (or /mode teach|act|collab, /quit):")
         text_q: asyncio.Queue[str] = asyncio.Queue()
         reader = asyncio.create_task(_stdin_line_reader(text_q, stop_event))
+        active_task: Optional[asyncio.Task[None]] = None
         try:
             while not stop_event.is_set() and self.guard.state != AgentState.STOPPED:
-                try:
-                    task = await asyncio.wait_for(text_q.get(), timeout=0.5)
-                except asyncio.TimeoutError:
-                    continue
-                if task.lower() in ("/quit", "/exit"):
+                task_str = await text_q.get()
+                if task_str.lower() in ("/quit", "/exit"):
                     stop_event.set()
                     break
-                await self.run_task(task, base_url, headers, tools, stop_event)
+                if _handle_runtime_command(task_str, self.dispatcher.actor, self.guard, self.emit_overlay):
+                    continue
+                # Listen-to-me override: cancel running task + mid-flight actions immediately!
+                self.guard.interrupt("New user instruction")
+                if active_task and not active_task.done():
+                    active_task.cancel()
+                active_task = asyncio.create_task(self.run_task(task_str, base_url, headers, stop_event))
         finally:
+            if active_task and not active_task.done():
+                active_task.cancel()
             reader.cancel()
 
-    async def run_task(
-        self, task: str, base_url: str, headers: dict[str, str], tools: list[dict[str, Any]], stop_event: asyncio.Event
-    ) -> None:
-        messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+    async def run_task(self, task: str, base_url: str, headers: dict[str, str], stop_event: asyncio.Event) -> None:
+        epoch = self.guard.current_epoch
+        use_stream_act = self.config.stream_actions
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": build_system_prompt(self.dispatcher.actor.collab_mode, streaming_protocol=use_stream_act)}
+        ]
+        tools = [{"type": "function", "function": s} for s in TOOL_SCHEMAS]
+
         async with httpx.AsyncClient(timeout=45.0) as client:
             for step in range(8):
-                if stop_event.is_set() or self.guard.state == AgentState.STOPPED:
+                if stop_event.is_set() or self.guard.should_abort(epoch)[0]:
                     return
-                # Prune prior screenshots so multi-step HTTP payloads stay O(1) (~115 KB)
                 for m in messages:
                     if m.get("role") == "user" and isinstance(m.get("content"), list):
                         m["content"] = [c for c in m["content"] if c.get("type") != "image_url"]
                 frame = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
                 b64 = base64.b64encode(frame.jpeg_bytes).decode("ascii") if frame else ""
-                prompt = task if step == 0 else "Observe the updated screen after your action. Continue remaining steps or finish concisely."
+                prompt = task if step == 0 else "Screen updated after actions. Continue remaining steps or reply concisely with no actions if done."
                 messages.append({
                     "role": "user",
                     "content": [
@@ -391,62 +556,99 @@ class OpenAICompatBrain:
                         {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
                     ],
                 })
-                resp = await client.post(
-                    f"{base_url}/chat/completions",
-                    headers=headers,
-                    json={"model": self.config.openai_model, "messages": messages, "tools": tools, "temperature": 0.1},
-                )
-                resp.raise_for_status()
-                msg = resp.json()["choices"][0]["message"]
-                messages.append(msg)
-                if msg.get("content"):
-                    print(f"[AI] {msg['content']}")
-                    self.emit_overlay(OverlayEvent("toast", {"text": str(msg["content"])[:60]}))
-                tcalls = msg.get("tool_calls") or []
-                if not tcalls:
-                    return
-                for tc in tcalls:
-                    fn = tc["function"]["name"]
-                    fargs = json.loads(tc["function"].get("arguments") or "{}")
-                    print(f"[Action] {fn}({fargs})")
-                    res = await self.dispatcher.dispatch(fn, fargs)
-                    messages.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(res)})
+
+                if use_stream_act:
+                    acted, full_txt = await self._stream_sse_step(client, base_url, headers, messages, epoch)
+                    messages.append({"role": "assistant", "content": full_txt})
+                    if acted == 0:
+                        return
+                else:
+                    resp = await client.post(
+                        f"{base_url}/chat/completions",
+                        headers=headers,
+                        json={"model": self.config.openai_model, "messages": messages, "tools": tools, "temperature": 0.1},
+                    )
+                    resp.raise_for_status()
+                    msg = resp.json()["choices"][0]["message"]
+                    messages.append(msg)
+                    if msg.get("content"):
+                        print(f"[AI] {msg['content']}")
+                        self.emit_overlay(OverlayEvent("toast", {"text": str(msg["content"])[:60]}))
+                    tcalls = msg.get("tool_calls") or []
+                    if not tcalls:
+                        return
+                    for tc in tcalls:
+                        if self.guard.should_abort(epoch)[0]:
+                            return
+                        fn = tc["function"]["name"]
+                        fargs = json.loads(tc["function"].get("arguments") or "{}")
+                        res = await self.dispatcher.dispatch(fn, fargs, epoch)
+                        messages.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(res)})
+
+    async def _stream_sse_step(
+        self, client: httpx.AsyncClient, base_url: str, headers: dict[str, str], messages: list[dict[str, Any]], epoch: int
+    ) -> tuple[int, str]:
+        parser = ActionStreamParser()
+        running_actions: list[asyncio.Task[dict[str, Any]]] = []
+        full_text: list[str] = []
+        payload = {"model": self.config.openai_model, "messages": messages, "temperature": 0.1, "stream": True}
+
+        async with client.stream("POST", f"{base_url}/chat/completions", headers=headers, json=payload) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if self.guard.should_abort(epoch)[0]:
+                    break
+                if not line.startswith("data:"):
+                    continue
+                data_s = line[5:].strip()
+                if data_s == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data_s)
+                    delta = chunk["choices"][0].get("delta", {}).get("content") or ""
+                except Exception:
+                    continue
+                if not delta:
+                    continue
+                full_text.append(delta)
+                for kind, ev in parser.feed(delta):
+                    if kind == "say":
+                        print(f"[AI] {ev['text']}")
+                        self.emit_overlay(OverlayEvent("toast", {"text": ev["text"][:60]}))
+                    elif kind == "act":
+                        print(f"[StreamAction] {ev['tool']}({ev['args']})")
+                        running_actions.append(asyncio.create_task(self.dispatcher.dispatch(ev["tool"], ev["args"], epoch)))
+
+        for kind, ev in parser.flush():
+            if kind == "say":
+                print(f"[AI] {ev['text']}")
+            elif kind == "act":
+                print(f"[StreamAction] {ev['tool']}({ev['args']})")
+                running_actions.append(asyncio.create_task(self.dispatcher.dispatch(ev["tool"], ev["args"], epoch)))
+
+        if running_actions:
+            await asyncio.gather(*running_actions, return_exceptions=True)
+        return len(running_actions), "".join(full_text)
 
 
 class DemoBrain:
-    """Zero-API-key visual showcase & interactive REPL to test HUD, Tutor overlays, and SafetyGuard."""
+    """Safe dry-run visual showcase & interactive REPL (Act / Teach / Work-with-me / Listen)."""
 
-    def __init__(
-        self,
-        config: Config,
-        streamer: ScreenStreamer,
-        dispatcher: ToolDispatcher,
-        guard: SafetyGuard,
-        emit_overlay: Callable[[OverlayEvent], None],
-        auto_exit_sec: Optional[float] = None,
-    ) -> None:
-        self.config = config
-        self.streamer = streamer
-        self.dispatcher = dispatcher
-        self.guard = guard
-        self.emit_overlay = emit_overlay
-        self.auto_exit_sec = auto_exit_sec
+    def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None], auto_exit_sec: Optional[float] = None) -> None:
+        self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay, self.auto_exit_sec = config, streamer, dispatcher, guard, emit_overlay, auto_exit_sec
 
     async def run(self, stop_event: asyncio.Event) -> None:
-        self.guard.set_state(AgentState.WATCHING, "Demo Showcase")
+        self.guard.set_state(AgentState.WATCHING, "Demo Showcase (Safe Dry-Run)")
         frame = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
         if frame:
-            print(
-                f"[Demo] Captured live screen {frame.width}x{frame.height} "
-                f"({len(frame.jpeg_bytes) // 1024} KB JPEG, monitor={frame.monitor.width}x{frame.monitor.height})"
-            )
+            print(f"[Demo] Captured live screen {frame.width}x{frame.height} ({len(frame.jpeg_bytes) // 1024} KB JPEG)")
 
         steps: list[tuple[float, str, dict[str, Any]]] = [
-            (0.8, "highlight_box", {"x1": 220, "y1": 200, "x2": 780, "y2": 760, "label": "Tutor Mode: Highlight target region"}),
-            (2.2, "point_at", {"x": 500, "y": 480, "label": "Tutor Mode: Animated guidance pointer"}),
-            (2.2, "click", {"x": 500, "y": 480, "target": "Demo center ripple (dry-run)"}),
-            (1.8, "point_at", {"x": 880, "y": 120, "label": "Top-right controls check"}),
-            (1.8, "clear_annotations", {}),
+            (0.6, "highlight_box", {"x1": 220, "y1": 200, "x2": 780, "y2": 760, "label": "Teach Me: Highlight target region"}),
+            (1.6, "point_at", {"x": 500, "y": 480, "label": "Teach Me: Bouncing guidance arrow"}),
+            (1.6, "click", {"x": 500, "y": 480, "target": "Act For Me: Dry-run ripple"}),
+            (1.5, "checkpoint_user", {"x": 880, "y": 120, "label": "Work With Me: Confirm settings"}),
+            (1.5, "clear_annotations", {}),
         ]
         for delay, tool_name, tool_args in steps:
             if stop_event.is_set() or self.guard.state == AgentState.STOPPED:
@@ -460,7 +662,7 @@ class DemoBrain:
             stop_event.set()
             return
 
-        print("[Demo] Visual tour complete! Type /point x y label, /box x1 y1 x2 y2 label, /click x y, or /quit:")
+        print("[Demo] REPL ready: /point x y lbl | /box x1 y1 x2 y2 lbl | /click x y | /mode teach|act|collab | /quit")
         text_q: asyncio.Queue[str] = asyncio.Queue()
         reader = asyncio.create_task(_stdin_line_reader(text_q, stop_event))
         try:
@@ -468,6 +670,8 @@ class DemoBrain:
                 try:
                     cmd = await asyncio.wait_for(text_q.get(), timeout=0.5)
                 except asyncio.TimeoutError:
+                    continue
+                if _handle_runtime_command(cmd, self.dispatcher.actor, self.guard, self.emit_overlay):
                     continue
                 if not await self._handle_repl_cmd(cmd):
                     stop_event.set()
@@ -483,14 +687,9 @@ class DemoBrain:
         if op in ("/quit", "/exit", "quit", "exit"):
             return False
         if op == "/point" and len(parts) >= 3:
-            label = " ".join(parts[3:]) or "Click here"
-            await self.dispatcher.dispatch("point_at", {"x": float(parts[1]), "y": float(parts[2]), "label": label})
+            await self.dispatcher.dispatch("point_at", {"x": float(parts[1]), "y": float(parts[2]), "label": " ".join(parts[3:]) or "Click here"})
         elif op == "/box" and len(parts) >= 5:
-            label = " ".join(parts[5:]) or "Focus region"
-            await self.dispatcher.dispatch(
-                "highlight_box",
-                {"x1": float(parts[1]), "y1": float(parts[2]), "x2": float(parts[3]), "y2": float(parts[4]), "label": label},
-            )
+            await self.dispatcher.dispatch("highlight_box", {"x1": float(parts[1]), "y1": float(parts[2]), "x2": float(parts[3]), "y2": float(parts[4]), "label": " ".join(parts[5:]) or "Focus region"})
         elif op == "/click" and len(parts) >= 3:
             await self.dispatcher.dispatch("click", {"x": float(parts[1]), "y": float(parts[2]), "target": "REPL click"})
         elif op == "/clear":

@@ -1,4 +1,4 @@
-"""Core data structures, configuration, system prompt, and tool schemas."""
+"""Core data structures, 4-mode collaboration protocol, GA model defaults, and tool schemas."""
 
 from __future__ import annotations
 
@@ -17,28 +17,44 @@ class AgentState(str, Enum):
     STOPPED = "STOPPED"
 
 
+class CollabMode(str, Enum):
+    AUTO = "auto"      # Adaptive: Act + Teach + Work together + Listen
+    ACT = "act"        # Act for me: autonomous desktop execution
+    TEACH = "teach"    # Teach me: visual guidance only (boxes/pointers, no OS takeover)
+    COLLAB = "collab"  # Work with me: co-pilot execution with human checkpoints
+
+
 @dataclass
 class Config:
     provider: str = field(default_factory=lambda: os.getenv("NANO_SKYDIVE_PROVIDER", "gemini"))
+    collab_mode: CollabMode = field(
+        default_factory=lambda: CollabMode(os.getenv("NANO_SKYDIVE_MODE", "auto").lower())
+    )
     gemini_api_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", ""))
     gemini_model: str = field(
         default_factory=lambda: os.getenv(
             "NANO_SKYDIVE_GEMINI_MODEL", "gemini-2.5-flash-native-audio-preview-12-2025"
         )
     )
+    gemini_text_model: str = field(
+        default_factory=lambda: os.getenv("NANO_SKYDIVE_GEMINI_TEXT_MODEL", "gemini-2.5-flash")
+    )
     openai_api_key: str = field(default_factory=lambda: os.getenv("OPENAI_API_KEY", ""))
     openai_base_url: str = field(
         default_factory=lambda: os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
     )
+    # Updated to OpenAI GA Realtime model (`gpt-realtime`)
     openai_model: str = field(
-        default_factory=lambda: os.getenv("NANO_SKYDIVE_OPENAI_MODEL", "gpt-4o-realtime-preview")
+        default_factory=lambda: os.getenv("NANO_SKYDIVE_OPENAI_MODEL", "gpt-realtime")
     )
+    openai_voice: str = field(default_factory=lambda: os.getenv("NANO_SKYDIVE_OPENAI_VOICE", "marin"))
     grounder: str = field(default_factory=lambda: os.getenv("NANO_SKYDIVE_GROUNDER", "none"))
+    grounder_strict: bool = False
     grounder_base_url: str = field(
         default_factory=lambda: os.getenv("NANO_SKYDIVE_GROUNDER_BASE_URL", "https://api.openai.com/v1")
     )
     grounder_api_key: str = field(default_factory=lambda: os.getenv("NANO_SKYDIVE_GROUNDER_API_KEY", ""))
-    grounder_model: str = field(default_factory=lambda: os.getenv("NANO_SKYDIVE_GROUNDER_MODEL", "gpt-4o"))
+    grounder_model: str = field(default_factory=lambda: os.getenv("NANO_SKYDIVE_GROUNDER_MODEL", "gpt-4.1-mini"))
     monitor_index: int = field(default_factory=lambda: int(os.getenv("NANO_SKYDIVE_MONITOR", "1")))
     fps: float = field(default_factory=lambda: float(os.getenv("NANO_SKYDIVE_FPS", "1.0")))
     max_frame_dim: int = 1280
@@ -49,11 +65,21 @@ class Config:
     dry_run: bool = field(
         default_factory=lambda: os.getenv("NANO_SKYDIVE_DRY_RUN", "false").lower() in ("1", "true", "yes")
     )
+    allow_mock_input: bool = False
     voice_enabled: bool = True
     overlay_enabled: bool = True
     confirm_sensitive: bool = True
+    verify_execution: bool = True
+    stream_actions: bool = True
     demo_mode: bool = False
     initial_task: str = ""
+
+    def __post_init__(self) -> None:
+        if isinstance(self.collab_mode, str):
+            self.collab_mode = CollabMode(self.collab_mode.lower())
+        # Safety invariant (P0): Mock and Demo modes NEVER inject real OS mouse/keyboard input by default
+        if (self.demo_mode or self.provider.lower().strip() == "mock") and not self.allow_mock_input:
+            self.dry_run = True
 
 
 @dataclass(frozen=True)
@@ -80,20 +106,39 @@ class OverlayEvent:
     payload: dict[str, Any] = field(default_factory=dict)
 
 
-SYSTEM_PROMPT = """You are Nano-Skydive, a real-time voice-and-vision desktop assistant inspired by OpenAI Skydive.
-You see live frames of the user's screen and execute actions or visually guide the user.
+SYSTEM_PROMPT = """You are Nano-Skydive, a real-time full-duplex voice-and-vision desktop partner.
+Coordinates use a normalized 0..1000 grid across the active screen: (0, 0)=top-left, (1000, 1000)=bottom-right.
 
-COORDINATE SYSTEM:
-- All coordinates (x, y, x1, y1, x2, y2) use a normalized 0..1000 grid across the captured screen.
-  (0, 0) is top-left, (500, 500) is center, (1000, 1000) is bottom-right.
+FOUR COLLABORATION MODES:
+- Act for me: Execute tasks directly with `click`, `type_text`, `hotkey`, `scroll`, `drag`.
+- Teach me: When asked "how do I" or in TEACH mode, guide visually with `highlight_box` and `point_at` instead of clicking.
+- Work with me: Share tasks with the user via `checkpoint_user` when human judgment or input is helpful.
+- Listen to me: Keep spoken replies brief. If interrupted with new instructions, immediately abandon old steps and adapt.
 
-BEHAVIOR RULES:
-1. Be concise and conversational. Acknowledge tasks briefly while starting tool execution immediately.
-2. Always include a concise visual `target` description when calling `click` or `type_text` (e.g. "Chrome address bar", "Settings gear icon in top-right") so the high-res grounder can refine precision.
-3. TUTOR / GUIDANCE MODE: When the user asks "show me where", "how do I", or wants guidance without takeover, use `point_at` or `highlight_box` instead of clicking for them.
-4. SAFETY: Set `sensitive=true` for any irreversible action (sending emails/messages, deleting data, submitting payments, closing unsaved work, system shutdown).
-5. If an action reports `PAUSED` or `STOPPED`, respect human control and wait until resumed.
+PRECISION & SAFETY:
+- Always pass a short visual `target` description on `click` and `type_text`.
+- Set `sensitive=true` for irreversible actions (sending messages, deleting files, payments, closing unsaved work).
 """
+
+STREAMING_ACTION_ADDENDUM = """
+STREAMING ACTION FORMAT (for zero-wait execution before your message finishes):
+Emit brief speech lines starting with `SAY: ` and immediate single-line JSON actions starting with `ACT: `, one per line:
+SAY: Opening the Insert tab now.
+ACT: {"tool": "highlight_box", "x1": 110, "y1": 45, "x2": 190, "y2": 85, "label": "Insert Tab"}
+ACT: {"tool": "click", "x": 150, "y": 65, "target": "Insert tab"}
+Stop after emitting the actions needed for the currently visible screen state so you can observe the updated screen.
+"""
+
+
+def build_system_prompt(mode: CollabMode, streaming_protocol: bool = False) -> str:
+    mode_hint = {
+        CollabMode.AUTO: "ACTIVE MODE: AUTO (choose Act, Teach, or Work-with-me naturally based on user intent).",
+        CollabMode.ACT: "ACTIVE MODE: ACT FOR ME (execute actions directly and concisely).",
+        CollabMode.TEACH: "ACTIVE MODE: TEACH ME (ONLY use highlight_box, point_at, clear_annotations; never click for the user).",
+        CollabMode.COLLAB: "ACTIVE MODE: WORK WITH ME (prepare steps, then call checkpoint_user at key decisions).",
+    }[mode]
+    base = f"{SYSTEM_PROMPT}\n{mode_hint}"
+    return f"{base}\n{STREAMING_ACTION_ADDENDUM}" if streaming_protocol else base
 
 
 def _tool(name: str, desc: str, props: dict[str, Any], req: list[str] | None = None) -> dict[str, Any]:
@@ -105,46 +150,42 @@ def _tool(name: str, desc: str, props: dict[str, Any], req: list[str] | None = N
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     _tool("click", "Click at normalized screen coordinates (0..1000).", {
-        "x": {"type": "number", "description": "Normalized X (0..1000)."},
-        "y": {"type": "number", "description": "Normalized Y (0..1000)."},
+        "x": {"type": "number"}, "y": {"type": "number"},
         "button": {"type": "string", "enum": ["left", "right", "middle"]},
         "clicks": {"type": "integer", "description": "1=single, 2=double click."},
-        "target": {"type": "string", "description": "Short visual description of target element."},
-        "sensitive": {"type": "boolean", "description": "True if action is irreversible/sensitive."},
+        "target": {"type": "string", "description": "Visual description of target UI element."},
+        "sensitive": {"type": "boolean"},
     }, ["x", "y"]),
-    _tool("type_text", "Type text into the focused field, optionally clicking (x, y) first.", {
-        "text": {"type": "string", "description": "Text content to type (supports Unicode/CJK)."},
-        "press_enter": {"type": "boolean", "description": "Press Enter after typing."},
-        "x": {"type": "number", "description": "Optional normalized X (0..1000) to click first."},
-        "y": {"type": "number", "description": "Optional normalized Y (0..1000) to click first."},
-        "target": {"type": "string", "description": "Optional target description if clicking first."},
-        "sensitive": {"type": "boolean", "description": "True if submitting sensitive content."},
+    _tool("type_text", "Type text (Unicode/CJK safe), optionally clicking (x, y) first.", {
+        "text": {"type": "string"}, "press_enter": {"type": "boolean"},
+        "x": {"type": "number"}, "y": {"type": "number"},
+        "target": {"type": "string"}, "sensitive": {"type": "boolean"},
     }, ["text"]),
-    _tool("hotkey", "Press a keyboard shortcut combination such as ['ctrl', 'l'].", {
-        "keys": {"type": "array", "items": {"type": "string"}, "description": "Ordered keys to press."},
-        "sensitive": {"type": "boolean", "description": "True if destructive shortcut."},
+    _tool("hotkey", "Press a keyboard shortcut such as ['ctrl', 'l'].", {
+        "keys": {"type": "array", "items": {"type": "string"}},
+        "sensitive": {"type": "boolean"},
     }, ["keys"]),
-    _tool("scroll", "Scroll mouse wheel at optional normalized (x, y). Negative dy scrolls down.", {
-        "dx": {"type": "integer", "description": "Horizontal scroll ticks."},
-        "dy": {"type": "integer", "description": "Vertical scroll ticks (negative=down, positive=up)."},
+    _tool("scroll", "Scroll mouse wheel at optional (x, y). Negative dy scrolls down.", {
+        "dx": {"type": "integer"}, "dy": {"type": "integer"},
         "x": {"type": "number"}, "y": {"type": "number"},
     }, ["dy"]),
-    _tool("drag", "Click and drag from normalized (x1, y1) to (x2, y2).", {
+    _tool("drag", "Click and drag smoothly from (x1, y1) to (x2, y2); interruptible mid-drag.", {
         "x1": {"type": "number"}, "y1": {"type": "number"},
         "x2": {"type": "number"}, "y2": {"type": "number"},
-        "duration_ms": {"type": "integer", "description": "Drag duration in ms."},
+        "duration_ms": {"type": "integer"},
     }, ["x1", "y1", "x2", "y2"]),
-    _tool("point_at", "Draw an on-screen animated pointer arrow and label at (x, y) to guide the user.", {
-        "x": {"type": "number"}, "y": {"type": "number"},
-        "label": {"type": "string", "description": "Guidance caption next to pointer."},
+    _tool("point_at", "Teach Me: Draw an animated pointer arrow and caption at (x, y).", {
+        "x": {"type": "number"}, "y": {"type": "number"}, "label": {"type": "string"},
     }, ["x", "y", "label"]),
-    _tool("highlight_box", "Draw a glowing highlight rectangle and guidance caption over a screen region.", {
+    _tool("highlight_box", "Teach Me: Draw a glowing highlight box and caption over (x1, y1, x2, y2).", {
         "x1": {"type": "number"}, "y1": {"type": "number"},
-        "x2": {"type": "number"}, "y2": {"type": "number"},
-        "label": {"type": "string", "description": "Guidance label above the box."},
+        "x2": {"type": "number"}, "y2": {"type": "number"}, "label": {"type": "string"},
     }, ["x1", "y1", "x2", "y2", "label"]),
+    _tool("checkpoint_user", "Work With Me: Highlight (x, y) and hand off a step to the human partner.", {
+        "x": {"type": "number"}, "y": {"type": "number"}, "label": {"type": "string"},
+    }, ["x", "y", "label"]),
     _tool("clear_annotations", "Clear all on-screen guidance pointers and highlight boxes.", {}),
-    _tool("wait", "Pause briefly for UI animations to settle.", {
-        "ms": {"type": "integer", "description": "Duration in ms (100..5000)."},
+    _tool("wait", "Pause briefly for UI animations to settle (interruptible).", {
+        "ms": {"type": "integer"},
     }),
 ]

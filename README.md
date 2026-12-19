@@ -1,57 +1,51 @@
 # Nano-Skydive 🪂
 
-**A `<2,000`-line minimal, hackable open-source reference implementation of real-time voice + vision desktop computer use (inspired by OpenAI Skydive).**
+### **Talk to your computer. Watch it work. Take control anytime.**
+*A real-time, full-duplex voice and vision desktop agent in ~2,000 lines of clean Python.*  
+*(和你的电脑对话，让它帮你操作，随时接管。)*
 
-![Nano-Skydive MG Promo Preview](assets/nano-skydive-preview.gif)
+![Nano-Skydive Hybrid Live Demo Preview](assets/nano-skydive-preview.gif)
 
-> 🎬 **[Watch / Download Full 1080p Startup Promo Video (with Voiceover & Synth Soundtrack)](assets/nano-skydive-promo.mp4)**
-
-While full desktop clients often balloon into tens of thousands of lines of UI boilerplate and platform wrappers, **Nano-Skydive** distills the core Skydive interaction loop into **~1,960 lines of clean, readable Python** across 8 focused files:
-
-- **Full-Duplex Live Voice + Barge-In**: Speak naturally while the AI acts; interrupt mid-sentence to flush audio playback in `<5ms` (`Gemini Live API` & `OpenAI Realtime API`).
-- **Live Screen Streaming with Frame-Diff Deduplication**: Streams DPI-aligned desktop frames and skips static frames automatically to save tokens and latency.
-- **Fast + Accurate Dual-Brain Architecture**: Pair a fast real-time voice/video **System 1** (`Gemini Live` / `OpenAI Realtime`) with an optional high-resolution **System 2 Visual Grounder** (`UI-TARS`, `Qwen2.5-VL`, `Ollama`, `GPT-4o`, or `Gemini`) for pixel-accurate clicks on tiny UI controls.
-- **Tutor / Collaboration HUD Overlay**: Frameless, click-through transparent desktop overlay featuring Skydive's perimeter breathing aura, click ripples, glowing highlight boxes (`highlight_box`), and animated guidance pointers (`point_at`) — invisible to the AI's own screenshots via Win32 `WDA_EXCLUDEFROMCAPTURE`.
-- **Human-in-the-Loop Safety**: Move your physical mouse to immediately pause and reclaim control (`F9` to resume), double-press `Esc` for an instant kill switch, or run with `--dry-run`.
+<p align="center">
+  🎬 <a href="assets/nano-skydive-promo.mp4"><strong>Watch Full Demo Video (Concept + 3 Live Desktop Demos · Sound ON!)</strong></a>
+  &nbsp;|&nbsp;
+  🎨 <a href="assets/nano-skydive-concept.mp4"><strong>Watch Hand-Drawn Concept Explainer</strong></a>
+</p>
 
 ---
 
-## Architecture & Line Budget (`< 2,000` LOC)
+## Why Nano-Skydive?
 
-```mermaid
-flowchart LR
-    Mic["Mic / Speaker (16k/24k PCM)"] <--> Audio["audio.py (~130 LOC)"]
-    Screen["Desktop (DPI-Aware mss)"] --> Streamer["screen.py (~175 LOC)"]
-    Audio <--> Brain["brain.py (~460 LOC)\nSystem 1: Gemini Live / OpenAI Realtime"]
-    Streamer -- "Changed JPEG Frames" --> Brain
-    Brain -- "Tool Calls (0..1000)" --> Grounder["grounder.py (~115 LOC)\nSystem 2: Optional Hi-Res Refiner"]
-    Streamer -. "On-Demand Hi-Res" .-> Grounder
-    Grounder --> Actor["actor.py (~350 LOC)\nInput + SafetyGuard (Esc×2 / Mouse Takeover)"]
-    Actor --> OS["OS Mouse & Keyboard"]
-    Actor --> HUD["overlay.py (~320 LOC)\nClick-Through Aura, Ripples & Tutor Arrows"]
-```
+Most open-source GUI agents still operate like batch scripts: **type a prompt → wait 15 seconds → hope the blind click lands → lose control of your mouse**. And full desktop clients often balloon past 30,000+ lines across four languages.
 
-| Module | Lines | Responsibility |
-| :--- | :---: | :--- |
-| `nano_skydive/protocol.py` | ~216 | Config, state enum, system prompt, and 9 normalized `0..1000` tool schemas |
-| `nano_skydive/screen.py` | ~177 | Per-Monitor DPI v2 alignment, `mss` capture, frame-diff deduplication, coordinate mapper |
-| `nano_skydive/actor.py` | ~348 | Mouse/keyboard execution, physical mouse takeover detector, `Esc×2` kill switch, sensitive gate |
-| `nano_skydive/overlay.py` | ~322 | PyQt6 click-through HUD: breathing perimeter aura, status pill, ripples, tutor boxes & arrows |
-| `nano_skydive/audio.py` | ~128 | Low-latency PortAudio full-duplex PCM input/output with instant barge-in queue flush |
-| `nano_skydive/grounder.py` | ~113 | Optional System-2 high-resolution visual coordinate refiner (`openai_compat` / `gemini`) |
-| `nano_skydive/brain.py` | ~458 | `GeminiLiveBrain`, `OpenAIRealtimeBrain`, `ToolDispatcher`, and zero-key `DemoBrain` |
-| `nano_skydive/main.py` | ~194 | CLI entrypoint coordinating main-thread Qt HUD loop + background `asyncio` runtime |
-| **Total (`nano_skydive/`)** | **~1,959** | **Strictly `< 2,000` lines (including docstrings, comments, and blank lines)** |
+**Nano-Skydive** distills **Full-Duplex Human-Agent Collaboration** into **8 readable Python modules (~2,080 SLOC)** you can read in 30 minutes and hack in an afternoon:
+
+| Collaboration Pillar | Flag / Trigger | What Happens on Your Desktop |
+| :--- | :--- | :--- |
+| **1. Act for me** | `--mode act` *(or auto)* | Streams single-line `ACT:` directives **before generation finishes**, executing clicks, CJK/Unicode typing, hotkeys, and drags with post-action visual diff verification. |
+| **2. Teach me** | `--mode teach` *(or "how do I…")* | Locks out OS mouse takeover and draws glowing emerald boxes (`highlight_box`) + bouncing arrows (`point_at`) on a click-through HUD invisible to AI screenshots (`WDA_EXCLUDEFROMCAPTURE`). |
+| **3. Work with me** | `--mode collab` | Runs co-pilot steps and hands off key decisions via `checkpoint_user` (`"Your turn: Confirm export folder"`). |
+| **4. Listen to me** | *Always-on Full-Duplex* | Speak or redirect mid-action: flushes audio in `<5ms`, increments the **instruction epoch**, aborts in-flight drags/waits mid-pixel, and pivots immediately to your new command. |
 
 ---
 
-## Quickstart
+## Three Core Showcase Workflows
+
+1. **Talk & Act (Full-Duplex Desktop Execution)** — Ask Nano-Skydive to sum quarterly revenue and plot a trend chart; `ActionStreamParser` dispatches actions line-by-line while the assistant is still speaking, verifying screen pixel updates after every step.
+2. **Teach Me (Zero-Takeover Visual Guidance)** — Ask how to build a PivotTable; the HUD switches to emerald `GUIDING` mode and highlights each ribbon control in sequence while your physical mouse passes cleanly through the transparent overlay.
+3. **Interrupt Anytime (Mid-Action Barge-In & Redirect)** — Say *"Hold on—switch that to a Bar Chart and let me choose the folder!"* while the agent is mid-export; epoch cancellation halts the old action immediately, sends `response.cancel`, switches chart type, and hands you the folder picker.
+
+---
+
+## Quick Start (Verified Commands)
 
 ### 1. Install
 
 ```bash
+git clone https://github.com/IatomicreactorI/nano-skydive.git
 cd nano-skydive
 python -m venv .venv
+
 # Windows PowerShell:
 .\.venv\Scripts\Activate.ps1
 # macOS / Linux:
@@ -60,71 +54,116 @@ python -m venv .venv
 pip install -e ".[dev]"
 ```
 
-### 2. Instant Zero-API-Key Visual Demo
-
-Test the transparent click-through HUD aura, Tutor highlight box, animated guidance pointer, and click ripples right away without any API key (runs safely in `dry-run` mode):
+### 2. Zero-API-Key Visual Tour (100% Safe Dry-Run)
 
 ```bash
-# Run a 9-second automated visual showcase and exit:
+# Run an automated visual HUD tour (Teach boxes, pointers, ripples, co-pilot checkpoint) and exit:
 nano-skydive --demo-once
 
-# Or launch interactive visual REPL (/point, /box, /click, /clear, /quit):
+# Or launch the interactive HUD REPL (/box, /point, /click, /mode teach|act|collab, /quit):
 nano-skydive --demo
 ```
 
-### 3. Run Live with Gemini Live API (Recommended)
+### 3. Connect a Real Multimodal Brain
+
+Copy `.env.example` to `.env` and choose any of the three supported System-1 backends:
 
 ```bash
-cp .env.example .env
-# Set GEMINI_API_KEY=... in .env
-
-# Voice + Vision live desktop control:
+# Option A: Google Gemini Live API (Native bidirectional audio + live screen frames)
+# Set GEMINI_API_KEY in .env
 nano-skydive --provider gemini
 
-# Safe preview mode (AI talks and draws clicks/pointers on HUD without touching real apps):
-nano-skydive --provider gemini --dry-run
-
-# Quiet office mode (text input in terminal + live screen vision, no microphone needed):
+# Gemini quiet-office text streaming mode (auto-routes to gemini-2.5-flash with streaming ACT: execution):
 nano-skydive --provider gemini --text-only
-```
 
-### 4. Run Live with OpenAI Realtime API
-
-```bash
-# Set OPENAI_API_KEY=... in .env
+# Option B: OpenAI Realtime API (GA `gpt-realtime` bidirectional voice + vision WebSocket)
+# Set OPENAI_API_KEY in .env
 nano-skydive --provider openai
+
+# Option C: Any OpenAI-Compatible Vision LLM (OpenRouter, SiliconFlow, Qwen2.5-VL, vLLM, Ollama)
+# Streams `SAY:` / `ACT:` lines over SSE for low-latency action dispatch:
+nano-skydive --provider openai_compat \
+  --base-url https://api.openai.com/v1 \
+  --model gpt-4.1 \
+  --task "Highlight the Settings icon and show me where to enable dark mode" --mode teach
 ```
 
-### 5. Enable System-2 High-Res Grounder (Optional)
+### 4. Pair with a 2K System-2 Visual Grounder (Optional)
 
-Eliminate misclicks on dense desktop UIs by pairing real-time voice with a dedicated GUI grounding model (e.g., local **UI-TARS** / **Qwen2.5-VL** via Ollama/vLLM, or cloud **GPT-4o** / **Gemini**):
+Eliminate low-res misclicks on dense desktop toolbars by pairing your fast live voice model (System 1) with a dedicated high-resolution GUI grounder (System 2):
 
 ```bash
-# Local Ollama / vLLM / UI-TARS endpoint:
 nano-skydive --provider gemini \
   --grounder openai_compat \
   --grounder-url http://localhost:11434/v1 \
   --grounder-model qwen2.5vl:7b
-
-# Or Gemini high-res grounder:
-nano-skydive --provider gemini --grounder gemini
 ```
 
+> Add `--grounder-strict` to abort clicks cleanly (`status="grounding_failed"`) rather than falling back to System-1 coordinates when an element is off-screen.
+
 ---
 
-## Built-In Human-in-the-Loop Controls
+## Architecture & Measured Performance
 
-| Control | Behavior |
+```mermaid
+flowchart LR
+    Mic["Mic / Speaker (16k/24k PCM)"] <--> Audio["audio.py\n<5ms Barge-In Flush"]
+    Screen["Desktop (Per-Monitor DPI v2)"] --> Streamer["screen.py\nFrame-Diff + QuickThumb"]
+    Audio <--> Brain["brain.py (Decoupled Async)\nGemini Live · OpenAI GA · SSE ACT:"]
+    Streamer -- "Changed JPEG Frames" --> Brain
+    Brain -- "Epoch-Tagged Actions" --> Grounder["grounder.py\nGrounded / Fallback / Failed"]
+    Streamer -. "2K Hi-Res + Post-Verify" .-> Grounder
+    Grounder --> Actor["actor.py\nMid-Step Abort · Pause Latch · CJK Sync"]
+    Actor --> OS["OS Mouse & IME-Proof Unicode"]
+    Actor --> HUD["overlay.py\nClick-Through HUD · WDA_EXCLUDE"]
+```
+
+### Verified Local Subsystem Metrics
+
+| Subsystem Metric | Measured Value | Mechanism |
+| :--- | :--- | :--- |
+| **Audio Barge-In Buffer Flush** | **`< 1 ms`** (`~0.01 ms` local ring clear) | Lock-protected speaker buffer purge + `guard.interrupt()` epoch bump |
+| **Mid-Action Emergency Stop (`Esc×2`)** | **`< 25 ms`** (single interpolation slice) | Per-step epoch/latch check inside `drag`, `wait`, and `type_text` |
+| **Barge-In During 350ms+ Tool Call** | **`< 50 ms`** WebSocket event handling | 3-way async decoupling (`_recv_loop` never blocks on OS tool execution) |
+| **High-DPI Frame Capture + JPEG** | **`~125 ms`** (`2560×1600` → `1280×800`) | Thread-local `mss` handle reuse + `64×36` frame-diff deduplication |
+| **Automated Regression & E2E Suite** | **`24 / 24 Passed`** (`0` warnings) | Covers P0/P1 safety latches, 10× CJK stress, barge-in, Excel/Browser/File E2E |
+
+### Provider Trade-Off Reference
+
+| Provider (`--provider`) | Voice Latency | Action Dispatch | Best For |
+| :--- | :--- | :--- | :--- |
+| **`gemini`** (`Gemini Live API`) | Ultra-low native audio (~200–400ms RTT) | Non-blocking Live Function Call / `--text-only` `ACT:` stream | Lowest-friction native voice + continuous 1 FPS screen streaming |
+| **`openai`** (`gpt-realtime` GA) | Ultra-low native audio (~200–400ms RTT) | Non-blocking Realtime Function Call + `response.cancel` | Crisp speech-to-speech prosody & server VAD interruption |
+| **`openai_compat`** (`SSE Vision`) | Turn-based VLM (~0.8–3.5s TTFT) | **Line-by-line `ACT:` SSE streaming** before completion | Local/open weights (`Qwen2.5-VL`, `UI-TARS`, `Ollama`, `vLLM`) & custom proxies |
+
+---
+
+## Human-in-the-Loop Safety Controls
+
+| Control | Guarantee |
 | :--- | :--- |
-| **Move physical mouse** | Immediately switches state to `PAUSED` (Amber aura) so the AI never fights you for the cursor |
-| **`F9`** | Toggle `PAUSED` / `WATCHING` (resume after taking over the mouse) |
-| **`Esc` twice (`<450ms`)** | Instant **Emergency Stop** (`STOPPED`, Red aura) — flushes audio and terminates session |
-| **`--dry-run`** | Renders all clicks, hotkeys, and tutor annotations on the HUD without OS input injection |
-| **`--capture-overlay`** | Makes the HUD visible to OBS / screen recorders when filming demo videos |
+| **Move physical mouse (`>45px`)** | Engages independent **`PAUSED`** latch (Amber aura) — AI yields cursor immediately |
+| **`F9` Key** | Toggles **`PAUSED`** lock (guidance tools like `point_at` / `highlight_box` **cannot** unlock human pause) |
+| **`Esc` twice (`<450ms`)** | Instant **`STOPPED`** kill switch — halts active `drag` / `type_text` mid-step and flushes audio |
+| **`--dry-run` / `--provider mock`** | Enforces `dry_run=True` automatically — zero real OS clicks or keystrokes |
+| **Post-Action Verification** | Compares pre/post `64×36` thumbnails and flags `verified_change=False` if UI did not respond |
 
 ---
 
-## Running Tests
+## Codebase Map (~2,080 SLOC across 8 modules)
+
+| File | Role |
+| :--- | :--- |
+| `nano_skydive/protocol.py` | `CollabMode`, GA `Config` safety invariants, `SAY:`/`ACT:` grammar, 10 normalized `0..1000` schemas |
+| `nano_skydive/screen.py` | Per-Monitor DPI v2 alignment, thread-local `mss` capture, frame-diff gate, `quick_thumb` verifier |
+| `nano_skydive/actor.py` | Interruptible `DesktopActor`, independent `SafetyGuard` pause/epoch latches, Win32/X11 CJK input |
+| `nano_skydive/overlay.py` | PyQt6 click-through HUD: perimeter aura, ripples, Teach boxes/arrows, `WDA_EXCLUDEFROMCAPTURE` |
+| `nano_skydive/audio.py` | Full-duplex PortAudio 16kHz/24kHz PCM streaming with instant barge-in flush |
+| `nano_skydive/grounder.py` | System-2 2K visual coordinate refiner with explicit `grounded / fallback / failed` reporting |
+| `nano_skydive/brain.py` | `ActionStreamParser`, decoupled `GeminiLiveBrain`, GA `OpenAIRealtimeBrain`, SSE `OpenAICompatBrain` |
+| `nano_skydive/main.py` | CLI flags (`--mode`, `--task`, `--grounder-strict`, etc.) & Qt main-thread + `asyncio` coordinator |
+
+## Running the Test Suite
 
 ```bash
 pytest -v

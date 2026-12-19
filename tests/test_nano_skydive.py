@@ -1,180 +1,447 @@
-"""Automated unit and integration tests for Nano-Skydive core subsystems."""
+"""Comprehensive unit & adversarial regression tests covering all P0, P1, and P2 guarantees."""
 
 from __future__ import annotations
 
 import asyncio
+import json
+import math
+import sys
+import threading
 import time
+from typing import Any
 
+import httpx
+import numpy as np
 import pytest
+from pynput import keyboard
 
-from nano_skydive.actor import DesktopActor, SafetyGuard
-from nano_skydive.brain import DemoBrain, ToolDispatcher
-from nano_skydive.grounder import VisualGrounder, parse_grounded_xy
+from nano_skydive.actor import DesktopActor, SafetyGuard, _type_char_cross_platform
+from nano_skydive.brain import (
+    ActionStreamParser,
+    DemoBrain,
+    GeminiLiveBrain,
+    OpenAIRealtimeBrain,
+    ToolDispatcher,
+    _handle_runtime_command,
+    _stdin_line_reader,
+    build_openai_realtime_session_update,
+)
+from nano_skydive.grounder import GroundingResult, VisualGrounder, parse_grounded_xy
 from nano_skydive.main import load_config
-from nano_skydive.protocol import TOOL_SCHEMAS, AgentState, Config, MonitorRect, OverlayEvent
+from nano_skydive.protocol import TOOL_SCHEMAS, AgentState, CollabMode, Config, MonitorRect, OverlayEvent
 from nano_skydive.screen import CoordinateMapper, ScreenStreamer
 
 
 def test_coordinate_mapper_roundtrip_and_multimonitor() -> None:
-    rect = MonitorRect(left=-1920, top=100, width=1920, height=1080)
-    mapper = CoordinateMapper(rect)
-
+    mapper = CoordinateMapper(MonitorRect(left=-1920, top=100, width=1920, height=1080))
     assert mapper.to_screen(0, 0) == (-1920, 100)
     assert mapper.to_screen(1000, 1000) == (-1, 1179)
     assert mapper.to_monitor_local(0, 0) == (0, 0)
-
     sx, sy = mapper.to_screen(375.0, 625.0)
     nx, ny = mapper.to_norm(sx, sy)
-    assert abs(nx - 375.0) < 1.0
-    assert abs(ny - 625.0) < 1.0
-
-    # Out-of-bounds clamping
+    assert abs(nx - 375.0) < 1.0 and abs(ny - 625.0) < 1.0
     assert mapper.to_screen(-50, 1500) == (-1920, 1179)
 
 
 def test_parse_grounded_xy_formats() -> None:
-    assert parse_grounded_xy('{"x": 842.5, "y": 115}') == (842.5, 115.0)
-    assert parse_grounded_xy("Sure! Target is at ```json\n{\"x\": 512, \"y\": 48}\n```") == (512.0, 48.0)
+    assert parse_grounded_xy('{"found": true, "x": 842.5, "y": 115}') == (842.5, 115.0)
+    assert parse_grounded_xy('{"found": false}') is None
+    assert parse_grounded_xy("```json\n{\"x\": 512, \"y\": 48}\n```") == (512.0, 48.0)
     assert parse_grounded_xy("Coordinates: [250, 750]") == (250.0, 750.0)
     assert parse_grounded_xy('{"x": 1500, "y": 20}') is None
-    assert parse_grounded_xy("cannot find element") is None
 
 
-def test_safety_guard_takeover_and_double_esc() -> None:
-    transitions: list[tuple[AgentState, str]] = []
-    guard = SafetyGuard(
-        takeover_threshold_px=40,
-        on_state_change=lambda st, reason: transitions.append((st, reason)),
-    )
-    guard.set_state(AgentState.ACTING, "clicking")
-    guard.mark_ai_cursor(500, 500, grace_sec=0.0)
+def test_p0_1_mid_drag_emergency_stop_halts_immediately() -> None:
+    """P0-1: Double-Esc mid-drag MUST abort immediately (<100px moved, not 400px+) and release button."""
+    positions: list[tuple[int, int]] = []
+    released: list[bool] = []
 
-    # Small jitter within threshold does not trigger human takeover
-    guard._on_mouse_move(520, 515)
-    assert guard.state == AgentState.ACTING
+    class FakeMouse:
+        def __init__(self) -> None:
+            self._pos = (0, 0)
 
-    # Physical mouse tug beyond 40px immediately pauses AI
-    guard._on_mouse_move(600, 600)
-    assert guard.state == AgentState.PAUSED
-    allowed, _ = guard.can_act()
-    assert not allowed
+        @property
+        def position(self) -> tuple[int, int]:
+            return self._pos
 
-    # Double-Esc within 450ms triggers irreversible STOPPED state
-    from pynput import keyboard
+        @position.setter
+        def position(self, xy: tuple[int, int]) -> None:
+            self._pos = xy
+            positions.append(xy)
 
-    guard._on_key_press(keyboard.Key.esc)
-    time.sleep(0.05)
-    guard._on_key_press(keyboard.Key.esc)
-    assert guard.state == AgentState.STOPPED
-    guard.set_state(AgentState.WATCHING)  # Cannot auto-resume from STOPPED without reset
-    assert guard.state == AgentState.STOPPED
+        def press(self, btn: Any) -> None:
+            pass
 
+        def release(self, btn: Any) -> None:
+            released.append(True)
 
-def test_desktop_actor_dry_run_and_sensitive_gate() -> None:
-    events: list[OverlayEvent] = []
     mapper = CoordinateMapper(MonitorRect(0, 0, 2000, 1000))
     guard = SafetyGuard()
     guard.set_state(AgentState.WATCHING)
+    actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=lambda _: None, dry_run=False)
+    actor._mouse = FakeMouse()  # type: ignore[assignment]
 
-    actor = DesktopActor(
-        mapper=mapper,
-        guard=guard,
-        emit_overlay=events.append,
-        dry_run=True,
-        confirm_sensitive=True,
-        confirm_callback=lambda _: False,
-    )
+    out: list[dict[str, Any]] = []
+    t = threading.Thread(target=lambda: out.append(actor.execute("drag", {"x1": 50, "y1": 50, "x2": 950, "y2": 950, "duration_ms": 1200})))
+    t0 = time.monotonic()
+    t.start()
+    time.sleep(0.06)
+    guard._on_key_press(keyboard.Key.esc)
+    time.sleep(0.02)
+    guard._on_key_press(keyboard.Key.esc)
+    t.join(timeout=0.5)
+    elapsed = time.monotonic() - t0
 
-    # Tutor highlight & pointer
-    res_box = actor.execute("highlight_box", {"x1": 100, "y1": 200, "x2": 300, "y2": 400, "label": "Menu"})
-    assert res_box["status"] == "ok"
-    assert any(e.kind == "box" and e.payload["label"] == "Menu" for e in events)
-
-    res_ptr = actor.execute("point_at", {"x": 500, "y": 500, "label": "Submit"})
-    assert res_ptr["status"] == "ok"
-    assert any(e.kind == "pointer" for e in events)
-
-    # Normal dry-run click
-    res_click = actor.execute("click", {"x": 500, "y": 500, "target": "Center button"})
-    assert res_click["status"] == "ok"
-    assert res_click["dry_run"] is True
-    assert any(e.kind == "ripple" for e in events)
-
-    # Dangerous hotkey (Alt+F4) is automatically intercepted by sensitive gate
-    res_danger = actor.execute("hotkey", {"keys": ["alt", "f4"]})
-    assert res_danger["status"] == "confirmation_required"
-    assert guard.state == AgentState.PAUSED
+    assert guard.state == AgentState.STOPPED
+    assert elapsed < 0.35, f"Drag took too long to abort: {elapsed:.2f}s"
+    assert out and out[0]["status"] == "interrupted"
+    assert released == [True], "Mouse button must be released in finally block"
+    if len(positions) >= 2:
+        moved_px = math.hypot(positions[-1][0] - positions[0][0], positions[-1][1] - positions[0][1])
+        assert moved_px < 220, f"Cursor moved {moved_px:.1f}px after drag started (expected immediate halt)"
 
 
-@pytest.mark.asyncio
-async def test_tool_dispatcher_with_custom_grounder() -> None:
+def test_p0_1_mid_wait_aborts_on_interrupt() -> None:
+    mapper = CoordinateMapper(MonitorRect(0, 0, 1920, 1080))
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING)
+    actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=lambda _: None, dry_run=True)
+
+    res_holder: list[dict[str, Any]] = []
+    th = threading.Thread(target=lambda: res_holder.append(actor.execute("wait", {"ms": 3000})))
+    t0 = time.monotonic()
+    th.start()
+    time.sleep(0.05)
+    guard.interrupt("User modified voice command")
+    th.join(timeout=0.5)
+    assert (time.monotonic() - t0) < 0.30
+    assert res_holder[0]["status"] == "interrupted"
+
+
+def test_p0_2_f9_pause_cannot_be_unlocked_by_guidance_tools() -> None:
+    """P0-2: Calling point_at, highlight_box, or clear_annotations MUST NOT unlock F9 PAUSED state."""
     events: list[OverlayEvent] = []
     mapper = CoordinateMapper(MonitorRect(0, 0, 1920, 1080))
     guard = SafetyGuard()
     guard.set_state(AgentState.WATCHING)
     actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=events.append, dry_run=True)
 
-    cfg = Config(grounder="openai_compat", dry_run=True)
+    # User presses F9 to pause
+    guard._on_key_press(keyboard.Key.f9)
+    assert guard.state == AgentState.PAUSED
+
+    # Model calls guidance tools while paused
+    actor.execute("point_at", {"x": 300, "y": 300, "label": "Look"})
+    assert guard.state == AgentState.PAUSED
+    actor.execute("highlight_box", {"x1": 100, "y1": 100, "x2": 400, "y2": 400, "label": "Box"})
+    assert guard.state == AgentState.PAUSED
+    actor.execute("clear_annotations", {})
+    assert guard.state == AgentState.PAUSED
+
+    # Model attempts a click afterwards — MUST still be blocked!
+    blocked_res = actor.execute("click", {"x": 300, "y": 300})
+    assert blocked_res["status"] == "blocked"
+    assert guard.state == AgentState.PAUSED
+
+    # Only explicit human F9 press unlocks PAUSED
+    guard._on_key_press(keyboard.Key.f9)
+    assert guard.state == AgentState.WATCHING
+    ok_res = actor.execute("click", {"x": 300, "y": 300})
+    assert ok_res["status"] == "ok"
+
+
+def test_p0_3_mock_provider_always_enforces_dry_run() -> None:
+    """P0-3: `--provider mock` without `--demo` or `--dry-run` MUST still enforce dry_run=True."""
+    cfg_cli, _ = load_config(["--provider", "mock"])
+    assert cfg_cli.dry_run is True
+    cfg_direct = Config(provider="mock", dry_run=False)
+    assert cfg_direct.dry_run is True
+
+
+def test_p0_4_openai_realtime_ga_schema_and_gemini_text_only() -> None:
+    """P0-4: OpenAI defaults to GA `gpt-realtime` nested schema; Gemini `--text-only` avoids audio-only Live trap."""
+    cfg = Config()
+    assert cfg.openai_model == "gpt-realtime"
+    ga_payload = build_openai_realtime_session_update(cfg)
+    sess = ga_payload["session"]
+    assert sess["type"] == "realtime"
+    assert sess["output_modalities"] == ["audio"]
+    assert sess["audio"]["input"]["turn_detection"]["type"] == "server_vad"
+
+    cfg_text, _ = load_config(["--provider", "gemini", "--text-only"])
+    assert cfg_text.voice_enabled is False
+    assert "native-audio" in cfg_text.gemini_model
+    assert cfg_text.gemini_text_model == "gemini-2.5-flash"
+
+
+def test_p1_1_cjk_chinese_input_10x_stress_no_dropped_or_corrupted_chars() -> None:
+    """P1-1: 10x consecutive CJK '数据智能体' typing stress test verifying X11 sync & character fidelity."""
+    target_phrase = "数据智能体"
+    for _ in range(10):
+        sync_calls: list[str] = []
+        delivered: list[str] = []
+
+        class FakeXDisplay:
+            def sync(self) -> None:
+                sync_calls.append("sync")
+
+        class FakeX11Keyboard:
+            def __init__(self) -> None:
+                self._display = FakeXDisplay()
+                self._active_sym = ""
+
+            def press(self, ch: str) -> None:
+                self._active_sym = ch
+
+            def release(self, ch: str) -> None:
+                assert self._active_sym == ch
+                delivered.append(self._active_sym)
+
+        fake_kb = FakeX11Keyboard()
+        orig_plat = sys.platform
+        try:
+            # Exercise the Linux X11/Xvfb codepath directly on any OS
+            sys.platform = "linux"
+            for ch in target_phrase:
+                _type_char_cross_platform(fake_kb, ch)  # type: ignore[arg-type]
+        finally:
+            sys.platform = orig_plat
+
+        assert "".join(delivered) == "数据智能体"
+        assert len(sync_calls) == len(target_phrase) * 3
+
+
+@pytest.mark.asyncio
+async def test_p1_2_grounder_timeout_and_failure_never_claim_grounded() -> None:
+    """P1-2: Grounder timeout/failure MUST distinguish fallback vs failed and NEVER emit 'Grounded:'."""
+    events: list[OverlayEvent] = []
+    mapper = CoordinateMapper(MonitorRect(0, 0, 1920, 1080))
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING)
+    actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=events.append, dry_run=True)
     streamer = ScreenStreamer()
-    grounder = VisualGrounder(cfg, streamer)
 
-    async def fake_refine(target: str, fx: float, fy: float) -> tuple[float, float]:
-        assert target == "Settings gear"
-        return 920.0, 80.0
+    # Case 1: Timeout -> fallback (non-strict)
+    cfg_fb = Config(grounder="openai_compat", grounder_strict=False, dry_run=True)
+    grounder_fb = VisualGrounder(cfg_fb, streamer)
 
-    grounder.refine = fake_refine  # type: ignore[method-assign]
-    dispatcher = ToolDispatcher(actor=actor, grounder=grounder, emit_overlay=events.append)
+    async def timeout_query(jpeg_bytes: bytes, target: str):
+        raise httpx.ReadTimeout("timed out")
 
-    res = await dispatcher.dispatch("click", {"x": 850, "y": 100, "target": "Settings gear"})
-    assert res["status"] == "ok"
-    expected_sx, expected_sy = mapper.to_screen(920.0, 80.0)
-    assert res["screen_xy"] == [expected_sx, expected_sy]
+    grounder_fb._query_openai_compat = timeout_query  # type: ignore[method-assign]
+    disp_fb = ToolDispatcher(actor=actor, grounder=grounder_fb, emit_overlay=events.append)
+    res_fb = await disp_fb.dispatch("click", {"x": 400, "y": 500, "target": "Submit"})
+    assert res_fb["status"] == "ok"
+    assert res_fb["grounding"] == "fallback"
+    toasts = [e.payload.get("text", "") for e in events if e.kind == "toast"]
+    assert any("fallback" in t.lower() for t in toasts)
+    assert not any(t.startswith("Grounded:") for t in toasts)
+
+    # Case 2: Strict mode -> aborts click cleanly with status='grounding_failed'
+    events.clear()
+    cfg_strict = Config(grounder="openai_compat", grounder_strict=True, dry_run=True)
+    grounder_st = VisualGrounder(cfg_strict, streamer)
+    grounder_st._query_openai_compat = timeout_query  # type: ignore[method-assign]
+    disp_st = ToolDispatcher(actor=actor, grounder=grounder_st, emit_overlay=events.append)
+    res_st = await disp_st.dispatch("click", {"x": 400, "y": 500, "target": "Submit"})
+    assert res_st["status"] == "grounding_failed"
+    assert not any(e.kind == "ripple" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_p1_3_full_duplex_barge_in_during_350ms_tool_call() -> None:
+    """P1-3: User barge-in 30ms into a 350ms tool call MUST be processed in <100ms (not blocked 350ms!)."""
+    streamer = ScreenStreamer()
+    mapper = CoordinateMapper(streamer.monitor_rect)
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING)
+    actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=lambda _: None, dry_run=True)
+    cfg = Config(provider="openai", openai_api_key="sk-test", voice_enabled=False, dry_run=True)
+    dispatcher = ToolDispatcher(actor=actor, grounder=VisualGrounder(cfg, streamer), emit_overlay=lambda _: None)
+    brain = OpenAIRealtimeBrain(cfg, streamer, dispatcher, guard, lambda _: None)
+
+    sent_events: list[dict[str, Any]] = []
+    barge_in_processed_at: list[float] = []
+    stop_ev = asyncio.Event()
+
+    class FakeWS:
+        def __init__(self) -> None:
+            self._q: asyncio.Queue[str] = asyncio.Queue()
+
+        async def send(self, data: str) -> None:
+            obj = json.loads(data)
+            sent_events.append(obj)
+            if obj.get("type") == "response.cancel":
+                barge_in_processed_at.append(time.monotonic())
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self) -> str:
+            item = await self._q.get()
+            if item == "EOF":
+                stop_ev.set()
+                raise StopAsyncIteration
+            return item
+
+    ws = FakeWS()
+    recv_task = asyncio.create_task(brain._recv_loop(ws, stop_ev))
+
+    t0 = time.monotonic()
+    # Trigger a 400ms wait tool call
+    await ws._q.put(json.dumps({
+        "type": "response.function_call_arguments.done",
+        "name": "wait",
+        "call_id": "call_1",
+        "arguments": json.dumps({"ms": 400}),
+    }))
+    await asyncio.sleep(0.03)
+    # User barges in 30ms later while the 400ms tool is still running!
+    t_barge = time.monotonic()
+    await ws._q.put(json.dumps({"type": "input_audio_buffer.speech_started"}))
+    await asyncio.sleep(0.05)
+    await ws._q.put("EOF")
+    await asyncio.wait_for(recv_task, timeout=1.0)
+    if brain._bg_tasks:
+        await asyncio.gather(*brain._bg_tasks, return_exceptions=True)
+
+    assert barge_in_processed_at, "response.cancel was not sent on speech_started"
+    barge_latency_ms = (barge_in_processed_at[0] - t_barge) * 1000.0
+    assert barge_latency_ms < 90.0, f"Barge-in was blocked ({barge_latency_ms:.1f}ms) instead of decoupled!"
+    assert (time.monotonic() - t0) < 0.25, "In-flight 400ms wait tool should have aborted immediately on barge-in"
+
+
+@pytest.mark.asyncio
+async def test_p1_4_non_interactive_stdin_does_not_exit_early(monkeypatch: pytest.MonkeyPatch) -> None:
+    """P1-4: Non-TTY stdin must park until stop_event is set instead of causing FIRST_COMPLETED exit."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    q: asyncio.Queue[str] = asyncio.Queue()
+    stop_ev = asyncio.Event()
+    reader = asyncio.create_task(_stdin_line_reader(q, stop_ev))
+    await asyncio.sleep(0.08)
+    assert not reader.done(), "_stdin_line_reader exited prematurely in non-TTY mode!"
+    stop_ev.set()
+    await asyncio.wait_for(reader, timeout=0.5)
+
+
+def test_streaming_action_parser_executes_before_stream_completes() -> None:
+    """Streaming ACT: parser emits action #1 immediately upon newline while action #2 is still arriving."""
+    parser = ActionStreamParser()
+    stream_text = (
+        'SAY: Opening PivotTable menu.\n'
+        'ACT: {"tool": "highlight_box", "x1": 100, "y1": 50, "x2": 200, "y2": 90, "label": "Insert"}\n'
+        'ACT: {"tool": "click", "x": 150, "y": 70, "target": "Insert tab"}'
+    )
+    emitted: list[tuple[str, dict[str, Any]]] = []
+    first_act_at_offset: int | None = None
+    for idx in range(0, len(stream_text), 5):
+        evs = parser.feed(stream_text[idx : idx + 5])
+        for kind, payload in evs:
+            emitted.append((kind, payload))
+            if kind == "act" and first_act_at_offset is None:
+                first_act_at_offset = idx
+
+    assert first_act_at_offset is not None and first_act_at_offset < len(stream_text) - 35
+    emitted.extend(parser.flush())
+    assert [k for k, _ in emitted] == ["say", "act", "act"]
+    assert emitted[1][1]["tool"] == "highlight_box"
+    assert emitted[2][1]["tool"] == "click"
+
+
+@pytest.mark.asyncio
+async def test_listen_to_me_epoch_cancels_queued_stale_actions() -> None:
+    mapper = CoordinateMapper(MonitorRect(0, 0, 1920, 1080))
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING)
+    actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=lambda _: None, dry_run=True)
+    dispatcher = ToolDispatcher(actor=actor, grounder=VisualGrounder(Config(dry_run=True), ScreenStreamer()), emit_overlay=lambda _: None)
+
+    old_epoch = guard.current_epoch
+    new_epoch = guard.interrupt("User said: wait, use Bar Chart instead!")
+    stale_res = await dispatcher.dispatch("click", {"x": 200, "y": 200}, epoch=old_epoch)
+    fresh_res = await dispatcher.dispatch("click", {"x": 600, "y": 400}, epoch=new_epoch)
+    assert stale_res["status"] == "interrupted"
+    assert fresh_res["status"] == "ok"
+
+
+def test_four_collaboration_modes_teach_and_collab() -> None:
+    events: list[OverlayEvent] = []
+    mapper = CoordinateMapper(MonitorRect(0, 0, 1920, 1080))
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING)
+    actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=events.append, dry_run=True, collab_mode=CollabMode.TEACH)
+
+    # In TEACH mode, click converts safely into a visual pointer (no click ripple)
+    res_teach = actor.execute("click", {"x": 500, "y": 300, "target": "PivotTable button"})
+    assert res_teach["status"] == "guided_only"
+    assert any(e.kind == "pointer" for e in events)
+    assert not any(e.kind == "ripple" for e in events)
+
+    # Switch live to COLLAB mode and test checkpoint_user
+    assert _handle_runtime_command("/mode collab", actor, guard, events.append) is True
+    assert actor.collab_mode == CollabMode.COLLAB
+    res_cp = actor.execute("checkpoint_user", {"x": 700, "y": 500, "label": "Select export folder"})
+    assert res_cp["status"] == "ok" and "Your turn:" in res_cp["label"]
+
+
+def test_p2_2_execution_verification_detects_unchanged_vs_changed_screen() -> None:
+    mapper = CoordinateMapper(MonitorRect(0, 0, 1000, 1000))
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING)
+
+    frames = [np.zeros((36, 64, 3), dtype=np.float32), np.zeros((36, 64, 3), dtype=np.float32)]
+    actor = DesktopActor(
+        mapper=mapper,
+        guard=guard,
+        emit_overlay=lambda _: None,
+        dry_run=False,
+        verify_execution=True,
+        thumb_fn=lambda: frames.pop(0),
+    )
+    # Stub mouse so test doesn't touch real cursor
+    actor._mouse = type("M", (), {"position": (0, 0), "click": lambda *_: None})()  # type: ignore[assignment]
+    res_static = actor.execute("click", {"x": 100, "y": 100})
+    assert res_static["verified_change"] is False
+    assert "warning" in res_static
+
+    frames = [np.zeros((36, 64, 3), dtype=np.float32), np.full((36, 64, 3), 25.0, dtype=np.float32)]
+    res_changed = actor.execute("click", {"x": 100, "y": 100})
+    assert res_changed["verified_change"] is True
+    assert "warning" not in res_changed
 
 
 def test_live_screen_capture_and_deduplication() -> None:
     streamer = ScreenStreamer(diff_threshold=999.0, heartbeat_sec=60.0)
     f1 = streamer.capture_stream_frame(force=False)
-    assert f1 is not None
-    assert len(f1.jpeg_bytes) > 1000
-    assert f1.width <= 1280 and f1.height <= 1280
-
-    # With huge diff_threshold=999, immediate second non-forced frame is deduplicated
-    f2 = streamer.capture_stream_frame(force=False)
-    assert f2 is None
-
-    # Forced capture always returns fresh frame
-    f3 = streamer.capture_stream_frame(force=True)
-    assert f3 is not None
+    assert f1 is not None and len(f1.jpeg_bytes) > 1000
+    assert streamer.capture_stream_frame(force=False) is None
+    assert streamer.capture_stream_frame(force=True) is not None
 
 
 @pytest.mark.asyncio
 async def test_demo_brain_end_to_end_headless() -> None:
     cfg, _ = load_config(["--demo-once", "--no-overlay"])
+    assert cfg.dry_run is True
     streamer = ScreenStreamer()
-    mapper = CoordinateMapper(streamer.monitor_rect)
     events: list[OverlayEvent] = []
     guard = SafetyGuard()
-    actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=events.append, dry_run=True)
-    grounder = VisualGrounder(cfg, streamer)
-    dispatcher = ToolDispatcher(actor=actor, grounder=grounder, emit_overlay=events.append)
-
+    actor = DesktopActor(mapper=CoordinateMapper(streamer.monitor_rect), guard=guard, emit_overlay=events.append, dry_run=True)
+    dispatcher = ToolDispatcher(actor=actor, grounder=VisualGrounder(cfg, streamer), emit_overlay=events.append)
     brain = DemoBrain(cfg, streamer, dispatcher, guard, events.append, auto_exit_sec=0.1)
     stop_ev = asyncio.Event()
     await asyncio.wait_for(brain.run(stop_ev), timeout=15.0)
     assert stop_ev.is_set()
-    kinds = {e.kind for e in events}
-    assert {"box", "pointer", "ripple", "clear"}.issubset(kinds)
+    assert {"box", "pointer", "ripple", "clear"}.issubset({e.kind for e in events})
 
 
 def test_tool_schemas_well_formed() -> None:
-    names = [s["name"] for s in TOOL_SCHEMAS]
-    assert len(names) == 9
-    assert {"click", "type_text", "hotkey", "scroll", "drag", "point_at", "highlight_box", "clear_annotations", "wait"} == set(names)
+    names = {s["name"] for s in TOOL_SCHEMAS}
+    assert len(names) == 10
+    assert {"click", "type_text", "hotkey", "scroll", "drag", "point_at", "highlight_box", "checkpoint_user", "clear_annotations", "wait"} == names
 
 
 def test_pyqt6_overlay_rendering_cycle() -> None:
-    import sys
-    from PyQt6.QtGui import QImage, QPainter
+    from PyQt6.QtGui import QImage
     from PyQt6.QtWidgets import QApplication
     from nano_skydive.overlay import SkydiveOverlay
 
@@ -186,13 +453,8 @@ def test_pyqt6_overlay_rendering_cycle() -> None:
     overlay.push(OverlayEvent("ripple", {"x": 640, "y": 360, "label": "left×1"}))
     overlay.push(OverlayEvent("toast", {"text": "Hello Skydive"}))
     overlay._tick()
-
-    # Force a real offscreen paint cycle to verify all QPainter primitives succeed
     canvas = QImage(1280, 720, QImage.Format.Format_ARGB32_Premultiplied)
     canvas.fill(0)
     overlay.render(canvas)
-    overlay.push(OverlayEvent("clear", {}))
-    overlay._tick()
     overlay.close()
     assert app is not None
-

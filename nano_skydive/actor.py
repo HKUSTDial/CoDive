@@ -1,4 +1,4 @@
-"""Desktop action executor with human mouse-takeover detection and double-Esc emergency stop."""
+"""Interruptible desktop actor with independent pause latch, epoch cancellation, CJK sync, and verification."""
 
 from __future__ import annotations
 
@@ -9,9 +9,10 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+import numpy as np
 from pynput import keyboard, mouse
 
-from .protocol import AgentState, OverlayEvent
+from .protocol import AgentState, CollabMode, OverlayEvent
 from .screen import CoordinateMapper
 
 DANGEROUS_HOTKEYS = {("alt", "f4"), ("ctrl", "alt", "delete"), ("ctrl", "shift", "delete"), ("cmd", "q"), ("cmd", "option", "esc")}
@@ -31,9 +32,9 @@ for _i in range(1, 13):
         KEY_ALIASES[f"f{_i}"] = _k
 
 
-def _win32_send_unicode(text: str) -> bool:
-    """Bypass active IME (e.g. Chinese Pinyin) on Windows via direct UTF-16 KEYEVENTF_UNICODE."""
-    if sys.platform != "win32" or not text:
+def _win32_send_unicode_char(ch: str) -> bool:
+    """Send a single Unicode character (including CJK & UTF-16 surrogate Emoji) bypassing Windows IME."""
+    if sys.platform != "win32" or not ch:
         return False
     try:
         class MOUSEINPUT(ctypes.Structure):
@@ -50,7 +51,7 @@ def _win32_send_unicode(text: str) -> bool:
         class INPUT(ctypes.Structure):
             _fields_ = [("type", ctypes.c_ulong), ("u", INPUT_UNION)]
 
-        utf16 = text.encode("utf-16-le")
+        utf16 = ch.encode("utf-16-le")
         for i in range(0, len(utf16), 2):
             code = int.from_bytes(utf16[i : i + 2], "little")
             pair = (INPUT * 2)()
@@ -64,18 +65,50 @@ def _win32_send_unicode(text: str) -> bool:
         return False
 
 
+def _type_char_cross_platform(kb: keyboard.Controller, ch: str) -> None:
+    """Type one character reliably across Windows (IME-proof), macOS, and Linux X11/Xvfb (keymap-synced)."""
+    if sys.platform == "win32" and _win32_send_unicode_char(ch):
+        return
+    disp = getattr(kb, "_display", None)
+    is_non_ascii = ord(ch) > 127
+    if disp is not None and is_non_ascii:
+        try:
+            disp.sync()
+        except Exception:
+            pass
+    kb.press(ch)
+    if disp is not None and is_non_ascii:
+        try:
+            disp.sync()
+        except Exception:
+            pass
+        time.sleep(0.012)
+    kb.release(ch)
+    if disp is not None and is_non_ascii:
+        try:
+            disp.sync()
+        except Exception:
+            pass
+        time.sleep(0.022)
+
+
 class SafetyGuard:
-    """Monitors physical mouse movement, double-Esc kill switch, and F9 pause/resume."""
+    """Manages independent human-pause latch, double-Esc kill switch, and epoch action cancellation."""
 
     def __init__(
         self,
         takeover_threshold_px: int = 45,
         on_state_change: Optional[Callable[[AgentState, str], None]] = None,
+        on_interrupt: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.takeover_threshold_px = takeover_threshold_px
         self.on_state_change = on_state_change
+        self.on_interrupt = on_interrupt
         self._lock = threading.Lock()
-        self._state = AgentState.IDLE
+        self._activity = AgentState.IDLE
+        self._paused = False
+        self._stopped = False
+        self._epoch = 0
         self._expected_pos: Optional[tuple[int, int]] = None
         self._ai_grace_until: float = 0.0
         self._last_esc_ts: float = 0.0
@@ -85,18 +118,99 @@ class SafetyGuard:
     @property
     def state(self) -> AgentState:
         with self._lock:
-            return self._state
+            if self._stopped:
+                return AgentState.STOPPED
+            if self._paused:
+                return AgentState.PAUSED
+            return self._activity
+
+    @property
+    def current_epoch(self) -> int:
+        with self._lock:
+            return self._epoch
+
+    def interrupt(self, reason: str = "User interrupted") -> int:
+        """Cancel all in-flight and queued actions from the previous instruction epoch."""
+        with self._lock:
+            self._epoch += 1
+            ep = self._epoch
+            if self._activity == AgentState.ACTING:
+                self._activity = AgentState.WATCHING
+            self._expected_pos = None
+        if self.on_interrupt:
+            self.on_interrupt(reason)
+        return ep
+
+    def pause(self, reason: str = "Paused by user") -> None:
+        """Engage independent human-pause lock; model tools CANNOT unlock this."""
+        emit = False
+        with self._lock:
+            if self._stopped:
+                return
+            self._epoch += 1
+            if not self._paused:
+                self._paused = True
+                emit = True
+            self._expected_pos = None
+        if self.on_interrupt:
+            self.on_interrupt(reason)
+        if emit and self.on_state_change:
+            self.on_state_change(AgentState.PAUSED, reason)
+
+    def resume(self, reason: str = "Resumed by user") -> None:
+        """Explicitly release human-pause lock (only triggered by human F9 / resume command)."""
+        emit = False
+        with self._lock:
+            if self._stopped:
+                return
+            if self._paused:
+                self._paused = False
+                self._activity = AgentState.WATCHING
+                emit = True
+        if emit and self.on_state_change:
+            self.on_state_change(AgentState.WATCHING, reason)
+
+    def emergency_stop(self, reason: str = "Emergency Stop (Double-Esc)") -> None:
+        emit = False
+        with self._lock:
+            self._epoch += 1
+            if not self._stopped:
+                self._stopped = True
+                emit = True
+            self._expected_pos = None
+        if self.on_interrupt:
+            self.on_interrupt(reason)
+        if emit and self.on_state_change:
+            self.on_state_change(AgentState.STOPPED, reason)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._stopped = False
+            self._paused = False
+            self._activity = AgentState.IDLE
+            self._epoch += 1
+            self._expected_pos = None
 
     def set_state(self, new_state: AgentState, reason: str = "") -> None:
+        """Update activity state without ever unlocking human PAUSED or STOPPED latches."""
+        if new_state == AgentState.STOPPED:
+            self.emergency_stop(reason or "Stopped")
+            return
+        if new_state == AgentState.PAUSED:
+            self.pause(reason or "Paused")
+            return
+        emit_state: Optional[AgentState] = None
         with self._lock:
-            if self._state == AgentState.STOPPED and new_state != AgentState.IDLE:
+            if self._stopped or self._paused:
+                # Preserve PAUSED / STOPPED latch! Guidance tools cannot clear human pause.
                 return
-            changed = self._state != new_state
-            self._state = new_state
+            if self._activity != new_state:
+                self._activity = new_state
+                emit_state = new_state
             if new_state in (AgentState.WATCHING, AgentState.IDLE):
                 self._expected_pos = None
-        if changed and self.on_state_change:
-            self.on_state_change(new_state, reason)
+        if emit_state is not None and self.on_state_change:
+            self.on_state_change(emit_state, reason)
 
     def mark_ai_cursor(self, x: int, y: int, grace_sec: float = 0.25) -> None:
         with self._lock:
@@ -108,8 +222,18 @@ class SafetyGuard:
         if st == AgentState.STOPPED:
             return False, "STOPPED by user double-Esc emergency kill switch."
         if st == AgentState.PAUSED:
-            return False, "PAUSED due to human takeover. Wait for user to resume (F9)."
+            return False, "PAUSED due to human control lock. Press F9 to resume."
         return True, "ok"
+
+    def should_abort(self, action_epoch: Optional[int] = None) -> tuple[bool, str]:
+        with self._lock:
+            if self._stopped:
+                return True, "STOPPED by emergency kill switch."
+            if self._paused:
+                return True, "PAUSED due to human control lock."
+            if action_epoch is not None and action_epoch != self._epoch:
+                return True, "INTERRUPTED by newer user instruction."
+        return False, ""
 
     def start_listeners(self) -> None:
         if self._mouse_listener is not None:
@@ -122,7 +246,6 @@ class SafetyGuard:
             self._mouse_listener.start()
             self._key_listener.start()
         except Exception:
-            # Headless / CI environments without display hooks degrade gracefully
             self._mouse_listener = None
             self._key_listener = None
 
@@ -138,37 +261,31 @@ class SafetyGuard:
 
     def _on_mouse_move(self, x: float, y: float) -> None:
         now = time.monotonic()
-        trigger_pause = False
+        tugged = False
         with self._lock:
-            if self._state != AgentState.ACTING or now < self._ai_grace_until:
+            if self._stopped or self._paused or self._activity != AgentState.ACTING or now < self._ai_grace_until:
                 return
             if self._expected_pos is not None:
-                dist = math.hypot(x - self._expected_pos[0], y - self._expected_pos[1])
-                if dist > self.takeover_threshold_px:
-                    self._state = AgentState.PAUSED
-                    trigger_pause = True
-        if trigger_pause and self.on_state_change:
-            self.on_state_change(AgentState.PAUSED, "Human moved mouse — AI yielded control (F9 to resume)")
+                if math.hypot(x - self._expected_pos[0], y - self._expected_pos[1]) > self.takeover_threshold_px:
+                    tugged = True
+        if tugged:
+            self.pause("Human moved mouse — AI yielded control (F9 to resume)")
 
     def _on_key_press(self, key: Any) -> None:
         now = time.monotonic()
         if key == keyboard.Key.esc:
             if (now - self._last_esc_ts) <= 0.45:
-                with self._lock:
-                    self._state = AgentState.STOPPED
-                if self.on_state_change:
-                    self.on_state_change(AgentState.STOPPED, "Emergency Stop (Double-Esc)")
+                self.emergency_stop("Emergency Stop (Double-Esc)")
             self._last_esc_ts = now
         elif key == keyboard.Key.f9:
-            cur = self.state
-            if cur == AgentState.PAUSED:
-                self.set_state(AgentState.WATCHING, "Resumed via F9")
-            elif cur in (AgentState.WATCHING, AgentState.ACTING, AgentState.GUIDING):
-                self.set_state(AgentState.PAUSED, "Paused via F9 (press F9 to resume)")
+            if self.state == AgentState.PAUSED:
+                self.resume("Resumed via F9")
+            elif self.state != AgentState.STOPPED:
+                self.pause("Paused via F9 (press F9 to resume)")
 
 
 class DesktopActor:
-    """Executes normalized tool calls on the OS desktop or visually in dry-run / tutor mode."""
+    """Executes normalized tool calls with mid-action cancellation, Teach/Collab modes, and verification."""
 
     def __init__(
         self,
@@ -176,58 +293,88 @@ class DesktopActor:
         guard: SafetyGuard,
         emit_overlay: Callable[[OverlayEvent], None],
         dry_run: bool = False,
+        collab_mode: CollabMode = CollabMode.AUTO,
         confirm_sensitive: bool = True,
         confirm_callback: Optional[Callable[[str], bool]] = None,
+        verify_execution: bool = False,
+        thumb_fn: Optional[Callable[[], np.ndarray]] = None,
     ) -> None:
         self.mapper = mapper
         self.guard = guard
         self.emit_overlay = emit_overlay
         self.dry_run = dry_run
+        self.collab_mode = collab_mode
         self.confirm_sensitive = confirm_sensitive
         self.confirm_callback = confirm_callback
+        self.verify_execution = verify_execution
+        self.thumb_fn = thumb_fn
         self._mouse = mouse.Controller()
         self._kb = keyboard.Controller()
 
-    def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        # Guidance & wait tools remain safe even without touching input devices
-        if name in ("point_at", "highlight_box", "clear_annotations"):
+    def execute(self, name: str, args: dict[str, Any], epoch: Optional[int] = None) -> dict[str, Any]:
+        act_epoch = self.guard.current_epoch if epoch is None else epoch
+
+        # Pure visual guidance tools (still cannot unlock PAUSED or execute when STOPPED)
+        if name in ("point_at", "highlight_box", "clear_annotations", "checkpoint_user"):
             if self.guard.state == AgentState.STOPPED:
                 return {"status": "stopped", "reason": "Session stopped"}
+            if act_epoch != self.guard.current_epoch:
+                return {"status": "interrupted", "reason": "Stale instruction epoch"}
             return self._exec_guidance(name, args)
 
-        allowed, reason = self.guard.can_act()
-        if not allowed:
+        aborted, reason = self.guard.should_abort(act_epoch)
+        if aborted:
             return {"status": "blocked", "reason": reason}
 
-        if self._is_sensitive(name, args) and self.confirm_sensitive:
-            summary = f"{name}({args})"
-            approved = self.confirm_callback(summary) if self.confirm_callback else False
-            if not approved:
-                self.guard.set_state(AgentState.PAUSED, f"Blocked sensitive action: {name}")
-                self.emit_overlay(OverlayEvent("toast", {"text": f"Safety hold: confirm {name}"}))
-                return {
-                    "status": "confirmation_required",
-                    "reason": f"Sensitive action '{name}' held for human approval.",
-                }
+        # Teach Me mode converts physical clicks into safe visual guidance pointers
+        if self.collab_mode == CollabMode.TEACH and name in ("click", "type_text", "drag"):
+            tx = args.get("x", args.get("x1", 500))
+            ty = args.get("y", args.get("y1", 500))
+            lbl = args.get("target") or f"Teach Mode: {name} here"
+            self._exec_guidance("point_at", {"x": tx, "y": ty, "label": str(lbl)})
+            return {"status": "guided_only", "mode": "teach", "label": str(lbl)}
 
-        self.guard.set_state(AgentState.ACTING, f"{name}")
+        if self._is_sensitive(name, args) and self.confirm_sensitive:
+            approved = self.confirm_callback(f"{name}({args})") if self.confirm_callback else False
+            if not approved:
+                self.guard.pause(f"Blocked sensitive action: {name}")
+                self.emit_overlay(OverlayEvent("toast", {"text": f"Safety hold: confirm {name}"}))
+                return {"status": "confirmation_required", "reason": f"Sensitive action '{name}' held for approval."}
+
+        before_thumb = self._safe_thumb() if (self.verify_execution and not self.dry_run and name != "wait") else None
+        self.guard.set_state(AgentState.ACTING, name)
         try:
-            result = self._dispatch_input(name, args)
+            result = self._dispatch_input(name, args, act_epoch)
             if self.guard.state == AgentState.ACTING:
                 self.guard.set_state(AgentState.WATCHING)
+            if before_thumb is not None and result.get("status") == "ok":
+                time.sleep(0.08)
+                after_thumb = self._safe_thumb()
+                if after_thumb is not None:
+                    diff = round(float(np.mean(np.abs(after_thumb - before_thumb))), 2)
+                    result["pixel_diff"] = diff
+                    result["verified_change"] = diff >= 0.30
+                    if not result["verified_change"]:
+                        result["warning"] = "Screen did not visually change after action; verify target or focus."
             return result
         except Exception as exc:
             if self.guard.state == AgentState.ACTING:
                 self.guard.set_state(AgentState.WATCHING)
             return {"status": "error", "error": str(exc)}
 
+    def _safe_thumb(self) -> Optional[np.ndarray]:
+        if self.thumb_fn is None:
+            return None
+        try:
+            return self.thumb_fn()
+        except Exception:
+            return None
+
     def _is_sensitive(self, name: str, args: dict[str, Any]) -> bool:
         if bool(args.get("sensitive", False)):
             return True
         if name == "hotkey":
-            combo = tuple(str(k).lower().strip() for k in args.get("keys", []))
-            if combo in DANGEROUS_HOTKEYS:
-                return True
+            return tuple(str(k).lower().strip() for k in args.get("keys", [])) in DANGEROUS_HOTKEYS
         return False
 
     def _exec_guidance(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -238,23 +385,20 @@ class DesktopActor:
             return {"status": "ok", "action": "clear_annotations"}
 
         self.guard.set_state(AgentState.GUIDING, str(args.get("label", "Guiding")))
-        if name == "point_at":
+        if name in ("point_at", "checkpoint_user"):
             lx, ly = self.mapper.to_monitor_local(args["x"], args["y"])
-            label = str(args.get("label", "Click here"))
+            prefix = "Your turn: " if name == "checkpoint_user" else ""
+            label = prefix + str(args.get("label", "Click here"))
             self.emit_overlay(OverlayEvent("pointer", {"x": lx, "y": ly, "label": label}))
-            return {"status": "ok", "action": "point_at", "x": args["x"], "y": args["y"], "label": label}
+            if name == "checkpoint_user":
+                self.emit_overlay(OverlayEvent("toast", {"text": label, "duration": 5.0}))
+            return {"status": "ok", "action": name, "x": args["x"], "y": args["y"], "label": label}
 
         x1, y1 = self.mapper.to_monitor_local(args["x1"], args["y1"])
         x2, y2 = self.mapper.to_monitor_local(args["x2"], args["y2"])
-        left, right = min(x1, x2), max(x1, x2)
-        top, bottom = min(y1, y2), max(y1, y2)
+        left, right, top, bottom = min(x1, x2), max(x1, x2), min(y1, y2), max(y1, y2)
         label = str(args.get("label", "Look here"))
-        self.emit_overlay(
-            OverlayEvent(
-                "box",
-                {"x": left, "y": top, "w": max(16, right - left), "h": max(16, bottom - top), "label": label},
-            )
-        )
+        self.emit_overlay(OverlayEvent("box", {"x": left, "y": top, "w": max(16, right - left), "h": max(16, bottom - top), "label": label}))
         return {"status": "ok", "action": "highlight_box", "label": label}
 
     def _move_cursor(self, norm_x: float, norm_y: float) -> tuple[int, int, int, int]:
@@ -266,39 +410,42 @@ class DesktopActor:
             time.sleep(0.02)
         return sx, sy, lx, ly
 
-    def _dispatch_input(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    def _dispatch_input(self, name: str, args: dict[str, Any], epoch: int) -> dict[str, Any]:
         if name == "click":
             sx, sy, lx, ly = self._move_cursor(args["x"], args["y"])
             btn_name = str(args.get("button", "left")).lower()
             clicks = max(1, min(3, int(args.get("clicks", 1))))
-            btn = {"left": mouse.Button.left, "right": mouse.Button.right, "middle": mouse.Button.middle}.get(
-                btn_name, mouse.Button.left
-            )
-            tag = args.get("target") or f"{btn_name}×{clicks}"
-            self.emit_overlay(OverlayEvent("ripple", {"x": lx, "y": ly, "label": str(tag)}))
+            btn = {"left": mouse.Button.left, "right": mouse.Button.right, "middle": mouse.Button.middle}.get(btn_name, mouse.Button.left)
+            self.emit_overlay(OverlayEvent("ripple", {"x": lx, "y": ly, "label": str(args.get("target") or f"{btn_name}×{clicks}")}))
             if not self.dry_run:
                 self.guard.mark_ai_cursor(sx, sy, grace_sec=0.3)
                 self._mouse.click(btn, clicks)
             return {"status": "ok", "dry_run": self.dry_run, "screen_xy": [sx, sy], "clicks": clicks}
 
         if name == "type_text":
-            if "x" in args and "y" in args and args["x"] is not None and args["y"] is not None:
-                sx, sy, lx, ly = self._move_cursor(args["x"], args["y"])
+            if args.get("x") is not None and args.get("y") is not None:
+                _, _, lx, ly = self._move_cursor(args["x"], args["y"])
                 self.emit_overlay(OverlayEvent("ripple", {"x": lx, "y": ly, "label": "focus & type"}))
                 if not self.dry_run:
                     self._mouse.click(mouse.Button.left, 1)
                     time.sleep(0.08)
             text = str(args.get("text", ""))
             press_enter = bool(args.get("press_enter", False))
-            preview = text if len(text) <= 24 else text[:21] + "..."
-            self.emit_overlay(OverlayEvent("toast", {"text": f"Type: {preview}"}))
+            self.emit_overlay(OverlayEvent("toast", {"text": f"Type: {text[:24]}"}))
+            typed = 0
             if not self.dry_run:
-                if not _win32_send_unicode(text):
-                    self._kb.type(text)
+                for ch in text:
+                    aborted, why = self.guard.should_abort(epoch)
+                    if aborted:
+                        return {"status": "interrupted", "reason": why, "typed_chars": typed}
+                    _type_char_cross_platform(self._kb, ch)
+                    typed += 1
                 if press_enter:
                     time.sleep(0.02)
                     self._kb.tap(keyboard.Key.enter)
-            return {"status": "ok", "dry_run": self.dry_run, "typed_chars": len(text)}
+            else:
+                typed = len(text)
+            return {"status": "ok", "dry_run": self.dry_run, "typed_chars": typed}
 
         if name == "hotkey":
             raw_keys = [str(k).lower().strip() for k in args.get("keys", []) if str(k).strip()]
@@ -319,9 +466,8 @@ class DesktopActor:
             return {"status": "ok", "dry_run": self.dry_run, "keys": raw_keys}
 
         if name == "scroll":
-            dx = int(args.get("dx", 0))
-            dy = int(args.get("dy", -5))
-            if "x" in args and "y" in args and args["x"] is not None and args["y"] is not None:
+            dx, dy = int(args.get("dx", 0)), int(args.get("dy", -5))
+            if args.get("x") is not None and args.get("y") is not None:
                 _, _, lx, ly = self._move_cursor(args["x"], args["y"])
                 self.emit_overlay(OverlayEvent("ripple", {"x": lx, "y": ly, "label": f"scroll {dy}"}))
             if not self.dry_run:
@@ -334,17 +480,21 @@ class DesktopActor:
             lx2, ly2 = sx2 - self.mapper.monitor.left, sy2 - self.mapper.monitor.top
             dur = max(100, min(3000, int(args.get("duration_ms", 350)))) / 1000.0
             self.emit_overlay(OverlayEvent("ripple", {"x": lx1, "y": ly1, "label": "drag start"}))
+            steps = max(8, int(dur * 60))
+            completed = 0
             if not self.dry_run:
-                steps = max(8, int(dur * 60))
-                self.guard.mark_ai_cursor(sx1, sy1, grace_sec=dur + 0.3)
+                self.guard.mark_ai_cursor(sx1, sy1, grace_sec=0.3)
                 self._mouse.press(mouse.Button.left)
                 try:
                     for i in range(1, steps + 1):
+                        aborted, why = self.guard.should_abort(epoch)
+                        if aborted:
+                            return {"status": "interrupted", "reason": why, "completed_steps": completed, "total_steps": steps}
                         t = i / steps
-                        cx = round(sx1 + (sx2 - sx1) * t)
-                        cy = round(sy1 + (sy2 - sy1) * t)
+                        cx, cy = round(sx1 + (sx2 - sx1) * t), round(sy1 + (sy2 - sy1) * t)
                         self.guard.mark_ai_cursor(cx, cy, grace_sec=0.25)
                         self._mouse.position = (cx, cy)
+                        completed = i
                         time.sleep(dur / steps)
                 finally:
                     self._mouse.release(mouse.Button.left)
@@ -353,7 +503,12 @@ class DesktopActor:
 
         if name == "wait":
             ms = max(50, min(5000, int(args.get("ms", 1000))))
-            time.sleep(ms / 1000.0)
+            deadline = time.monotonic() + ms / 1000.0
+            while time.monotonic() < deadline:
+                aborted, why = self.guard.should_abort(epoch)
+                if aborted:
+                    return {"status": "interrupted", "reason": why}
+                time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
             return {"status": "ok", "waited_ms": ms}
 
         return {"status": "error", "error": f"Unknown tool: {name}"}

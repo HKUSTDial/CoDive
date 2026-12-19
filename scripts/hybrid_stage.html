@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Nano-Skydive Hybrid Storybook + Live Desktop Stage</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1920px; height: 1080px; overflow: hidden; background: #EAE2CF; }
+  canvas { display: block; width: 1920px; height: 1080px; }
+</style>
+</head>
+<body>
+<canvas id="stage" width="1920" height="1080"></canvas>
+<script>
+const W = 1920, H = 1080;
+const INK = "#1E1C1A", CREAM = "#FAF6EC", PAPER = "#EAE2CF";
+const RED = "#D63834", BLUE = "#2E62B8", GOLD = "#F3C432", GREEN = "#339A5E", NAVY = "#14233C", GREY = "#BFB8A6";
+const HAND_FONT = '"Segoe Print", "Comic Sans MS", cursive, sans-serif';
+const UI_FONT = '"Trebuchet MS", "Segoe UI", sans-serif';
+const CODE_FONT = '"Cascadia Code", Consolas, monospace';
+
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const easeOutCubic = (x) => 1 - Math.pow(1 - clamp(x), 3);
+const easeOutBack = (x) => { const t = clamp(x), c1 = 1.75, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
+const h1 = (n) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return (s - Math.floor(s)) * 2 - 1; };
+
+// Pre-bake seamless cotton parchment paper
+const paperCanvas = document.createElement("canvas");
+paperCanvas.width = W; paperCanvas.height = H;
+(function bakePaper() {
+  const p = paperCanvas.getContext("2d");
+  const rad = p.createRadialGradient(W * 0.5, H * 0.46, 120, W * 0.5, H * 0.5, W * 0.72);
+  rad.addColorStop(0, "#EFE8D8"); rad.addColorStop(0.7, "#E7DEC9"); rad.addColorStop(1, "#D6CBB2");
+  p.fillStyle = rad; p.fillRect(0, 0, W, H);
+  for (let i = 0; i < 110; i++) {
+    const x = ((h1(i * 3.1) + 1) * 0.5) * W, y = ((h1(i * 7.3) + 1) * 0.5) * H, r = 90 + ((h1(i * 11.7) + 1) * 0.5) * 220;
+    const g = p.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, i % 2 === 0 ? "rgba(255,251,240,0.05)" : "rgba(175,158,128,0.042)");
+    g.addColorStop(1, "rgba(234,226,207,0)");
+    p.fillStyle = g; p.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  for (let i = 0; i < 3000; i++) {
+    p.fillStyle = i % 3 === 0 ? "rgba(120,105,82,0.05)" : "rgba(255,255,255,0.055)";
+    p.fillRect(((h1(i * 1.9) + 1) * 0.5) * W, ((h1(i * 2.7) + 1) * 0.5) * H, 2, 2);
+  }
+})();
+
+let BOIL = 0;
+window.TIMELINE = null;
+window.DEMO_IMAGES = {}; // key -> { imgEl, cursor }
+
+window.loadDemoFrames = async function(framesDict) {
+  const entries = Object.entries(framesDict);
+  await Promise.all(entries.map(([k, val]) => new Promise((resolve) => {
+    const im = new Image();
+    im.onload = () => { window.DEMO_IMAGES[k] = { img: im, cursor: val.cursor }; resolve(); };
+    im.src = "data:image/png;base64," + val.img;
+  })));
+};
+
+function roughLine(ctx, x1, y1, x2, y2, seed = 1, lw = 3.2, color = INK, wobble = 2.0) {
+  const steps = Math.max(3, Math.min(14, Math.round(Math.hypot(x2 - x1, y2 - y1) / 48)));
+  for (let pass = 0; pass < 2; pass++) {
+    ctx.beginPath();
+    const sB = seed * 97 + pass * 31 + BOIL * 13;
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps, mid = Math.sin(u * Math.PI);
+      const px = lerp(x1, x2, u) + h1(sB + i * 3.7) * wobble * mid;
+      const py = lerp(y1, y2, u) + h1(sB + i * 5.3) * wobble * mid;
+      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.strokeStyle = color; ctx.globalAlpha = pass === 0 ? 1.0 : 0.32;
+    ctx.lineWidth = pass === 0 ? lw : lw * 0.6; ctx.lineCap = "round"; ctx.stroke();
+  }
+  ctx.globalAlpha = 1.0;
+}
+
+function roughRect(ctx, x, y, w, h, fill = null, r = 12, seed = 1, lw = 3.2, stroke = INK) {
+  const rr = Math.min(r, w * 0.25, h * 0.25), s = seed * 53 + BOIL * 7;
+  const trace = (j) => {
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.lineTo(x + w * 0.5, y + h1(s + 1) * j); ctx.lineTo(x + w - rr, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+    ctx.lineTo(x + w + h1(s + 2) * j, y + h * 0.5); ctx.lineTo(x + w, y + h - rr);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    ctx.lineTo(x + w * 0.5, y + h + h1(s + 3) * j); ctx.lineTo(x + rr, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+    ctx.lineTo(x + h1(s + 4) * j, y + h * 0.5); ctx.lineTo(x, y + rr);
+    ctx.quadraticCurveTo(x, y, x + rr, y); ctx.closePath();
+  };
+  if (fill) { trace(1.2); ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke && lw > 0) {
+    trace(1.4); ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke();
+    ctx.save(); ctx.globalAlpha = 0.28; trace(2.4); ctx.lineWidth = lw * 0.6; ctx.stroke(); ctx.restore();
+  }
+}
+
+function roughCircle(ctx, cx, cy, r, fill = null, seed = 1, lw = 3.2, stroke = INK) {
+  const segs = 20, s = seed * 71 + BOIL * 11;
+  const build = (j) => {
+    ctx.beginPath();
+    for (let i = 0; i <= segs; i++) {
+      const a = (i / segs) * Math.PI * 2, dr = h1(s + (i % segs) * 2.3) * j;
+      const px = cx + Math.cos(a) * (r + dr), py = cy + Math.sin(a) * (r + dr);
+      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  };
+  if (fill) { build(r * 0.03); ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke && lw > 0) { build(r * 0.035); ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+}
+
+function drawStamp(ctx, cx, cy, text, bg = RED, angle = -0.05, popProg = 1.0, seed = 3, fontSize = 30) {
+  if (popProg <= 0) return;
+  const sc = easeOutBack(Math.min(1, popProg * 1.4));
+  ctx.save(); ctx.translate(cx, cy); ctx.rotate(angle); ctx.scale(sc, sc);
+  ctx.font = `700 ${fontSize}px ${HAND_FONT}`;
+  const tw = ctx.measureText(text).width, bw = tw + 42, bh = fontSize + 24;
+  roughRect(ctx, -bw / 2, -bh / 2, bw, bh, bg, 10, seed, 3.2, INK);
+  roughRect(ctx, -bw / 2 + 5, -bh / 2 + 5, bw - 10, bh - 10, null, 7, seed + 1, 1.4, "rgba(255,255,255,0.5)");
+  ctx.fillStyle = bg === GOLD ? INK : CREAM;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(text, 0, 2);
+  ctx.restore();
+}
+
+function drawBrandLogo(ctx, cx, cy, scale = 1.0, seed = 21) {
+  ctx.save(); ctx.translate(cx, cy); ctx.scale(scale, scale);
+  ctx.font = `700 84px ${UI_FONT}`; ctx.fillStyle = NAVY; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  ctx.fillText("Nano", -28, 2);
+  roughLine(ctx, -238, -32, -214, -32, seed, 3.5, NAVY, 0.8);
+  roughLine(ctx, -238, 34, -214, 34, seed + 1, 3.5, NAVY, 0.8);
+  roughRect(ctx, -14, -48, 298, 96, NAVY, 16, seed + 2, 3.8, INK);
+  ctx.font = `700 66px ${UI_FONT}`; ctx.fillStyle = GOLD; ctx.textAlign = "center"; ctx.fillText("Skydive", 135, 3);
+  ctx.restore();
+}
+
+function drawSkyBot(ctx, x, groundY, scale = 1.0, t = 0, cheer = false, seed = 50) {
+  ctx.save(); ctx.translate(x, groundY); ctx.scale(scale, scale);
+  const bob = Math.sin(t * 5.2) * 3.0, bw = 94, bh = 86, bx = -bw / 2, by = -bh - 28 + bob;
+  roughLine(ctx, -20, by + bh, -20, 0, seed + 1, 4.0);
+  roughLine(ctx, 20, by + bh, 20, 0, seed + 2, 4.0);
+  roughRect(ctx, -34, -10, 22, 11, NAVY, 4, seed + 3, 2.8);
+  roughRect(ctx, 12, -10, 22, 11, NAVY, 4, seed + 4, 2.8);
+  const wave = cheer ? -45 + Math.sin(t * 11) * 8 : 8;
+  roughLine(ctx, bx, by + 40, bx - 34, by + 40 + wave, seed + 5, 3.6);
+  roughLine(ctx, bx + bw, by + 40, bx + bw + 34, by + 40 + wave, seed + 6, 3.6);
+  roughCircle(ctx, bx - 36, by + 40 + wave, 7, GOLD, seed + 7, 2.6);
+  roughCircle(ctx, bx + bw + 36, by + 40 + wave, 7, GOLD, seed + 8, 2.6);
+  roughLine(ctx, 0, by, 0, by - 22, seed + 9, 3.4);
+  roughCircle(ctx, 0, by - 26, 7, RED, seed + 10, 2.4);
+  roughRect(ctx, bx, by, bw, bh, GOLD, 16, seed + 11, 3.8);
+  roughRect(ctx, -26, by + 54, 52, 22, NAVY, 6, seed + 12, 2.4);
+  ctx.font = `700 14px ${UI_FONT}`; ctx.fillStyle = GOLD; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText("NS", 0, by + 66);
+  ctx.fillStyle = "rgba(225,95,85,0.55)";
+  ctx.beginPath(); ctx.arc(-25, by + 36, 5.5, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(25, by + 36, 5.5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = INK; ctx.strokeStyle = INK; ctx.lineWidth = 2.8;
+  ctx.beginPath(); ctx.arc(-14, by + 26, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(14, by + 26, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(0, by + 32, 8.5, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+  ctx.restore();
+}
+
+function drawCaptionBox(ctx, text, speaker) {
+  if (!text) return;
+  ctx.save();
+  ctx.font = `600 24px ${UI_FONT}`;
+  const tw = ctx.measureText(text).width, bw = Math.min(1760, tw + 56), bh = 54;
+  const bx = (W - bw) / 2, by = 992;
+  const borderCol = speaker === "USER" ? BLUE : (speaker && speaker.startsWith("AI") ? GREEN : INK);
+  roughRect(ctx, bx, by, bw, bh, CREAM, 11, 901, 2.8, borderCol);
+  ctx.fillStyle = INK; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(text, W / 2, by + bh / 2 + 1);
+  ctx.restore();
+}
+
+function drawCursorArrow(ctx, x, y) {
+  ctx.save(); ctx.translate(x, y);
+  ctx.beginPath();
+  ctx.moveTo(0, 0); ctx.lineTo(0, 26); ctx.lineTo(7, 20); ctx.lineTo(13, 31);
+  ctx.lineTo(18, 28); ctx.lineTo(12, 17); ctx.lineTo(20, 17); ctx.closePath();
+  ctx.fillStyle = "#ffffff"; ctx.fill();
+  ctx.strokeStyle = "#0f172a"; ctx.lineWidth = 2.4; ctx.stroke();
+  ctx.restore();
+}
+
+// Live Desktop Demo Frame Shell (embeds real captured PyQt6 + SkydiveOverlay frames + live voice meters + streaming ACT log!)
+function renderLiveDemoShell(ctx, t, badgeTitle, badgeColor, frameA, frameB, crossP, speaker, streamLines, extraStamp = null) {
+  // Top Header Bar on Parchment
+  drawBrandLogo(ctx, 195, 58, 0.36, 401);
+  drawStamp(ctx, 640, 58, badgeTitle, badgeColor, -0.015, 1.0, 402, 24);
+
+  // Live Dual-Voice Full-Duplex Meter at Top-Right
+  const uActive = speaker === "USER";
+  const aActive = speaker && speaker.startsWith("AI");
+  roughRect(ctx, 1210, 24, 310, 66, uActive ? "#E0ECFF" : CREAM, 12, 403, 2.8, uActive ? BLUE : GREY);
+  roughRect(ctx, 1540, 24, 310, 66, aActive ? "#DCFCE7" : CREAM, 12, 404, 2.8, aActive ? GREEN : GREY);
+  ctx.font = `700 18px ${UI_FONT}`; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  ctx.fillStyle = uActive ? BLUE : "#64748b";
+  ctx.fillText("🎙️ USER VOICE", 1230, 57);
+  ctx.fillStyle = aActive ? GREEN : "#64748b";
+  ctx.fillText("🔊 SKYDIVE AI", 1560, 57);
+
+  // Animated mini voice bars
+  for (let b = 0; b < 7; b++) {
+    const uh = uActive ? 8 + Math.abs(Math.sin(t * 16 + b * 1.1)) * 26 : 4;
+    const ah = aActive ? 8 + Math.abs(Math.cos(t * 15 + b * 1.3)) * 26 : 4;
+    ctx.fillStyle = uActive ? BLUE : "#cbd5e1";
+    ctx.fillRect(1405 + b * 13, 57 - uh / 2, 7, uh);
+    ctx.fillStyle = aActive ? GREEN : "#cbd5e1";
+    ctx.fillRect(1735 + b * 13, 57 - ah / 2, 7, ah);
+  }
+
+  // Main Framed Real Desktop Recording Viewport (1360x740 centered at x=70, y=112)
+  const vx = 68, vy = 112, vw = 1360, vh = 740;
+  roughRect(ctx, vx - 8, vy - 8, vw + 16, vh + 16, NAVY, 16, 410, 4.0, INK);
+
+  const dA = window.DEMO_IMAGES[frameA];
+  const dB = window.DEMO_IMAGES[frameB] || dA;
+  if (dA && dA.img) {
+    ctx.drawImage(dA.img, vx, vy, vw, vh);
+    if (dB && dB !== dA && crossP > 0) {
+      ctx.save(); ctx.globalAlpha = clamp(crossP);
+      ctx.drawImage(dB.img, vx, vy, vw, vh);
+      ctx.restore();
+    }
+    const curA = dA.cursor || [680, 380], curB = (dB && dB.cursor) || curA;
+    const mp = easeOutCubic(crossP);
+    drawCursorArrow(ctx, vx + lerp(curA[0], curB[0], mp), vy + lerp(curA[1], curB[1], mp));
+  }
+
+  // Right Side Live Streaming `ACT:` Inspector Panel (400px wide)
+  const px = 1456, py = 112, pw = 400, ph = 740;
+  roughRect(ctx, px, py, pw, ph, "#141B2D", 16, 415, 3.6, INK);
+  ctx.font = `700 18px ${CODE_FONT}`; ctx.fillStyle = GOLD; ctx.textAlign = "left";
+  ctx.fillText("⚡ LIVE ACTION STREAM", px + 22, py + 38);
+  roughLine(ctx, px + 18, py + 60, px + pw - 18, py + 60, 416, 1.8, "rgba(255,255,255,0.18)");
+
+  streamLines.forEach((ln, i) => {
+    const ly = py + 98 + i * 74;
+    roughRect(ctx, px + 18, ly - 22, pw - 36, 58, ln.bg || "rgba(56,189,248,0.12)", 10, 420 + i, 1.8, ln.col || "#38bdf8");
+    ctx.font = `700 14px ${CODE_FONT}`; ctx.fillStyle = ln.col || "#7dd3fc";
+    ctx.fillText(ln.tag, px + 30, ly - 3);
+    ctx.font = `600 14px ${CODE_FONT}`; ctx.fillStyle = "#f1f5f9";
+    ctx.fillText(ln.cmd, px + 30, ly + 19);
+  });
+
+  // Cute SkyBot co-pilot cheering in bottom-right of inspector
+  drawSkyBot(ctx, px + pw / 2, py + ph - 26, 0.78, t, aActive);
+
+  if (extraStamp) {
+    drawStamp(ctx, extraStamp.x, extraStamp.y, extraStamp.text, extraStamp.bg, extraStamp.angle, extraStamp.prog, 490, 34);
+  }
+}
+
+function renderIntroHook(ctx, t, step, stepP) {
+  if (step === 0) {
+    // Old prompt-wait-pray batch agent box crossed out
+    roughRect(ctx, 560, 290, 800, 260, CREAM, 16, 10, 3.8);
+    ctx.font = `700 34px ${HAND_FONT}`; ctx.fillStyle = INK; ctx.textAlign = "center";
+    ctx.fillText("Traditional GUI Agents:", W / 2, 360);
+    ctx.font = `600 30px ${CODE_FONT}`; ctx.fillStyle = "#64748b";
+    ctx.fillText("Prompt  ➔  Wait 15s...  ➔  Blind Click ❌", W / 2, 445);
+    drawStamp(ctx, 1320, 285, "ONE-WAY BATCH", RED, 0.08, easeOutBack(stepP * 2.2), 12, 28);
+  } else {
+    drawBrandLogo(ctx, W / 2 - 20, 330, easeOutBack(stepP * 2.0) * 1.22, 15);
+    ctx.font = `700 42px ${HAND_FONT}`; ctx.fillStyle = RED; ctx.textAlign = "center";
+    ctx.fillText("Talk to your computer. Watch it work. Take control anytime.", W / 2, 485);
+    ctx.font = `600 28px ${UI_FONT}`; ctx.fillStyle = NAVY;
+    ctx.fillText("A real-time, full-duplex voice & vision desktop agent in ~2,000 lines of Python.", W / 2, 555);
+    drawSkyBot(ctx, W / 2, 835, 1.05, t, true);
+  }
+}
+
+function renderIntroPillars(ctx, t, stepP) {
+  drawBrandLogo(ctx, W / 2 - 20, 145, 0.72, 25);
+  const cards = [
+    { title: "1. Act for me", sub: "Stream desktop actions while you speak", col: BLUE, icon: "⚡" },
+    { title: "2. Teach me", sub: "Draw live HUD boxes & arrows—zero takeover", col: GREEN, icon: "🎯" },
+    { title: "3. Work with me", sub: "Co-pilot tasks & hand off human checkpoints", col: GOLD, icon: "🤝" },
+    { title: "4. Listen to me", sub: "<5ms barge-in cancels in-flight actions cold", col: RED, icon: "🎙️" },
+  ];
+  cards.forEach((c, i) => {
+    const p = easeOutBack(stepP * 2.2 - i * 0.16);
+    if (p <= 0) return;
+    const cx = 200 + (i % 2) * 780, cy = 275 + Math.floor(i / 2) * 285;
+    ctx.save(); ctx.translate(cx + 370, cy + 115); ctx.scale(p, p);
+    roughRect(ctx, -370, -115, 740, 230, CREAM, 18, 30 + i, 3.8, INK);
+    drawStamp(ctx, -180, -46, `${c.icon}  ${c.title}`, c.col, -0.02, 1.0, 40 + i, 28);
+    ctx.font = `600 26px ${HAND_FONT}`; ctx.fillStyle = INK; ctx.textAlign = "left";
+    ctx.fillText(c.sub, -325, 48);
+    ctx.restore();
+  });
+}
+
+function renderFinale(ctx, t, stepP) {
+  drawBrandLogo(ctx, W / 2 - 20, 225, 1.15, 501);
+  drawStamp(ctx, 430, 180, "OPEN SOURCE · MIT", GREEN, -0.08, easeOutBack(stepP * 2.5), 502, 28);
+  drawStamp(ctx, 1490, 185, "24 / 24 TESTS PASSED", BLUE, 0.07, easeOutBack((stepP - 0.08) * 2.5), 503, 28);
+
+  // Verified Performance Metrics Row (nanobot style!)
+  const metrics = [
+    ["Barge-In Flush", "< 5 ms", RED],
+    ["Action Mode", "Line-Streaming ACT:", BLUE],
+    ["HUD Capture Shield", "WDA_EXCLUDE", GREEN],
+    ["Providers", "Gemini · OpenAI GA · Local", NAVY],
+  ];
+  metrics.forEach((m, i) => {
+    const mx = 175 + i * 400;
+    roughRect(ctx, mx, 355, 370, 125, CREAM, 14, 510 + i, 3.0);
+    ctx.font = `700 18px ${UI_FONT}`; ctx.fillStyle = "#64748b"; ctx.textAlign = "center";
+    ctx.fillText(m[0], mx + 185, 395);
+    ctx.font = `700 27px ${CODE_FONT}`; ctx.fillStyle = m[2];
+    ctx.fillText(m[1], mx + 185, 442);
+  });
+
+  // Terminal quickstart pill
+  roughRect(ctx, (W - 860) / 2, 535, 860, 82, "#18181B", 14, 520, 3.8);
+  ctx.font = `700 27px ${CODE_FONT}`; ctx.fillStyle = GOLD; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText("$ pip install -e . && nano-skydive --demo", W / 2, 577);
+
+  ctx.font = `900 48px ${HAND_FONT}`; ctx.lineWidth = 7; ctx.strokeStyle = INK;
+  ctx.strokeText("Talk to your computer. Watch it work. Take control anytime.", W / 2, 715);
+  ctx.fillStyle = RED;
+  ctx.fillText("Talk to your computer. Watch it work. Take control anytime.", W / 2, 715);
+
+  ctx.font = `700 28px ${CODE_FONT}`; ctx.fillStyle = NAVY;
+  ctx.fillText("⭐ github.com/IatomicreactorI/nano-skydive", W / 2, 815);
+  drawSkyBot(ctx, 1690, 850, 0.92, t, true);
+}
+
+window.setTime = function(t) {
+  const tl = window.TIMELINE;
+  if (!tl) return;
+  BOIL = Math.floor(t * 8);
+  const canvas = document.getElementById("stage");
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(paperCanvas, 0, 0);
+
+  let active = tl.beats[tl.beats.length - 1];
+  for (const b of tl.beats) {
+    if (t < b.end) { active = b; break; }
+  }
+  const stepP = clamp((t - active.start) / Math.max(0.01, active.duration));
+
+  if (active.scene === "intro_hook") {
+    renderIntroHook(ctx, t, active.step, stepP);
+  } else if (active.scene === "intro_pillars") {
+    renderIntroPillars(ctx, t, stepP);
+  } else if (active.scene === "demo1_act") {
+    if (active.step === 0) {
+      renderLiveDemoShell(ctx, t, "DEMO 01 // TALK & ACT", BLUE, "d1_initial", "d1_initial", 0, active.speaker, [
+        { tag: "STATE: WATCHING", cmd: "Streaming 16kHz PCM + 1fps diff", col: "#38bdf8" },
+      ]);
+    } else {
+      const subA = stepP < 0.52;
+      renderLiveDemoShell(
+        ctx, t, "DEMO 01 // TALK & ACT", BLUE,
+        subA ? "d1_initial" : "d1_autosum",
+        subA ? "d1_autosum" : "d1_chart",
+        subA ? clamp(stepP * 2.4) : clamp((stepP - 0.52) * 2.4),
+        active.speaker,
+        subA ? [
+          { tag: "SAY (Streaming)", cmd: '"Streaming AutoSum across regions..."', col: "#34d399" },
+          { tag: "ACT #1 (Dispatched)", cmd: 'click(112, 82, "AutoSum Totals")', col: "#38bdf8" },
+        ] : [
+          { tag: "VERIFIED DIFF ✓", cmd: "Cells G2:G7 updated ($900K)", col: "#34d399" },
+          { tag: "ACT #1 (Done)", cmd: 'click(112, 82, "AutoSum Totals")', col: "#38bdf8" },
+          { tag: "ACT #2 (Dispatched)", cmd: 'click(275, 82, "Line Chart")', col: "#818cf8" },
+        ]
+      );
+    }
+  } else if (active.scene === "demo2_teach") {
+    if (active.step === 0) {
+      renderLiveDemoShell(ctx, t, "DEMO 02 // TEACH ME (NO TAKEOVER)", GREEN, "d1_chart", "d2_step1", clamp(stepP * 1.6), active.speaker, [
+        { tag: "MODE SWITCH", cmd: "CollabMode -> TEACH ME", col: "#34d399" },
+        { tag: "OS CLICK LOCK", cmd: "Clicks blocked -> Visual HUD only", col: "#fbbf24" },
+      ]);
+    } else {
+      const p2 = stepP > 0.48;
+      renderLiveDemoShell(
+        ctx, t, "DEMO 02 // TEACH ME (NO TAKEOVER)", GREEN,
+        p2 ? "d2_step1" : "d2_step1",
+        p2 ? "d2_step2" : "d2_step1",
+        p2 ? clamp((stepP - 0.48) * 2.4) : 1.0,
+        active.speaker,
+        p2 ? [
+          { tag: "ACT #1 (HUD Box)", cmd: 'highlight_box("1. PivotTable")', col: "#34d399" },
+          { tag: "ACT #2 (HUD Arrow)", cmd: 'point_at("2. Group by Region")', col: "#34d399" },
+          { tag: "CAPTURE SHIELD", cmd: "WDA_EXCLUDE: AI sees clean app", col: "#38bdf8" },
+        ] : [
+          { tag: "ACT #1 (HUD Box)", cmd: 'highlight_box("1. PivotTable")', col: "#34d399" },
+          { tag: "TEACH GUARD", cmd: "Waiting for user to click box...", col: "#a7f3d0" },
+        ]
+      );
+    }
+  } else if (active.scene === "demo3_interrupt") {
+    if (active.step <= 1) {
+      renderLiveDemoShell(ctx, t, "DEMO 03 // INTERRUPT & COLLAB", RED, "d1_chart", "d3_old_plan", active.step === 1 ? clamp(stepP * 2) : 0, active.speaker, [
+        { tag: "EPOCH #1 (Running)", cmd: 'click("Export Line Chart PDF")', col: "#818cf8" },
+      ]);
+    } else if (active.step === 2) {
+      renderLiveDemoShell(
+        ctx, t, "DEMO 03 // LISTEN TO ME (BARGE-IN!)", RED, "d3_old_plan", "d3_interrupted", clamp(stepP * 3), active.speaker,
+        [
+          { tag: "⚡ BARGE-IN (<5ms)", cmd: "Audio flushed · Epoch #1 ABORTED!", col: "#f87171", bg: "rgba(239,68,68,0.2)" },
+          { tag: "LISTENING LIVE", cmd: '"Switch to Bar Chart + let me pick..."', col: "#38bdf8" },
+        ],
+        { x: 740, y: 470, text: "⚡ INTERRUPTED · OLD PLAN CANCELLED!", bg: RED, angle: -0.05, prog: stepP * 2.5 }
+      );
+    } else {
+      renderLiveDemoShell(
+        ctx, t, "DEMO 03 // WORK WITH ME (CO-PILOT)", GOLD, "d3_interrupted", "d3_collab", clamp(stepP * 2.2), active.speaker,
+        [
+          { tag: "EPOCH #2 (Redirected)", cmd: 'click(415, 82, "Bar Chart") ✓', col: "#38bdf8" },
+          { tag: "WORK WITH ME", cmd: 'checkpoint_user("Confirm Folder")', col: "#fbbf24", bg: "rgba(245,158,11,0.18)" },
+        ]
+      );
+    }
+  } else {
+    renderFinale(ctx, t, stepP);
+  }
+
+  drawCaptionBox(ctx, active.caption, active.speaker);
+};
+</script>
+</body>
+</html>

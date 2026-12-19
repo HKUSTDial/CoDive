@@ -160,6 +160,11 @@ class ScreenStreamer:
             diff_score=round(diff_score, 2),
         )
 
+    def quick_thumb(self) -> np.ndarray:
+        """Fast 64x36 float32 thumbnail (~8ms) for pre/post action execution verification."""
+        img, _ = self._grab_pil()
+        return np.asarray(img.resize((64, 36), Image.Resampling.BILINEAR), dtype=np.float32)
+
     def capture_high_res(self, max_dim: int = 2048, quality: int = 88) -> ScreenFrame:
         """Grab a sharp high-resolution frame on demand for System-2 coordinate grounding."""
         img, rect = self._grab_pil()
