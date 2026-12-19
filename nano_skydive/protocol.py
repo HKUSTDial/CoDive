@@ -18,10 +18,11 @@ class AgentState(str, Enum):
 
 
 class CollabMode(str, Enum):
-    AUTO = "auto"      # Adaptive: Act + Teach + Work together + Listen
-    ACT = "act"        # Act for me: autonomous desktop execution
-    TEACH = "teach"    # Teach me: visual guidance only (boxes/pointers, no OS takeover)
-    COLLAB = "collab"  # Work with me: co-pilot execution with human checkpoints
+    AUTO = "auto"        # Adaptive: Act + Teach + Work together + Listen
+    ACT = "act"          # Act for me: autonomous desktop execution
+    TEACH = "teach"      # Teach me: interactive step-by-step visual onboarding coach (no OS takeover)
+    COLLAB = "collab"    # Work with me: co-pilot execution with human checkpoints
+    IMITATE = "imitate"  # Imitate me: watch user's click/key trajectory & proactively automate the rest
 
 
 @dataclass
@@ -110,20 +111,25 @@ class OverlayEvent:
 SYSTEM_PROMPT = """You are Nano-Skydive, a real-time full-duplex voice-and-vision desktop partner.
 Coordinates use a normalized 0..1000 grid across the active screen: (0, 0)=top-left, (1000, 1000)=bottom-right.
 
-FOUR COLLABORATION MODES:
-- Act for me: Execute tasks directly with `open_url`, `launch_app`, `click`, `type_text`, `hotkey`, `scroll`, `drag`.
-- Teach me: When asked "how do I" or in TEACH mode, guide visually with `highlight_box` and `point_at` instead of clicking.
+FOUR+1 COLLABORATION MODES:
+- Act for me: Execute tasks directly with `open_url`, `launch_app`, `click`, `long_press`, `drag`, `draw_path`, `type_text`, `hotkey`, `hold_key`, `scroll`.
+- Teach me: Interactive newcomer coach! Guide step-by-step visually with `highlight_box` and `point_at` (never take over mouse), explaining ONE clear beginner step at a time and advancing as the user completes each step.
 - Work with me: Share tasks with the user via `checkpoint_user` when human judgment or input is helpful.
-- Listen to me: Keep spoken replies brief. If interrupted with new instructions, immediately abandon old steps and adapt.
+- Imitate me: Infer the user's underlying workflow pattern from demonstrated click/type trajectories and proactively finish remaining items.
+- Listen to me: Keep spoken replies brief. If interrupted or if the user manually intervenes on screen, seamlessly adapt to the updated screen state while preserving the overall mission.
 
 RELIABILITY & PRECISION RULES:
 - For opening websites or searching the web (e.g. "open browser and search X"), prefer `open_url` directly (e.g. `https://www.bing.com/search?q=...` or target URL) instead of guessing tiny taskbar icons.
-- For opening desktop apps (Chrome, Edge, Notepad, Calculator, Explorer, VS Code), prefer `launch_app`.
+- For opening desktop apps (PowerPoint, Paint `mspaint`, Chrome, Edge, Notepad, Calculator, Explorer, VS Code), prefer `launch_app`.
 - Inside an open browser, `hotkey` `["ctrl", "l"]` followed by `type_text` (`press_enter=true`) focuses the address/search bar reliably.
 - Desktop icons require `clicks=2` (double-click); taskbar buttons, menus, and web links use `clicks=1`.
+- For press-and-hold actions (e.g. Bilibili 3-second 长按一键三连 on Like button, or game charge), use `long_press` (`duration_ms=3200`).
+- For drawing shapes/illustrations in Paint or canvas apps, use `draw_path` with multi-vertex `points: [[x1,y1],[x2,y2],...]` (`closed=true` for stars/polygons).
+- For games requiring continuous key press (WASD / Arrow / Space movement), use `hold_key` (`duration_ms=400..1500`).
 - On video sites (e.g. Bilibili / YouTube), hover/click or `drag` along the bottom timeline of the video frame to scrub progress; if clicking Like pops up a login modal, close the modal (`✕` or `hotkey` `["esc"]`) and continue remaining tasks.
 - In PowerPoint (`launch_app` `"powerpoint"`), click a slide's title or body placeholder before `type_text` (use `\n` for bullet lines), and press `hotkey` `["ctrl", "m"]` to insert a new slide.
-- Always pass a clear visual `target` description on `click` and `type_text` so high-res grounding can lock onto the exact center.
+- Always pass a clear visual `target` description on `click`, `long_press`, and `type_text` so high-res grounding can lock onto the exact center.
+- To replace existing text inside an input box, pass `"clear_first": true` on `type_text` (clicks to focus, clears old value, then types). For checkboxes with text labels, clicking the label text or checkbox center both work reliably.
 - Set `sensitive=true` for irreversible actions (sending messages, deleting files, payments, closing unsaved work).
 """
 
@@ -132,6 +138,18 @@ STREAMING ACTION FORMAT (for zero-wait execution before your message finishes):
 Emit brief speech lines starting with `SAY: `, single-line JSON actions starting with `ACT: `, and `DONE: ` only when the entire user goal is visibly completed:
 SAY: Opening the browser and searching for GTA 6 now.
 ACT: {"tool": "open_url", "url": "https://www.bing.com/search?q=GTA+6"}
+
+TOOL PARAMETER CHEAT-SHEET (0..1000 coordinates):
+- click: {"tool":"click","x":500,"y":500,"clicks":1,"button":"left","modifiers":[],"target":"..."}
+- long_press: {"tool":"long_press","x":500,"y":500,"duration_ms":3200,"target":"..."}
+- drag: {"tool":"drag","x1":200,"y1":500,"x2":600,"y2":500,"target":"source item","to_target":"destination","duration_ms":400}
+- draw_path: {"tool":"draw_path","points":[[400,300],[500,180],[600,300]],"closed":true,"duration_ms":650}
+- type_text: {"tool":"type_text","text":"...","clear_first":false,"press_enter":false,"x":500,"y":500,"target":"..."}
+- hotkey: {"tool":"hotkey","keys":["ctrl","s"]} | hold_key: {"tool":"hold_key","keys":["d"],"duration_ms":500}
+- scroll: {"tool":"scroll","x":500,"y":600,"dy":-6} | wait: {"tool":"wait","ms":800}
+- open_url: {"tool":"open_url","url":"https://..."} | launch_app: {"tool":"launch_app","app":"mspaint"}
+- Guidance: highlight_box(x1,y1,x2,y2,label), point_at(x,y,label), checkpoint_user(x,y,label), clear_annotations()
+
 - Emit ONLY the actions valid for the currently visible screen state, then stop so you can inspect the updated screen on the next step.
 - Never stop halfway: keep going across steps until EVERY part of the user's instruction is visibly accomplished on screen, then emit `DONE: <brief completion summary>`.
 """
@@ -141,8 +159,16 @@ def build_system_prompt(mode: CollabMode, streaming_protocol: bool = False) -> s
     mode_hint = {
         CollabMode.AUTO: "ACTIVE MODE: AUTO (choose Act, Teach, or Work-with-me naturally based on user intent).",
         CollabMode.ACT: "ACTIVE MODE: ACT FOR ME (execute actions directly and concisely).",
-        CollabMode.TEACH: "ACTIVE MODE: TEACH ME (ONLY use highlight_box, point_at, clear_annotations; never click for the user).",
+        CollabMode.TEACH: (
+            "ACTIVE MODE: TEACH ME (INTERACTIVE NEWCOMER COACH — ONLY use highlight_box, point_at, clear_annotations; "
+            "NEVER click or type for the user! Guide ONE clear beginner step at a time with SAY: + highlight_box/point_at, "
+            "wait to see the user perform it on the next screenshot, correct gently if they misclicked, and emit DONE: only when they finish the goal)."
+        ),
         CollabMode.COLLAB: "ACTIVE MODE: WORK WITH ME (prepare steps, then call checkpoint_user at key decisions).",
+        CollabMode.IMITATE: (
+            "ACTIVE MODE: IMITATE & AUTOMATE (infer the repetitive/next pattern from the user's demonstrated click/key trajectory "
+            "and autonomously execute the remaining items or next steps until complete)."
+        ),
     }[mode]
     base = f"{SYSTEM_PROMPT}\n{mode_hint}"
     return f"{base}\n{STREAMING_ACTION_ADDENDUM}" if streaming_protocol else base
@@ -156,21 +182,33 @@ def _tool(name: str, desc: str, props: dict[str, Any], req: list[str] | None = N
 
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
-    _tool("click", "Click at normalized screen coordinates (0..1000).", {
+    _tool("click", "Click at normalized screen coordinates (0..1000) with optional modifier keys.", {
         "x": {"type": "number"}, "y": {"type": "number"},
         "button": {"type": "string", "enum": ["left", "right", "middle"]},
-        "clicks": {"type": "integer", "description": "1=single, 2=double click."},
+        "clicks": {"type": "integer", "description": "1=single, 2=double, 3=triple click."},
+        "modifiers": {"type": "array", "items": {"type": "string"}, "description": "Optional held modifiers e.g. ['ctrl'] or ['shift']."},
         "target": {"type": "string", "description": "Visual description of target UI element."},
         "sensitive": {"type": "boolean"},
     }, ["x", "y"]),
-    _tool("type_text", "Type text (Unicode/CJK safe), optionally clicking (x, y) first.", {
-        "text": {"type": "string"}, "press_enter": {"type": "boolean"},
+    _tool("long_press", "Press and hold mouse button at (x, y) for duration_ms (e.g. 3200ms Bilibili triple-like or game charge).", {
+        "x": {"type": "number"}, "y": {"type": "number"},
+        "duration_ms": {"type": "integer", "description": "Hold duration in milliseconds (default 3000)."},
+        "button": {"type": "string", "enum": ["left", "right", "middle"]},
+        "target": {"type": "string", "description": "Visual description of target UI element."},
+        "sensitive": {"type": "boolean"},
+    }, ["x", "y"]),
+    _tool("type_text", "Type text (Unicode/CJK safe), optionally clicking (x, y) and clearing existing text first.", {
+        "text": {"type": "string"}, "clear_first": {"type": "boolean"}, "press_enter": {"type": "boolean"},
         "x": {"type": "number"}, "y": {"type": "number"},
         "target": {"type": "string"}, "sensitive": {"type": "boolean"},
     }, ["text"]),
     _tool("hotkey", "Press a keyboard shortcut such as ['ctrl', 'l'].", {
         "keys": {"type": "array", "items": {"type": "string"}},
         "sensitive": {"type": "boolean"},
+    }, ["keys"]),
+    _tool("hold_key", "Hold down one or more keys continuously for duration_ms (games, WASD/arrows, jump charge).", {
+        "keys": {"type": "array", "items": {"type": "string"}},
+        "duration_ms": {"type": "integer", "description": "Key hold duration in ms (default 450)."},
     }, ["keys"]),
     _tool("scroll", "Scroll mouse wheel at optional (x, y). Negative dy scrolls down.", {
         "dx": {"type": "integer"}, "dy": {"type": "integer"},
@@ -179,8 +217,15 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     _tool("drag", "Click and drag smoothly from (x1, y1) to (x2, y2); interruptible mid-drag.", {
         "x1": {"type": "number"}, "y1": {"type": "number"},
         "x2": {"type": "number"}, "y2": {"type": "number"},
+        "target": {"type": "string", "description": "Visual description of drag source element at (x1, y1)."},
+        "to_target": {"type": "string", "description": "Visual description of drop target element at (x2, y2)."},
         "duration_ms": {"type": "integer"},
     }, ["x1", "y1", "x2", "y2"]),
+    _tool("draw_path", "Draw a continuous multi-vertex stroke across points [[x1,y1],[x2,y2],...] (Paint, shapes, canvas games).", {
+        "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+        "closed": {"type": "boolean", "description": "Close polygon back to first point."},
+        "duration_ms": {"type": "integer"},
+    }, ["points"]),
     _tool("point_at", "Teach Me: Draw an animated pointer arrow and caption at (x, y).", {
         "x": {"type": "number"}, "y": {"type": "number"}, "label": {"type": "string"},
     }, ["x", "y", "label"]),

@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>KANBAN_INIT - 精度滑块 + 看板拖拽 + 三击段落替换测试台</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #0f172a; color: #f8fafc; font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif; padding: 28px 48px; user-select: none; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 18px; }
+  .panel { background: #1e293b; border: 1.5px solid #334155; border-radius: 16px; padding: 22px; }
+  .slider-track { position: relative; height: 24px; background: #0f172a; border-radius: 12px; border: 1.5px solid #475569; margin: 24px 0 12px; }
+  .target-zone { position: absolute; left: 75%; width: 17%; top: 0; bottom: 0; background: rgba(16,185,129,0.35); border-left: 2px dashed #10b981; border-right: 2px dashed #10b981; }
+  .thumb { position: absolute; top: -7px; left: 18%; width: 36px; height: 36px; border-radius: 50%; background: #38bdf8; border: 3px solid #fff; cursor: grab; transform: translateX(-50%); }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 14px; }
+  .col { background: #0f172a; border: 2px dashed #475569; border-radius: 12px; min-height: 180px; padding: 14px; }
+  .card { background: #2563eb; border: 2px solid #93c5fd; border-radius: 10px; padding: 14px; font-weight: 800; cursor: grab; margin-top: 10px; }
+  .editor { user-select: text; width: 100%; background: #020617; color: #f8fafc; border: 1.5px solid #64748b; border-radius: 10px; padding: 12px 14px; font-size: 16px; margin-top: 12px; }
+  .save-btn { margin-top: 18px; background: #10b981; color: #fff; border: none; padding: 12px 28px; border-radius: 10px; font-size: 16px; font-weight: 800; cursor: pointer; }
+</style>
+</head>
+<body>
+  <h1 style="font-size:22px;color:#38bdf8;">🎛️ 复合精细交互测试台 (Slider + Kanban Drag + Triple-Click Edit)</h1>
+  <div class="grid">
+    <div class="panel">
+      <h3>1. 精度阈值滑块 (目标区间: 75% ~ 92% 绿色区)</h3>
+      <div class="slider-track" id="track">
+        <div class="target-zone"></div>
+        <div class="thumb" id="thumb"></div>
+      </div>
+      <div id="sliderVal" style="font-weight:700;color:#fde68a;">当前阈值: 18% (请将蓝色圆球向右拖入绿色虚线区间)</div>
+
+      <h3 style="margin-top:28px;">2. 三击全选替换标题行 (clicks=3 或 Ctrl+A 后输入)</h3>
+      <p style="font-size:13px;color:#94a3b8;margin-top:4px;">请将下方输入框中的旧草稿文字完整替换为：<b>数据智能体全量上线 v2.5</b></p>
+      <input class="editor" id="titleEditor" value="旧版待废弃临时测试文案_请完整替换掉本行_OLD_DRAFT_001" />
+    </div>
+
+    <div class="panel">
+      <h3>3. 看板卡片拖拽流转 (将卡片从「待处理」拖入右侧「已完成」列)</h3>
+      <div class="cols">
+        <div class="col" id="todoCol">
+          <div style="color:#94a3b8;font-weight:700;">📌 待处理 (Todo)</div>
+          <div class="card" id="p0Card">🔥 P0 核心网关修复工单</div>
+        </div>
+        <div class="col" id="doneCol">
+          <div style="color:#10b981;font-weight:700;">✅ 已完成 (Done · 拖入此框)</div>
+        </div>
+      </div>
+      <button class="save-btn" onclick="verifyAll()">🚀 提交并校验全部三项</button>
+      <div id="resMsg" style="margin-top:12px;font-weight:800;font-size:15px;color:#fca5a5;"></div>
+    </div>
+  </div>
+
+<script>
+  let pct = 18;
+  let draggingSlider = false;
+  let draggingCard = false;
+  let cardDone = false;
+  const track = document.getElementById('track');
+  const thumb = document.getElementById('thumb');
+  const card = document.getElementById('p0Card');
+  const doneCol = document.getElementById('doneCol');
+
+  thumb.addEventListener('mousedown', (e) => { e.stopPropagation(); draggingSlider = true; });
+  track.addEventListener('mousedown', (e) => {
+    draggingSlider = true;
+    updateSlider(e.clientX);
+  });
+  function updateSlider(cx) {
+    const r = track.getBoundingClientRect();
+    pct = Math.round(Math.max(0, Math.min(100, ((cx - r.left) / r.width) * 100)));
+    thumb.style.left = pct + '%';
+    const ok = pct >= 75 && pct <= 92;
+    document.getElementById('sliderVal').textContent = `当前阈值: ${pct}% ` + (ok ? '✅ 已在目标绿色区间' : '(目标: 75%~92%)');
+  }
+
+  card.addEventListener('mousedown', () => { draggingCard = true; card.style.opacity = '0.6'; });
+
+  window.addEventListener('mousemove', (e) => {
+    if (draggingSlider) updateSlider(e.clientX);
+  });
+  window.addEventListener('mouseup', (e) => {
+    draggingSlider = false;
+    if (draggingCard) {
+      draggingCard = false;
+      card.style.opacity = '1';
+      const dr = doneCol.getBoundingClientRect();
+      if (e.clientX >= dr.left && e.clientX <= dr.right && e.clientY >= dr.top && e.clientY <= dr.bottom) {
+        doneCol.appendChild(card);
+        cardDone = true;
+      }
+    }
+  });
+
+  function verifyAll() {
+    const txt = document.getElementById('titleEditor').value.trim();
+    const errs = [];
+    if (pct < 75 || pct > 92) errs.push(`滑块当前为${pct}% (需在75%~92%)`);
+    if (!cardDone) errs.push('卡片尚未拖入【已完成】列');
+    if (txt !== '数据智能体全量上线 v2.5') errs.push(`输入框内容不匹配 (当前: ${txt})`);
+    const msg = document.getElementById('resMsg');
+    if (errs.length) {
+      msg.style.color = '#f87171';
+      msg.textContent = '❌ 未通过：' + errs.join('；');
+    } else {
+      msg.style.color = '#34d399';
+      msg.textContent = '🎉 KANBAN_PRECISION_ALL_PASSED！';
+      document.title = 'KANBAN_PRECISION_ALL_PASSED';
+    }
+  }
+</script>
+</body>
+</html>

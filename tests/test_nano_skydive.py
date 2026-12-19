@@ -439,9 +439,9 @@ async def test_demo_brain_end_to_end_headless() -> None:
 
 def test_tool_schemas_well_formed() -> None:
     names = {s["name"] for s in TOOL_SCHEMAS}
-    assert len(names) == 12
+    assert len(names) == 15
     assert {
-        "click", "type_text", "hotkey", "scroll", "drag",
+        "click", "long_press", "type_text", "hotkey", "hold_key", "scroll", "drag", "draw_path",
         "point_at", "highlight_box", "checkpoint_user", "clear_annotations",
         "wait", "open_url", "launch_app",
     } == names
@@ -662,5 +662,177 @@ def test_no_hardcoded_api_keys_in_tracked_files() -> None:
         content = p.read_text(encoding="utf-8", errors="ignore")
         leaks = secret_re.findall(content)
         assert not leaks, f"Potential API key leaked in tracked file {rel}: {leaks}"
+
+
+def test_long_press_and_hold_key_mid_action_interrupt_releases_cleanly() -> None:
+    released_mouse: list[bool] = []
+    released_keys: list[Any] = []
+
+    class FakeMouseHold:
+        position = (0, 0)
+
+        def press(self, btn: Any) -> None:
+            pass
+
+        def release(self, btn: Any) -> None:
+            released_mouse.append(True)
+
+    class FakeKBHold:
+        def press(self, k: Any) -> None:
+            pass
+
+        def release(self, k: Any) -> None:
+            released_keys.append(k)
+
+    mapper = CoordinateMapper(MonitorRect(0, 0, 1920, 1080))
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING)
+    actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=lambda _: None, dry_run=False)
+    actor._mouse = FakeMouseHold()  # type: ignore[assignment]
+    actor._kb = FakeKBHold()  # type: ignore[assignment]
+
+    # 1) 3.2s Bilibili triple-like long_press interrupted after 60ms MUST release button immediately!
+    out_lp: list[dict[str, Any]] = []
+    th1 = threading.Thread(target=lambda: out_lp.append(actor.execute("long_press", {"x": 200, "y": 800, "duration_ms": 3200})))
+    t0 = time.monotonic()
+    th1.start()
+    time.sleep(0.06)
+    guard.interrupt("User interrupted mid long_press")
+    th1.join(timeout=0.5)
+    assert (time.monotonic() - t0) < 0.30
+    assert out_lp[0]["status"] == "interrupted"
+    assert released_mouse == [True]
+
+    # 2) 2.5s game hold_key interrupted after 60ms MUST release held keys immediately!
+    out_hk: list[dict[str, Any]] = []
+    th2 = threading.Thread(target=lambda: out_hk.append(actor.execute("hold_key", {"keys": ["d"], "duration_ms": 2500})))
+    t1 = time.monotonic()
+    th2.start()
+    time.sleep(0.06)
+    guard.interrupt("User interrupted mid hold_key")
+    th2.join(timeout=0.5)
+    assert (time.monotonic() - t1) < 0.30
+    assert out_hk[0]["status"] == "interrupted"
+    assert released_keys == ["d"]
+
+
+def test_draw_path_closed_polygon_and_teach_mode_safety() -> None:
+    visited: list[tuple[int, int]] = []
+    released: list[bool] = []
+
+    class FakeCanvasMouse:
+        def __init__(self) -> None:
+            self._p = (0, 0)
+
+        @property
+        def position(self) -> tuple[int, int]:
+            return self._p
+
+        @position.setter
+        def position(self, xy: tuple[int, int]) -> None:
+            self._p = xy
+            visited.append(xy)
+
+        def press(self, btn: Any) -> None:
+            pass
+
+        def release(self, btn: Any) -> None:
+            released.append(True)
+
+    mapper = CoordinateMapper(MonitorRect(0, 0, 1000, 1000))
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING)
+    actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=lambda _: None, dry_run=False)
+    actor._mouse = FakeCanvasMouse()  # type: ignore[assignment]
+
+    res = actor.execute("draw_path", {"points": [[100, 100], [300, 100], [200, 300]], "closed": True, "duration_ms": 140})
+    assert res["status"] == "ok" and res["vertices"] == 4
+    assert released == [True]
+    # Closed polygon returns to first vertex (100, 100)
+    assert abs(visited[-1][0] - visited[0][0]) <= 2 and abs(visited[-1][1] - visited[0][1]) <= 2
+
+    # In TEACH mode, draw_path converts safely to visual pointer (zero mouse stroke!)
+    actor.collab_mode = CollabMode.TEACH
+    res_teach = actor.execute("draw_path", {"points": [[100, 100], [400, 400]]})
+    assert res_teach["status"] == "guided_only"
+
+
+def test_proactive_pattern_detector_and_trajectory_map_renderer() -> None:
+    from PIL import Image
+    from nano_skydive.imitate import DemoStep, ProactivePatternDetector, TrajectoryRecorder, build_imitation_prompt
+
+    alerts: list[str] = []
+    det = ProactivePatternDetector(on_pattern_detected=lambda desc, _s: alerts.append(desc))
+    # Simulate user repeating a 2-column batch workflow across Row 1 and Row 2
+    for st in (
+        DemoStep(1, "click", x=640, y=220),
+        DemoStep(2, "click", x=780, y=220),
+        DemoStep(3, "click", x=642, y=310),
+        DemoStep(4, "click", x=782, y=310),
+    ):
+        det.feed(st)
+    assert len(alerts) == 1 and "2 步操作循环" in alerts[0]
+
+    streamer = ScreenStreamer()
+    rec = TrajectoryRecorder(streamer, CoordinateMapper(MonitorRect(0, 0, 1600, 1000)))
+    demo_steps = [DemoStep(1, "click", x=250, y=300), DemoStep(2, "drag", x=300, y=400, x2=600, y2=400)]
+    rec.inject_synthetic_steps(demo_steps, base_image=Image.new("RGB", (800, 500), (20, 30, 50)))
+    jpg = rec.render_annotated_trajectory_jpeg()
+    assert jpg is not None and len(jpg) > 1000
+    prompt = build_imitation_prompt(demo_steps, user_hint="")
+    assert "no verbal description" in prompt and "#1 click" in prompt
+    rec.close()
+
+
+def test_mid_task_human_intervention_context_merge() -> None:
+    from nano_skydive.brain import OpenAICompatBrain
+
+    guard = SafetyGuard()
+    cfg = Config(provider="openai_compat", dry_run=True)
+    brain = OpenAICompatBrain(cfg, ScreenStreamer(), None, guard, lambda _: None)  # type: ignore[arg-type]
+    brain._unfinished_goal = "去B站搜天气视频并写2页PPT"
+    brain._completed_steps = ["open_url(bilibili)", "long_press(点赞)"]
+
+    merged = brain.compose_redirected_goal("等等，PPT改成3页，加上教学模式介绍", was_in_flight=True)
+    assert "去B站搜天气视频并写2页PPT" in merged
+    assert "long_press(点赞)" in merged
+    assert "PPT改成3页" in merged
+
+
+def test_command_bar_imitate_and_proactive_offer_flow() -> None:
+    from PyQt6.QtCore import QRect
+    from PyQt6.QtWidgets import QApplication
+    from nano_skydive.overlay import SkydiveCommandBar
+
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    cmds: list[str] = []
+    bar = SkydiveCommandBar(
+        monitor_geo=QRect(0, 0, 1920, 1080),
+        initial_mode=CollabMode.AUTO,
+        on_submit_command=cmds.append,
+        on_toggle_mic=lambda _: None,
+        on_toggle_tts=lambda _: None,
+        on_toggle_pause=lambda: None,
+        on_quit=lambda: None,
+        exclude_from_capture=False,
+    )
+    # Click 1: start recording trajectory
+    bar.imitate_btn.click()
+    assert cmds[-1] == "/record"
+    assert "AI接力" in bar.imitate_btn.text()
+
+    # Click 2: finish recording & trigger AI imitation
+    bar.imitate_btn.click()
+    assert cmds[-1] == "/imitate"
+    assert "示范" in bar.imitate_btn.text()
+
+    # Proactive pattern offer lights up button -> 1 click dispatches /imitate
+    bar.notify_proactive_pattern("检测到重复 2 步循环")
+    assert "主动接力" in bar.imitate_btn.text()
+    bar.imitate_btn.click()
+    assert cmds[-1] == "/imitate"
+    bar.close()
+    assert app is not None
+
 
 

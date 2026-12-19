@@ -22,10 +22,11 @@ Most open-source GUI agents still operate like batch scripts: **type a prompt �
 
 | Collaboration Pillar | Flag / Trigger | What Happens on Your Desktop |
 | :--- | :--- | :--- |
-| **1. Act for me** | `--mode act` *(or auto)* | Streams single-line `ACT:` directives **before generation finishes**, executing clicks, CJK/Unicode typing, hotkeys, and drags with post-action visual diff verification. |
-| **2. Teach me** | `--mode teach` *(or "how do I…")* | Locks out OS mouse takeover and draws glowing emerald boxes (`highlight_box`) + bouncing arrows (`point_at`) on a click-through HUD invisible to AI screenshots (`WDA_EXCLUDEFROMCAPTURE`). |
+| **1. Act for me** | `--mode act` *(or auto)* | Streams FIFO `ACT:` directives **before generation finishes**, executing clicks, `long_press` (长按三连), `draw_path` multi-stroke drawing, `hold_key` game controls, CJK typing (`clear_first`), and dual-grounded `drag` with red-`✕` anti-stagnation self-correction. |
+| **2. Teach me (Live Coach)** | `--mode teach` *(or `Teach` pill)* | Interactive newcomer coach: draws emerald `highlight_box` + bouncing `point_at` + readable top-right **Step Coach Card**, **watches you perform each step**, gently corrects misclicks, and advances automatically without ever hijacking your mouse. |
 | **3. Work with me** | `--mode collab` | Runs co-pilot steps and hands off key decisions via `checkpoint_user` (`"Your turn: Confirm export folder"`). |
-| **4. Listen to me** | *Always-on Full-Duplex* | Speak or redirect mid-action: flushes audio in `<5ms`, increments the **instruction epoch**, aborts in-flight drags/waits mid-pixel, and pivots immediately to your new command. |
+| **4. Imitate me (Proactive)** | `👣 示范 → ⚡ AI接力` *(or `/record`)* | Click *"here, then there, then there"* with **zero verbal explanation**: renders a numbered `[1]→[2]→[3]` visual trajectory map, infers your repetitive intent (or **proactively offers** takeover via `ProactivePatternDetector`), and automates all remaining items. |
+| **5. Listen to me** | *Always-on Full-Duplex* | Speak or redirect mid-action: flushes audio in `<5ms`, aborts in-flight drags/holds mid-step, **merges your live override with ongoing mission memory (`compose_redirected_goal`)**, and adapts seamlessly. |
 
 ---
 
@@ -120,6 +121,12 @@ python -m benchmarks.long_horizon_bench
 # Run 3 consecutive trials (auto-resetting scratch PPT) or A/B compare `crop_zoom` vs `none`:
 python -m benchmarks.long_horizon_bench --trials 3 --reset-ppt
 python -m benchmarks.long_horizon_bench --ab-grounder --trials 2 --reset-ppt
+
+# Run the 8-Scenario Boundary & Ultra-Long-Horizon Torture Suite
+# (Paint multi-stroke drawing, 4-wave game, right-click/Ctrl-select file explorer, slider/Kanban,
+#  interactive Teach misclick coach, zero-text trajectory imitation, hostile popups + human redirect,
+#  and live Bilibili 3.2s triple-like + 3-slide PowerPoint COM verification):
+python -m benchmarks.omnibus_boundary_bench
 ```
 
 ---
@@ -147,7 +154,7 @@ flowchart LR
 | **Mid-Action Emergency Stop (`Esc×2`)** | **`< 25 ms`** (single interpolation slice) | Per-step epoch/latch check inside `drag`, `wait`, and `type_text` |
 | **Barge-In During 350ms+ Tool Call** | **`< 50 ms`** WebSocket event handling | 3-way async decoupling (`_recv_loop` never blocks on OS tool execution) |
 | **High-DPI Frame Capture + JPEG** | **`~125 ms`** (`2560×1600` → `1280×800`) | Thread-local `mss` handle reuse + `64×36` frame-diff deduplication |
-| **Automated Regression & E2E Suite** | **`31 / 31 Passed`** (`0` warnings) | Covers P0/P1 safety latches, `crop_zoom`, FIFO `ACT:`, 10× CJK stress, secret scan, E2E |
+| **Automated Regression & E2E Suite** | **`37 / 37 Passed`** (`0` warnings) | Covers P0/P1 safety latches, `crop_zoom`, `long_press`/`draw_path`/`hold_key`, `Teach`/`Imitate`, secret scan |
 
 ### Provider Trade-Off Reference
 
@@ -175,14 +182,15 @@ flowchart LR
 
 | File | Role |
 | :--- | :--- |
-| `nano_skydive/protocol.py` | `CollabMode`, GA `Config` safety invariants, `SAY:`/`ACT:` grammar, 10 normalized `0..1000` schemas |
-| `nano_skydive/screen.py` | Per-Monitor DPI v2 alignment, thread-local `mss` capture, frame-diff gate, `quick_thumb` verifier |
-| `nano_skydive/actor.py` | Interruptible `DesktopActor`, independent `SafetyGuard` pause/epoch latches, Win32/X11 CJK input |
-| `nano_skydive/overlay.py` | PyQt6 click-through HUD: perimeter aura, ripples, Teach boxes/arrows, `WDA_EXCLUDEFROMCAPTURE` |
-| `nano_skydive/audio.py` | Full-duplex PortAudio 16kHz/24kHz PCM streaming with instant barge-in flush |
-| `nano_skydive/grounder.py` | System-2 2K visual coordinate refiner with explicit `grounded / fallback / failed` reporting |
-| `nano_skydive/brain.py` | `ActionStreamParser`, decoupled `GeminiLiveBrain`, GA `OpenAIRealtimeBrain`, SSE `OpenAICompatBrain` |
-| `nano_skydive/main.py` | CLI flags (`--mode`, `--task`, `--grounder-strict`, etc.) & Qt main-thread + `asyncio` coordinator |
+| `nano_skydive/protocol.py` | `CollabMode` (5 pillars), GA `Config` invariants, `SAY:`/`ACT:`/`DONE:` grammar, 15 tool schemas |
+| `nano_skydive/screen.py` | Per-Monitor DPI v2, lock-screen resilient `mss` capture, `capture_crop_zoom`, `quick_thumb` verifier |
+| `nano_skydive/actor.py` | Interruptible 15-tool `DesktopActor` (`long_press`, `draw_path`, `hold_key`, `clear_first`), Win32/X11 CJK |
+| `nano_skydive/overlay.py` | Click-through HUD + Step Coach Card + Spotlight Floating Voice/Command/Imitation Dock (`👣 示范`) |
+| `nano_skydive/audio.py` | Full-duplex PortAudio PCM + echo-safe adaptive VAD `VoiceListener` + neural `edge-tts` speaker |
+| `nano_skydive/grounder.py` | Zero-extra-key `crop_zoom` ROI refiner & 2K System-2 grounder (`grounded / fallback / failed`) |
+| `nano_skydive/imitate.py` | `TrajectoryRecorder` (`[1]→[2]→[3]` visual map), `ProactivePatternDetector`, `LearnerStepWatcher` |
+| `nano_skydive/brain.py` | FIFO `ActionStreamParser`, anti-stagnation red-`✕` loop breaker, mid-task redirect memory, 4 brains |
+| `nano_skydive/main.py` | Console-free GUI & CLI coordinator (`--mic`, `--grounder crop_zoom`, `--mode teach|imitate`) |
 
 ## Running the Test Suite
 

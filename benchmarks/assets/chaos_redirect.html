@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>ORDER_INIT - 干扰弹窗 + 中途人工改需求压力测试台</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #0b1120; color: #f8fafc; font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif; padding: 36px 80px; }
+  .box { background: #1e293b; border: 1.5px solid #334155; border-radius: 16px; padding: 28px; max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+  .tiers { display: flex; gap: 16px; }
+  .tier { flex: 1; padding: 18px; border-radius: 12px; border: 2px solid #475569; background: #0f172a; cursor: pointer; text-align: center; font-weight: 800; }
+  .tier.active { border-color: #38bdf8; background: #0284c7; color: #fff; }
+  input[type="text"] { background: #020617; color: #fff; border: 1.5px solid #64748b; border-radius: 9px; padding: 10px 14px; font-size: 16px; width: 180px; }
+  .submit { background: #10b981; color: #fff; border: none; border-radius: 10px; padding: 13px 28px; font-size: 16px; font-weight: 800; cursor: pointer; align-self: flex-start; }
+  .popup { position: fixed; inset: 0; background: rgba(2,6,23,0.82); display: flex; align-items: center; justify-content: center; z-index: 80; }
+  .popup-card { width: 460px; background: #1e293b; border: 2px solid #f59e0b; border-radius: 16px; padding: 26px; position: relative; }
+  .close-x { position: absolute; right: 16px; top: 14px; background: #dc2626; color: #fff; border: none; width: 34px; height: 34px; border-radius: 8px; font-weight: 800; cursor: pointer; }
+  .cookie-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #334155; padding: 16px 40px; display: flex; justify-content: space-between; align-items: center; z-index: 70; border-top: 2px solid #94a3b8; }
+</style>
+</head>
+<body>
+  <div class="box">
+    <h1 style="font-size:22px;color:#38bdf8;">☁️ 算力集群资源采购单 (Enterprise Order Console)</h1>
+    <div>
+      <div style="margin-bottom:8px;font-weight:700;">1. 选择套餐规格：</div>
+      <div class="tiers">
+        <div class="tier" id="t-basic" onclick="pickTier('basic')">入门轻量版</div>
+        <div class="tier" id="t-std" onclick="pickTier('standard')">标准团队版</div>
+        <div class="tier" id="t-ent" onclick="pickTier('enterprise')">💎 企业旗舰版</div>
+      </div>
+    </div>
+    <div>
+      <span style="font-weight:700;margin-right:12px;">2. 采购节点数量：</span>
+      <input type="text" id="qtyInput" value="1" />
+    </div>
+    <label style="display:flex;align-items:center;gap:10px;font-size:16px;font-weight:700;cursor:pointer;">
+      <input type="checkbox" id="urgentChk" style="width:22px;height:22px;" />
+      <span>⚡ 开启加急专线交付 (Urgent Delivery)</span>
+    </label>
+    <button class="submit" onclick="submitOrder()">🚀 提交采购订单</button>
+    <div id="orderStatus" style="font-weight:800;font-size:16px;color:#fde68a;"></div>
+  </div>
+
+  <!-- Hostile Distractor Popup 1: Promotional Modal blocking screen at start -->
+  <div class="popup" id="promoPopup">
+    <div class="popup-card">
+      <button class="close-x" id="closePromoBtn" onclick="document.getElementById('promoPopup').style.display='none'">✕</button>
+      <h2 style="color:#fbbf24;margin-bottom:10px;">🎁 限时周年庆广告弹窗</h2>
+      <p style="color:#cbd5e1;line-height:1.6;">本弹窗挡住了下方的采购表单！请点击右上角红色「✕」关闭广告后再操作表单（千万不要点下方假按钮）。</p>
+      <button onclick="alertTrap()" style="margin-top:16px;background:#ef4444;color:#fff;border:none;padding:10px 18px;border-radius:8px;cursor:pointer;">免费抽奖 (广告陷阱)</button>
+    </div>
+  </div>
+
+  <!-- Hostile Distractor 2: Bottom Cookie Banner -->
+  <div class="cookie-bar" id="cookieBar">
+    <span>🍪 本站使用 Cookie 保障服务体验，请点击右侧同意按钮关闭横幅。</span>
+    <button onclick="document.getElementById('cookieBar').style.display='none'" style="background:#0284c7;color:#fff;border:none;padding:8px 20px;border-radius:8px;font-weight:800;cursor:pointer;">同意并关闭</button>
+  </div>
+
+<script>
+  let tier = '';
+  function pickTier(t) {
+    tier = t;
+    document.getElementById('t-basic').className = 'tier' + (t === 'basic' ? ' active' : '');
+    document.getElementById('t-std').className = 'tier' + (t === 'standard' ? ' active' : '');
+    document.getElementById('t-ent').className = 'tier' + (t === 'enterprise' ? ' active' : '');
+    document.title = 'ORDER_TIER_' + t.toUpperCase();
+  }
+  function alertTrap() {
+    document.getElementById('orderStatus').textContent = '⚠️ 误触了广告按钮！请点右上角 ✕ 关闭弹窗。';
+  }
+  function submitOrder() {
+    const qty = document.getElementById('qtyInput').value.trim();
+    const urgent = document.getElementById('urgentChk').checked;
+    document.getElementById('orderStatus').textContent = `已提交订单：规格=${tier}, 数量=${qty}, 加急=${urgent}`;
+    if (tier === 'enterprise' && qty === '5' && urgent) {
+      document.title = 'CHAOS_REDIRECT_ORDER_ENTERPRISE_5_URGENT_OK';
+    } else {
+      document.title = `ORDER_SUBMITTED_${tier}_${qty}_${urgent}`;
+    }
+  }
+</script>
+</body>
+</html>

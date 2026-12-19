@@ -101,6 +101,8 @@ class SkydiveCommandBar(QWidget):
         self._mic_active = mic_active
         self._tts_active = tts_active
         self._active_mode = initial_mode
+        self._recording_demo = False
+        self._proactive_ready = False
         self._drag_offset: Optional[QPoint] = None
         self._last_external_hwnd: int = 0
         self._player = None
@@ -112,7 +114,7 @@ class SkydiveCommandBar(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        bar_w = min(920, max(680, monitor_geo.width() - 40))
+        bar_w = min(980, max(720, monitor_geo.width() - 40))
         self.setFixedSize(bar_w, 58)
         cx = monitor_geo.x() + (monitor_geo.width() - bar_w) // 2
         cy = monitor_geo.y() + monitor_geo.height() - 106
@@ -181,6 +183,14 @@ class SkydiveCommandBar(QWidget):
             self._mode_btns[m] = b
             row.addWidget(b)
 
+        # Trajectory Imitation & Proactive Takeover Button ("先点这里、后点那里 -> AI接力")
+        self.imitate_btn = QPushButton("👣 示范")
+        self.imitate_btn.setToolTip("轨迹模仿：点击开始示范（先点这里、后点那里），再点【⚡ AI接力】自动模仿完成剩余工作")
+        self.imitate_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.imitate_btn.setFixedHeight(32)
+        self.imitate_btn.clicked.connect(self._click_imitate)
+        row.addWidget(self.imitate_btn)
+
         # Pause / Resume & Quit
         self.pause_btn = QPushButton("⏸")
         self.pause_btn.setToolTip("暂停 / 恢复 AI 控制 (快捷键 F9)")
@@ -201,6 +211,7 @@ class SkydiveCommandBar(QWidget):
         self._refresh_mic_ui()
         self._refresh_tts_ui()
         self._refresh_mode_ui()
+        self._refresh_imitate_ui()
         self._init_media_player()
 
         # Track previous foreground window so pressing Enter yields focus back to user's target app!
@@ -297,6 +308,57 @@ class SkydiveCommandBar(QWidget):
         self._refresh_mode_ui()
         self._on_submit(f"/mode {mode.value}")
 
+    def _refresh_imitate_ui(self) -> None:
+        if self._recording_demo:
+            txt, bg = "⚡ AI接力", "#db2777"
+        elif self._proactive_ready:
+            txt, bg = "⚡ 主动接力", "#9333ea"
+        else:
+            txt, bg = "👣 示范", "rgba(30, 41, 59, 195)"
+        self.imitate_btn.setText(txt)
+        self.imitate_btn.setStyleSheet(
+            f"QPushButton {{ background: {bg}; color: #ffffff; border: 1px solid rgba(244,114,182,110); "
+            "border-radius: 9px; padding: 0 10px; font-size: 12px; font-weight: bold; }"
+            "QPushButton:hover { border-color: #ffffff; }"
+        )
+
+    def _click_imitate(self) -> None:
+        if not self._recording_demo and not self._proactive_ready:
+            self._recording_demo = True
+            self._refresh_imitate_ui()
+            self.input.setPlaceholderText("👣 正在记录轨迹：请直接去点点点示范，完成后点右侧【⚡ AI接力】…")
+            self._restore_external_focus()
+            self._on_submit("/record")
+        else:
+            hint = self.input.text().strip()
+            self.input.clear()
+            self.input.clearFocus()
+            self._recording_demo = False
+            self._proactive_ready = False
+            self._refresh_imitate_ui()
+            self.input.setPlaceholderText("输入指令回车执行，或点左侧 🎙️ 直接开口说话…")
+            self._restore_external_focus()
+            self.stop_speech()
+            self._on_submit(f"/imitate {hint}".strip())
+
+    def notify_proactive_pattern(self, summary: str) -> None:
+        if not self._recording_demo:
+            self._proactive_ready = True
+            self._refresh_imitate_ui()
+            self.input.setPlaceholderText(f"💡 {summary} — 点右侧【⚡ 主动接力】自动完成剩余工作！")
+
+    def physical_rect(self) -> tuple[int, int, int, int]:
+        if sys.platform == "win32":
+            class RECT(ctypes.Structure):
+                _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+            rc = RECT()
+            if ctypes.windll.user32.GetWindowRect(int(self.winId()), ctypes.byref(rc)):
+                return int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        g = self.frameGeometry()
+        return round(g.left() * dpr), round(g.top() * dpr), round(g.right() * dpr), round(g.bottom() * dpr)
+
     def _submit_input(self) -> None:
         text = self.input.text().strip()
         if not text:
@@ -305,6 +367,15 @@ class SkydiveCommandBar(QWidget):
         self.input.clearFocus()
         self._restore_external_focus()
         self.stop_speech()
+        if self._recording_demo:
+            self._recording_demo = False
+            self._proactive_ready = False
+            self._refresh_imitate_ui()
+            self.input.setPlaceholderText("输入指令回车执行，或点左侧 🎙️ 直接开口说话…")
+            self._on_submit(f"/imitate {text}")
+            return
+        self._proactive_ready = False
+        self._refresh_imitate_ui()
         self._on_submit(text)
 
     def update_agent_state(self, state: AgentState) -> None:
@@ -371,6 +442,10 @@ class SkydiveOverlay(QWidget):
         self._status_detail = "Ready"
         self._toast_text = ""
         self._toast_until = 0.0
+        self._coach_title = ""
+        self._coach_text = ""
+        self._coach_rgb = (16, 185, 129)
+        self._coach_until = 0.0
         self._ripples: list[_Ripple] = []
         self._pointers: list[_Pointer] = []
         self._boxes: list[_HighlightBox] = []
@@ -399,9 +474,15 @@ class SkydiveOverlay(QWidget):
 
     def close(self) -> bool:  # type: ignore[override]
         if self.command_bar is not None:
-            self.command_bar.stop_speech()
-            self.command_bar.close()
-        return super().close()
+            try:
+                self.command_bar.stop_speech()
+                self.command_bar.close()
+            except RuntimeError:
+                pass
+        try:
+            return super().close()
+        except RuntimeError:
+            return True
 
     def _sync_geometry(self) -> None:
         screens = QGuiApplication.screens()
@@ -480,9 +561,23 @@ class SkydiveOverlay(QWidget):
         elif ev.kind == "clear":
             self._pointers.clear()
             self._boxes.clear()
+            self._coach_until = 0.0
         elif ev.kind == "toast":
             self._toast_text = str(p.get("text", ""))
             self._toast_until = now + float(p.get("duration", 3.2))
+        elif ev.kind == "coach":
+            self._coach_title = str(p.get("title", "🎓 实时教学指引"))
+            self._coach_text = str(p.get("text", ""))
+            self._coach_rgb = (219, 39, 119) if p.get("accent") == "magenta" else (16, 185, 129)
+            self._coach_until = now + float(p.get("duration", 16.0))
+        elif ev.kind == "proactive_offer":
+            summary = str(p.get("summary", "发现重复操作规律"))
+            self._coach_title = "💡 AI 主动交互建议 (轨迹模仿)"
+            self._coach_text = f"{summary}\n点击底部悬浮栏【⚡ 主动接力】即可自动帮你完成剩余重复操作！"
+            self._coach_rgb = (168, 85, 247)
+            self._coach_until = now + 14.0
+            if self.command_bar is not None:
+                self.command_bar.notify_proactive_pattern(summary)
         elif ev.kind == "speak_file" and self.command_bar is not None:
             self.command_bar.play_speech_file(str(p.get("path", "")))
         elif ev.kind == "stop_speech" and self.command_bar is not None:
@@ -507,6 +602,8 @@ class SkydiveOverlay(QWidget):
                 painter.drawRoundedRect(QRectF(half, half, w - thickness, h - thickness), 12.0, 12.0)
 
         self._draw_status_pill(painter, w, now, (r, g, b))
+        if now < self._coach_until and self._coach_text:
+            self._draw_coach_card(painter, w)
         for box in self._boxes:
             self._draw_highlight_box(painter, box, now)
         for ptr in self._pointers:
@@ -536,6 +633,30 @@ class SkydiveOverlay(QWidget):
         painter.setPen(QColor(241, 245, 249, 240))
         text_rect = QRectF(pill_rect.left() + 28.0, pill_rect.top(), pill_rect.width() - 36.0, pill_rect.height())
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+
+    def _draw_coach_card(self, painter: QPainter, w: float) -> None:
+        cw, ch = min(410.0, w - 40.0), 96.0
+        card_rect = QRectF(w - cw - 20.0, 56.0, cw, ch)
+        cr, cg, cb = self._coach_rgb
+        painter.setPen(QPen(QColor(cr, cg, cb, 225), 1.8))
+        painter.setBrush(QColor(15, 23, 42, 232))
+        painter.drawRoundedRect(card_rect, 14.0, 14.0)
+
+        painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        painter.setPen(QColor(cr, cg, cb, 255))
+        painter.drawText(
+            QRectF(card_rect.left() + 14.0, card_rect.top() + 8.0, cw - 28.0, 22.0),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            self._coach_title,
+        )
+
+        painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Medium))
+        painter.setPen(QColor(241, 245, 249, 245))
+        painter.drawText(
+            QRectF(card_rect.left() + 14.0, card_rect.top() + 32.0, cw - 28.0, ch - 40.0),
+            int(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
+            self._coach_text,
+        )
 
     def _draw_ripple(self, painter: QPainter, rip: _Ripple, now: float, rgb: tuple[int, int, int]) -> None:
         prog = max(0.0, min(1.0, (now - rip.born) / rip.ttl))

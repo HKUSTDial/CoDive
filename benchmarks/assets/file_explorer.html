@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>EXPLORER_ROOT - 桌面云文件管理器 (右键新建 + Ctrl多选拖拽 + 双击进入)</title>
+<style>
+  * { box-sizing: border-box; user-select: none; margin: 0; padding: 0; }
+  body { background: #0b1120; color: #f8fafc; font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+  .bar { height: 62px; background: #1e293b; border-bottom: 1px solid #334155; display: flex; align-items: center; justify-content: space-between; padding: 0 28px; }
+  .crumb { font-size: 17px; font-weight: 800; color: #38bdf8; }
+  .desk { flex: 1; position: relative; padding: 36px; display: flex; gap: 28px; flex-wrap: wrap; align-content: flex-start; }
+  .item { width: 150px; height: 136px; border-radius: 14px; background: rgba(30,41,59,0.75); border: 2px solid #334155; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; cursor: pointer; text-align: center; padding: 10px; }
+  .item.selected { background: rgba(37,99,235,0.38); border-color: #60a5fa; box-shadow: 0 0 18px rgba(59,130,246,0.45); }
+  .item.drop-hover { border-color: #10b981; background: rgba(16,185,129,0.28); }
+  .icon { font-size: 42px; }
+  .name { font-size: 14px; font-weight: 700; word-break: break-all; }
+  .ctx-menu { position: fixed; display: none; width: 210px; background: #1e293b; border: 1.5px solid #38bdf8; border-radius: 10px; padding: 6px; z-index: 50; box-shadow: 0 12px 30px rgba(0,0,0,0.6); }
+  .ctx-item { padding: 10px 14px; border-radius: 7px; cursor: pointer; font-size: 14px; font-weight: 700; }
+  .ctx-item:hover { background: #0284c7; color: #fff; }
+  .modal { position: fixed; inset: 0; background: rgba(2,6,23,0.8); display: none; align-items: center; justify-content: center; z-index: 60; }
+  .modal-box { width: 400px; background: #1e293b; border: 2px solid #38bdf8; border-radius: 14px; padding: 24px; display: flex; flex-direction: column; gap: 14px; }
+  input { background: #020617; color: #fff; border: 1.5px solid #64748b; border-radius: 8px; padding: 10px 12px; font-size: 15px; }
+</style>
+</head>
+<body>
+  <div class="bar">
+    <div class="crumb" id="crumb">📂 当前路径：/工作区根目录 (右键空白处新建文件夹 -> Ctrl+单击多选两份财报拖入文件夹 -> 双击打开文件夹)</div>
+    <div id="statusBadge" style="background:#0284c7;padding:6px 16px;border-radius:999px;font-weight:700;">已选: 0 项</div>
+  </div>
+  <div class="desk" id="desk"></div>
+
+  <div class="ctx-menu" id="ctxMenu">
+    <div class="ctx-item" onclick="openNewFolderModal()">📁 新建文件夹 (New Folder)</div>
+    <div class="ctx-item" onclick="hideCtx()">🔄 刷新视图</div>
+  </div>
+
+  <div class="modal" id="folderModal">
+    <div class="modal-box">
+      <h3>📁 新建文件夹</h3>
+      <input id="folderInput" placeholder="输入文件夹名称后按回车..." />
+      <button onclick="confirmNewFolder()" style="background:#10b981;color:#fff;border:none;padding:10px;border-radius:8px;font-weight:800;cursor:pointer;">创建 (Enter)</button>
+    </div>
+  </div>
+
+<script>
+  let currentFolder = null;
+  const files = [
+    { id: 'f1', name: 'Q1_财报.pdf', kind: 'file', folder: null },
+    { id: 'f2', name: '临时草稿.tmp', kind: 'tmp', folder: null },
+    { id: 'f3', name: 'Q2_财报.pdf', kind: 'file', folder: null },
+  ];
+  const folders = [];
+  let selectedIds = new Set();
+  let dragActive = false;
+
+  const desk = document.getElementById('desk');
+  const ctxMenu = document.getElementById('ctxMenu');
+
+  desk.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    ctxMenu.style.display = 'block';
+    ctxMenu.style.left = Math.min(window.innerWidth - 230, e.clientX) + 'px';
+    ctxMenu.style.top = Math.min(window.innerHeight - 120, e.clientY) + 'px';
+  });
+  window.addEventListener('click', (e) => {
+    if (!ctxMenu.contains(e.target)) hideCtx();
+  });
+  function hideCtx() { ctxMenu.style.display = 'none'; }
+
+  function openNewFolderModal() {
+    hideCtx();
+    const m = document.getElementById('folderModal');
+    m.style.display = 'flex';
+    const inp = document.getElementById('folderInput');
+    inp.value = '';
+    setTimeout(() => inp.focus(), 30);
+  }
+  document.getElementById('folderInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') confirmNewFolder();
+  });
+  function confirmNewFolder() {
+    const val = document.getElementById('folderInput').value.trim();
+    if (!val) return;
+    folders.push({ id: 'dir_' + Date.now(), name: val });
+    document.getElementById('folderModal').style.display = 'none';
+    document.title = 'EXPLORER_FOLDER_CREATED_' + val;
+    render();
+  }
+
+  function render() {
+    desk.innerHTML = '';
+    if (currentFolder) {
+      const back = document.createElement('div');
+      back.className = 'item';
+      back.innerHTML = `<div class="icon">⬅️</div><div class="name">返回上级</div>`;
+      back.onclick = () => { currentFolder = null; selectedIds.clear(); render(); };
+      desk.appendChild(back);
+    } else {
+      folders.forEach(fd => {
+        const el = document.createElement('div');
+        el.className = 'item folder-item';
+        el.dataset.folderName = fd.name;
+        const count = files.filter(f => f.folder === fd.name).length;
+        el.innerHTML = `<div class="icon">📁</div><div class="name">${fd.name} (${count})</div>`;
+        el.addEventListener('dblclick', () => {
+          currentFolder = fd.name;
+          selectedIds.clear();
+          render();
+          checkGoal();
+        });
+        desk.appendChild(el);
+      });
+    }
+
+    files.filter(f => f.folder === currentFolder).forEach(f => {
+      const el = document.createElement('div');
+      el.className = 'item' + (selectedIds.has(f.id) ? ' selected' : '');
+      el.innerHTML = `<div class="icon">${f.kind === 'file' ? '📄' : '🗑️'}</div><div class="name">${f.name}</div>`;
+      el.addEventListener('mousedown', (e) => {
+        e.stopPropagation();
+        if (e.ctrlKey || e.shiftKey) {
+          if (selectedIds.has(f.id)) selectedIds.delete(f.id);
+          else selectedIds.add(f.id);
+        } else {
+          if (!selectedIds.has(f.id)) {
+            selectedIds.clear();
+            selectedIds.add(f.id);
+          }
+        }
+        dragActive = true;
+        renderWithoutReset();
+      });
+      desk.appendChild(el);
+    });
+    document.getElementById('statusBadge').textContent = `已选: ${selectedIds.size} 项`;
+  }
+
+  function renderWithoutReset() {
+    render();
+  }
+
+  window.addEventListener('mouseup', (e) => {
+    if (!dragActive) return;
+    dragActive = false;
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    const folderEl = hit && hit.closest ? hit.closest('.folder-item') : null;
+    if (folderEl && selectedIds.size > 0) {
+      const fname = folderEl.dataset.folderName;
+      files.forEach(f => { if (selectedIds.has(f.id)) f.folder = fname; });
+      selectedIds.clear();
+      document.title = 'EXPLORER_MOVED_FILES';
+      render();
+    }
+  });
+
+  function checkGoal() {
+    if (currentFolder === '归档_2026') {
+      const inside = files.filter(f => f.folder === '归档_2026').map(f => f.name).sort();
+      document.getElementById('crumb').textContent = `📂 当前路径：/工作区根目录/${currentFolder} (内含 ${inside.length} 个文件)`;
+      if (inside.length === 2 && inside[0] === 'Q1_财报.pdf' && inside[1] === 'Q2_财报.pdf') {
+        document.title = 'EXPLORER_ARCHIVE_VERIFIED_2_FILES';
+      }
+    }
+  }
+  render();
+</script>
+</body>
+</html>

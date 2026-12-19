@@ -11,7 +11,7 @@ from typing import Any, Optional
 
 import mss
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageGrab
 
 from .protocol import MonitorRect, ScreenFrame
 
@@ -89,6 +89,8 @@ class ScreenStreamer:
         self.heartbeat_sec = heartbeat_sec
         self._prev_thumb: Optional[np.ndarray] = None
         self._last_emit_ts: float = 0.0
+        self._last_valid_pil: Optional[Image.Image] = None
+        self.display_locked: bool = False
         self._tls = threading.local()
         self._cached_monitor: MonitorRect = self.probe_monitor()
 
@@ -98,6 +100,15 @@ class ScreenStreamer:
             sct = _MSS_CLS()
             self._tls.sct = sct
         return sct
+
+    def _reset_sct(self) -> None:
+        sct = getattr(self._tls, "sct", None)
+        if sct is not None:
+            try:
+                sct.close()
+            except Exception:
+                pass
+        self._tls.sct = None
 
     def probe_monitor(self) -> MonitorRect:
         sct = self._get_sct()
@@ -122,8 +133,38 @@ class ScreenStreamer:
         m = monitors[idx]
         rect = MonitorRect(int(m["left"]), int(m["top"]), int(m["width"]), int(m["height"]))
         self._cached_monitor = rect
-        raw = sct.grab(m)
-        return Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX"), rect
+        try:
+            raw = sct.grab(m)
+            img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+            self._last_valid_pil = img
+            self.display_locked = False
+            return img, rect
+        except Exception:
+            # Purge stale thread-local GDI HDC (recovers automatically after UAC / display unlock)
+            self._reset_sct()
+            try:
+                fresh_sct = self._get_sct()
+                raw = fresh_sct.grab(m)
+                img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+                self._last_valid_pil = img
+                self.display_locked = False
+                return img, rect
+            except Exception:
+                pass
+            try:
+                bbox = (rect.left, rect.top, rect.left + rect.width, rect.top + rect.height)
+                img = ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB")
+                self._last_valid_pil = img
+                self.display_locked = False
+                return img, rect
+            except Exception:
+                self.display_locked = True
+                if self._last_valid_pil is not None:
+                    return self._last_valid_pil.copy(), rect
+                fallback = Image.new("RGB", (max(320, rect.width), max(240, rect.height)), (15, 23, 42))
+                draw = ImageDraw.Draw(fallback)
+                draw.text((40, 40), "Windows Display Locked / Secure Desktop (GDI Paused)", fill=(148, 163, 184))
+                return fallback, rect
 
     def capture_stream_frame(self, force: bool = False) -> Optional[ScreenFrame]:
         """Grab a resized JPEG frame; returns None if screen hasn't meaningfully changed."""

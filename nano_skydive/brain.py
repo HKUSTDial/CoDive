@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
+import math
 import queue
 import re
 import sys
@@ -13,6 +15,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 import numpy as np
+from PIL import Image, ImageDraw
 import websockets
 from google import genai
 from google.genai import types
@@ -20,6 +23,7 @@ from google.genai import types
 from .actor import DesktopActor, SafetyGuard
 from .audio import AudioDuplex, synthesize_tts_mp3
 from .grounder import VisualGrounder
+from .imitate import DemoStep, LearnerStepWatcher, TrajectoryRecorder, build_imitation_prompt
 from .protocol import (
     TOOL_SCHEMAS,
     AgentState,
@@ -97,7 +101,7 @@ class ToolDispatcher:
 
         args = dict(raw_args or {})
         grounding_meta: dict[str, Any] = {}
-        if self.grounder.enabled and name in ("click", "type_text") and args.get("target") and args.get("x") is not None and args.get("y") is not None:
+        if self.grounder.enabled and name in ("click", "long_press", "type_text") and args.get("target") and args.get("x") is not None and args.get("y") is not None:
             gres = await self.grounder.refine(str(args["target"]), float(args["x"]), float(args["y"]))
             grounding_meta["grounding"] = gres.status
             if gres.status == "grounded":
@@ -109,6 +113,21 @@ class ToolDispatcher:
             elif gres.status == "failed":
                 self.emit_overlay(OverlayEvent("toast", {"text": f"Grounder failed: {gres.reason}"}))
                 return {"status": "grounding_failed", "grounding": "failed", "reason": gres.reason}
+        elif self.grounder.enabled and name == "drag":
+            x1 = args.get("x1", args.get("from_x", args.get("start_x")))
+            y1 = args.get("y1", args.get("from_y", args.get("start_y")))
+            x2 = args.get("x2", args.get("to_x", args.get("end_x")))
+            y2 = args.get("y2", args.get("to_y", args.get("end_y")))
+            if args.get("target") and x1 is not None and y1 is not None:
+                g1 = await self.grounder.refine(str(args["target"]), float(x1), float(y1))
+                if g1.status == "grounded":
+                    args["x1"], args["y1"] = g1.x, g1.y
+                    grounding_meta["grounding"] = "grounded"
+            if args.get("to_target") and x2 is not None and y2 is not None:
+                g2 = await self.grounder.refine(str(args["to_target"]), float(x2), float(y2))
+                if g2.status == "grounded":
+                    args["x2"], args["y2"] = g2.x, g2.y
+                    grounding_meta["grounding"] = "grounded"
 
         res = await asyncio.to_thread(self.actor.execute, name, args, act_epoch)
         res.update(grounding_meta)
@@ -157,12 +176,41 @@ async def _speak_text_async(
         emit_overlay(OverlayEvent("speak_file", {"path": mp3}))
 
 
+def _annotate_missed_point_jpeg(jpeg_bytes: bytes, norm_x: float, norm_y: float) -> bytes:
+    """Draw a bright red ✕ crosshair at a stagnating/no-effect coordinate so the VLM self-corrects immediately."""
+    try:
+        img = Image.open(io.BytesIO(jpeg_bytes)).convert("RGB")
+        w, h = img.size
+        px = round((max(0.0, min(1000.0, norm_x)) / 1000.0) * (w - 1))
+        py = round((max(0.0, min(1000.0, norm_y)) / 1000.0) * (h - 1))
+        draw = ImageDraw.Draw(img)
+        r = 16
+        draw.ellipse((px - r, py - r, px + r, py + r), outline=(239, 68, 68), width=4)
+        draw.line((px - r - 4, py - r - 4, px + r + 4, py + r + 4), fill=(239, 68, 68), width=4)
+        draw.line((px - r - 4, py + r + 4, px + r + 4, py - r - 4), fill=(239, 68, 68), width=4)
+        draw.text((min(w - 120, max(6, px + 18)), max(6, py - 10)), f"MISSED({norm_x:.0f},{norm_y:.0f})", fill=(239, 68, 68))
+        out = io.BytesIO()
+        img.save(out, format="JPEG", quality=84)
+        return out.getvalue()
+    except Exception:
+        return jpeg_bytes
+
+
+def _extract_primary_xy(action_entry: dict[str, Any]) -> Optional[tuple[float, float]]:
+    a = action_entry.get("args") or {}
+    if a.get("x") is not None and a.get("y") is not None:
+        return float(a["x"]), float(a["y"])
+    if a.get("x1") is not None and a.get("y1") is not None:
+        return float(a["x1"]), float(a["y1"])
+    return None
+
+
 def _handle_runtime_command(text: str, actor: DesktopActor, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None]) -> bool:
     """Handle live slash commands (/mode act|teach|collab|auto, /pause, /resume) without restarting."""
     low = text.strip().lower()
     if low.startswith("/mode "):
         m_str = low.split(None, 1)[1].strip()
-        if m_str in ("auto", "act", "teach", "collab"):
+        if m_str in ("auto", "act", "teach", "collab", "imitate"):
             actor.collab_mode = CollabMode(m_str)
             emit_overlay(OverlayEvent("toast", {"text": f"Mode -> {m_str.upper()}"}))
             print(f"[Mode] Switched collaboration mode to {m_str.upper()}")
@@ -540,11 +588,45 @@ class OpenAIRealtimeBrain:
 
 
 class OpenAICompatBrain:
-    """SSE line-streaming `ACT:` + Tool-Calling brain for any OpenAI-compatible Vision API."""
+    """SSE line-streaming `ACT:` + Interactive Teach Coach + Trajectory Imitation + Intervention Memory."""
 
-    def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None], ui_queue: Optional[queue.Queue[str]] = None) -> None:
-        self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay, self.ui_queue = config, streamer, dispatcher, guard, emit_overlay, ui_queue
+    def __init__(
+        self,
+        config: Config,
+        streamer: ScreenStreamer,
+        dispatcher: ToolDispatcher,
+        guard: SafetyGuard,
+        emit_overlay: Callable[[OverlayEvent], None],
+        ui_queue: Optional[queue.Queue[str]] = None,
+        recorder: Optional[TrajectoryRecorder] = None,
+        learner_timeout_sec: float = 18.0,
+        learner_trigger_fn: Optional[Callable[[], Optional[tuple[float, float]]]] = None,
+    ) -> None:
+        self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay, self.ui_queue = (
+            config, streamer, dispatcher, guard, emit_overlay, ui_queue
+        )
+        self.recorder = recorder
+        self.learner_timeout_sec = learner_timeout_sec
+        self.learner_trigger_fn = learner_trigger_fn
         self.last_trace: list[dict[str, Any]] = []
+        self._unfinished_goal: str = ""
+        self._completed_steps: list[str] = []
+
+    def compose_redirected_goal(self, new_instruction: str, was_in_flight: bool) -> str:
+        """Merge a mid-task human intervention/redirect with the in-progress mission so context isn't lost."""
+        clean_new = new_instruction.strip()
+        if not (was_in_flight or self._unfinished_goal):
+            return clean_new
+        prev_goal = self._unfinished_goal or clean_new
+        done_so_far = ", ".join(self._completed_steps[-10:]) if self._completed_steps else "none yet"
+        return (
+            f"[MID-TASK HUMAN INTERVENTION]\n"
+            f"Original overarching mission: {prev_goal}\n"
+            f"Actions already completed before human intervened: [{done_so_far}]\n"
+            f"LATEST HUMAN OVERRIDE / NEW REQUIREMENT (HIGHEST PRIORITY): {clean_new}\n"
+            "Adapt immediately to the human's latest override and the current live screen state, "
+            "while still completing any remaining parts of the mission that were not cancelled."
+        )
 
     async def run(self, stop_event: asyncio.Event) -> None:
         base_url = self.config.openai_base_url.rstrip("/")
@@ -558,7 +640,7 @@ class OpenAICompatBrain:
             stop_event.set()
             return
 
-        print(f"[Nano-Skydive] Ready ({self.config.openai_model}). Use floating desktop bar, 🎙️ mic, or terminal:")
+        print(f"[Nano-Skydive] Ready ({self.config.openai_model}). Use floating desktop bar, 🎙️ mic, 👣 示范, or terminal:")
         text_q: asyncio.Queue[str] = asyncio.Queue()
         reader = asyncio.create_task(_stdin_line_reader(text_q, stop_event))
         ui_reader = asyncio.create_task(_ui_queue_reader(text_q, self.ui_queue, stop_event))
@@ -566,17 +648,50 @@ class OpenAICompatBrain:
         try:
             while not stop_event.is_set() and self.guard.state != AgentState.STOPPED:
                 task_str = await text_q.get()
-                if task_str.lower() in ("/quit", "/exit"):
+                low = task_str.strip().lower()
+                if low in ("/quit", "/exit"):
                     stop_event.set()
                     break
+                if low == "/clear_context":
+                    self._unfinished_goal = ""
+                    self._completed_steps.clear()
+                    continue
+                if low == "/record":
+                    if self.recorder is not None:
+                        self.recorder.start_recording()
+                        self.emit_overlay(OverlayEvent("coach", {
+                            "title": "👣 轨迹示范录制中",
+                            "text": "请直接去操作软件（先点这里、后点那里…），完成后点下方【⚡ AI接力】！",
+                            "accent": "magenta",
+                            "duration": 60.0,
+                        }))
+                        print("[Imitate] Started recording user demonstration trajectory...")
+                    continue
+                if low == "/imitate" or low.startswith("/imitate "):
+                    hint = task_str.strip()[8:].strip()
+                    if self.guard.state == AgentState.PAUSED:
+                        self.guard.resume("Resumed for trajectory imitation")
+                    self.guard.interrupt("Start trajectory imitation")
+                    if active_task and not active_task.done():
+                        active_task.cancel()
+                    steps = self.recorder.stop_recording() if (self.recorder and self.recorder.recording) else (self.recorder.get_steps() if self.recorder else [])
+                    if not steps:
+                        self.emit_overlay(OverlayEvent("toast", {"text": "未录到操作轨迹，请先点【👣 示范】操作几步"}))
+                        continue
+                    traj_jpg = self.recorder.render_annotated_trajectory_jpeg(steps) if self.recorder else None
+                    active_task = asyncio.create_task(self.run_imitation(steps, traj_jpg, hint, base_url, headers, stop_event))
+                    continue
+
                 if _handle_runtime_command(task_str, self.dispatcher.actor, self.guard, self.emit_overlay):
                     continue
+                was_running = bool(active_task and not active_task.done())
                 if self.guard.state == AgentState.PAUSED:
                     self.guard.resume("Resumed by new user instruction")
                 self.guard.interrupt("New user instruction")
-                if active_task and not active_task.done():
+                if was_running and active_task is not None:
                     active_task.cancel()
-                active_task = asyncio.create_task(self.run_task(task_str, base_url, headers, stop_event))
+                merged_goal = self.compose_redirected_goal(task_str, was_in_flight=was_running)
+                active_task = asyncio.create_task(self.run_task(merged_goal, base_url, headers, stop_event, raw_goal=task_str))
         finally:
             if active_task and not active_task.done():
                 active_task.cancel()
@@ -605,15 +720,50 @@ class OpenAICompatBrain:
             except Exception:
                 return
 
-    async def run_task(self, task: str, base_url: str, headers: dict[str, str], stop_event: asyncio.Event) -> None:
+    async def run_imitation(
+        self,
+        steps: list[DemoStep],
+        trajectory_jpeg: Optional[bytes],
+        user_hint: str,
+        base_url: str,
+        headers: dict[str, str],
+        stop_event: asyncio.Event,
+    ) -> None:
+        """Infer pattern from user's demonstrated trajectory and autonomously execute remaining items."""
+        prev_mode = self.dispatcher.actor.collab_mode
+        if prev_mode == CollabMode.TEACH:
+            self.dispatcher.actor.collab_mode = CollabMode.IMITATE
+        prompt = build_imitation_prompt(steps, user_hint)
+        try:
+            await self.run_task(prompt, base_url, headers, stop_event, demo_map_jpeg=trajectory_jpeg)
+        finally:
+            self.dispatcher.actor.collab_mode = prev_mode
+
+    async def run_task(
+        self,
+        task: str,
+        base_url: str,
+        headers: dict[str, str],
+        stop_event: asyncio.Event,
+        raw_goal: Optional[str] = None,
+        demo_map_jpeg: Optional[bytes] = None,
+    ) -> None:
         epoch = self.guard.current_epoch
         self.last_trace = []
+        if not self._unfinished_goal:
+            self._unfinished_goal = raw_goal or task
+        elif raw_goal:
+            self._unfinished_goal = f"{self._unfinished_goal} -> Override: {raw_goal}"
+
         use_stream_act = self.config.stream_actions
+        is_teach_mode = self.dispatcher.actor.collab_mode == CollabMode.TEACH
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": build_system_prompt(self.dispatcher.actor.collab_mode, streaming_protocol=use_stream_act)}
         ]
         tools = [{"type": "function", "function": s} for s in TOOL_SCHEMAS]
         last_action_logs: list[dict[str, Any]] = []
+        last_learner_obs: Optional[dict[str, Any]] = None
+        prev_xy_sig: Optional[tuple[str, float, float]] = None
         idle_streak = 0
 
         async with httpx.AsyncClient(timeout=60.0) as client:
@@ -625,14 +775,43 @@ class OpenAICompatBrain:
                         if m.get("role") == "user" and isinstance(m.get("content"), list):
                             m["content"] = [c for c in m["content"] if c.get("type") != "image_url"]
                     frame = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
-                    b64 = base64.b64encode(frame.jpeg_bytes).decode("ascii") if frame else ""
+                    raw_jpg = frame.jpeg_bytes if frame else b""
+                    stagnation_note = ""
+                    if last_action_logs and raw_jpg:
+                        last_a = last_action_logs[-1]
+                        lxy = _extract_primary_xy(last_a)
+                        no_change = last_a.get("result", {}).get("verified_change") is False
+                        repeated_xy = bool(
+                            lxy and prev_xy_sig and prev_xy_sig[0] == last_a["tool"]
+                            and math.hypot(lxy[0] - prev_xy_sig[1], lxy[1] - prev_xy_sig[2]) < 24.0
+                        )
+                        if lxy and (no_change or repeated_xy):
+                            raw_jpg = _annotate_missed_point_jpeg(raw_jpg, lxy[0], lxy[1])
+                            stagnation_note = (
+                                f"\n⚠️ STAGNATION ALERT: Your previous `{last_a['tool']}` at ({lxy[0]:.0f}, {lxy[1]:.0f}) "
+                                "had NO visual effect or repeated a failed coordinate (marked with a RED ✕ on the screenshot)! "
+                                "Do NOT repeat that same coordinate — look where the target element actually is relative to the RED ✕ and adjust!"
+                            )
+                        if lxy:
+                            prev_xy_sig = (last_a["tool"], lxy[0], lxy[1])
+
+                    b64 = base64.b64encode(raw_jpg).decode("ascii") if raw_jpg else ""
                     if step == 0:
                         prompt = task
+                    elif is_teach_mode and last_learner_obs is not None:
+                        obs_s = json.dumps(last_learner_obs, ensure_ascii=False)
+                        prompt = (
+                            f"Tutorial goal: {task}\n"
+                            f"Learner interaction observation after your last guidance step: {obs_s}\n"
+                            "Inspect the updated screenshot: if the newcomer completed the step correctly, praise briefly and guide the NEXT single step "
+                            "with SAY: + highlight_box/point_at. If they misclicked or opened the wrong menu, gently point them to the right control. "
+                            "If they have visibly finished the entire tutorial goal, call clear_annotations and emit DONE: <celebration summary>."
+                        )
                     elif last_action_logs:
                         fb = json.dumps(last_action_logs, ensure_ascii=False)
                         prompt = (
                             f"Original user goal: {task}\n"
-                            f"Previous step execution results: {fb}\n"
+                            f"Previous step execution results: {fb}{stagnation_note}\n"
                             "Inspect the updated screenshot carefully. If a click missed or the target window just opened, "
                             "emit the next ACT: steps needed to finish the goal. Emit DONE: <summary> ONLY when the entire goal is visibly accomplished on screen."
                         )
@@ -642,24 +821,47 @@ class OpenAICompatBrain:
                             "No action or DONE: was emitted on the last turn. Inspect the screen now: "
                             "if the entire goal is visibly finished, reply with DONE: <summary>; otherwise emit the next ACT: line."
                         )
-                    messages.append({
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                        ],
-                    })
+
+                    user_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+                    if step == 0 and demo_map_jpeg:
+                        b64_demo = base64.b64encode(demo_map_jpeg).decode("ascii")
+                        user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_demo}"}})
+                    user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+                    messages.append({"role": "user", "content": user_parts})
 
                     if use_stream_act:
-                        action_logs, full_txt, saw_done = await self._stream_sse_step(client, base_url, headers, messages, epoch)
+                        action_logs, full_txt, saw_done = await self._stream_sse_step(
+                            client, base_url, headers, messages, epoch, step_num=step + 1, teach_coach=is_teach_mode
+                        )
                         messages.append({"role": "assistant", "content": full_txt})
                         last_action_logs = action_logs
+                        for al in action_logs:
+                            if al.get("result", {}).get("status") == "ok":
+                                self._completed_steps.append(f"{al['tool']}({al.get('target', '')})")
                         if saw_done:
+                            self._unfinished_goal = ""
+                            self._completed_steps.clear()
+                            if is_teach_mode:
+                                self.emit_overlay(OverlayEvent("clear", {}))
                             return
-                        if not action_logs:
-                            # Pure Q&A on step 0 without loading keywords exits cleanly in 1 turn
+                        if is_teach_mode and action_logs:
+                            # Wait interactively for the newcomer to perform the guided step!
+                            last_learner_obs = await asyncio.to_thread(
+                                LearnerStepWatcher.wait_for_learner_action,
+                                self.streamer,
+                                self.guard,
+                                epoch,
+                                self.learner_timeout_sec,
+                                self.learner_trigger_fn,
+                            )
+                            if last_learner_obs.get("event") == "interrupted":
+                                return
+                            idle_streak = 0
+                        elif not action_logs:
                             waiting_kw = ("稍等", "等待", "加载", "正在打开", "loading", "wait")
                             if step == 0 and not any(k in full_txt.lower() for k in waiting_kw):
+                                self._unfinished_goal = ""
+                                self._completed_steps.clear()
                                 return
                             idle_streak += 1
                             if idle_streak >= 2:
@@ -701,7 +903,14 @@ class OpenAICompatBrain:
                 self.emit_overlay(OverlayEvent("toast", {"text": err_msg, "duration": 5.0}))
 
     async def _stream_sse_step(
-        self, client: httpx.AsyncClient, base_url: str, headers: dict[str, str], messages: list[dict[str, Any]], epoch: int
+        self,
+        client: httpx.AsyncClient,
+        base_url: str,
+        headers: dict[str, str],
+        messages: list[dict[str, Any]],
+        epoch: int,
+        step_num: int = 1,
+        teach_coach: bool = False,
     ) -> tuple[list[dict[str, Any]], str, bool]:
         """Streams SSE tokens while dispatching ACT: directives strictly in FIFO order via an async queue."""
         payload: dict[str, Any] = {"model": self.config.openai_model, "messages": messages, "temperature": 0.1, "stream": True}
@@ -718,6 +927,7 @@ class OpenAICompatBrain:
 
             async def fifo_executor() -> None:
                 idx = 0
+                prev_select_all = False
                 while True:
                     item = await act_q.get()
                     if item is None:
@@ -727,9 +937,16 @@ class OpenAICompatBrain:
                     if idx > 0:
                         await asyncio.sleep(0.16)
                     idx += 1
-                    res = await self.dispatcher.dispatch(item["tool"], item["args"], epoch)
-                    entry = {"tool": item["tool"], "args": item["args"], "target": item["args"].get("target") or item["args"].get("url") or item["args"].get("app", ""), "result": res}
-                    action_logs.append({"tool": entry["tool"], "target": entry["target"], "result": res})
+                    t_name = item["tool"]
+                    t_args = dict(item["args"])
+                    # Prevent `hotkey(['ctrl','a'])` + `type_text(x=..., y=...)` from cancelling selection via re-click!
+                    if t_name == "type_text" and prev_select_all:
+                        t_args["clear_first"] = True
+                    ks = [str(k).lower().strip() for k in (t_args.get("keys") or [])]
+                    prev_select_all = t_name == "hotkey" and (ks in (["ctrl", "a"], ["cmd", "a"], ["backspace"], ["delete"]))
+                    res = await self.dispatcher.dispatch(t_name, t_args, epoch)
+                    entry = {"tool": t_name, "args": t_args, "target": t_args.get("target") or t_args.get("url") or t_args.get("app", ""), "result": res}
+                    action_logs.append({"tool": entry["tool"], "args": entry["args"], "target": entry["target"], "result": res})
                     self.last_trace.append({"kind": "act", "ts": time.monotonic(), **entry})
 
             worker = asyncio.create_task(fifo_executor())
@@ -741,6 +958,12 @@ class OpenAICompatBrain:
                     self.last_trace.append({"kind": "say", "ts": time.monotonic(), "text": ev["text"]})
                     print(f"[AI] {ev['text']}")
                     self.emit_overlay(OverlayEvent("toast", {"text": ev["text"][:64]}))
+                    if teach_coach:
+                        self.emit_overlay(OverlayEvent("coach", {
+                            "title": f"🎓 新人实时教学指引 · Step {step_num}",
+                            "text": ev["text"],
+                            "duration": 22.0,
+                        }))
                     asyncio.create_task(_speak_text_async(ev["text"], self.config.voice_enabled, epoch, self.guard, self.emit_overlay))
                 elif kind == "done":
                     saw_done = True

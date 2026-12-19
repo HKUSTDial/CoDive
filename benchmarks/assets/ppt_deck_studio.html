@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>演示文稿1 - PowerPoint</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #1e1e1e; color: #f8fafc; font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif; height: 100vh; display: flex; flex-direction: column; overflow: hidden; user-select: none; }
+  .ribbon { height: 66px; background: #c43e1c; display: flex; align-items: center; justify-content: space-between; padding: 0 24px; }
+  .new-slide-btn { background: #ffffff; color: #c43e1c; border: none; border-radius: 8px; padding: 9px 18px; font-weight: 800; font-size: 14px; cursor: pointer; }
+  .main { flex: 1; display: flex; overflow: hidden; }
+  .thumbs { width: 220px; background: #252526; border-right: 1px solid #3c3c3c; padding: 16px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+  .thumb { background: #ffffff; color: #0f172a; border-radius: 6px; padding: 10px; min-height: 92px; border: 3px solid transparent; cursor: pointer; font-size: 12px; }
+  .thumb.active { border-color: #f97316; }
+  .canvas-wrap { flex: 1; display: flex; align-items: center; justify-content: center; padding: 32px; background: #2d2d30; }
+  .slide { width: 1120px; height: 640px; background: #ffffff; color: #0f172a; border-radius: 6px; box-shadow: 0 12px 40px rgba(0,0,0,0.5); padding: 48px 64px; display: flex; flex-direction: column; gap: 28px; }
+  .title-box { width: 100%; height: 110px; border: 2px dashed #94a3b8; border-radius: 8px; padding: 16px 20px; font-size: 32px; font-weight: 800; color: #0f172a; background: #f8fafc; resize: none; font-family: inherit; user-select: text; }
+  .body-box { width: 100%; flex: 1; border: 2px dashed #94a3b8; border-radius: 8px; padding: 18px 22px; font-size: 22px; line-height: 1.65; color: #1e293b; background: #f8fafc; resize: none; font-family: inherit; user-select: text; }
+</style>
+</head>
+<body>
+  <div class="ribbon">
+    <div style="font-size:18px;font-weight:800;">📊 演示文稿1 - Microsoft PowerPoint</div>
+    <div style="display:flex;gap:14px;align-items:center;">
+      <span id="slideInfo" style="font-weight:700;">幻灯片 1 / 1</span>
+      <button class="new-slide-btn" id="newSlideBtn" onclick="addSlide()">➕ 新建幻灯片 (Ctrl+M)</button>
+    </div>
+  </div>
+  <div class="main">
+    <div class="thumbs" id="thumbs"></div>
+    <div class="canvas-wrap">
+      <div class="slide">
+        <textarea class="title-box" id="titleInput" placeholder="单击此处添加标题"></textarea>
+        <textarea class="body-box" id="bodyInput" placeholder="单击此处添加副标题或正文要点"></textarea>
+      </div>
+    </div>
+  </div>
+<script>
+  window.__slides = [{ title: '', body: '' }];
+  let curIdx = 0;
+  const titleInput = document.getElementById('titleInput');
+  const bodyInput = document.getElementById('bodyInput');
+
+  function syncCurrent() {
+    window.__slides[curIdx].title = titleInput.value;
+    window.__slides[curIdx].body = bodyInput.value;
+    renderThumbs();
+  }
+  titleInput.addEventListener('input', syncCurrent);
+  bodyInput.addEventListener('input', syncCurrent);
+
+  function selectSlide(i) {
+    curIdx = i;
+    titleInput.value = window.__slides[i].title;
+    bodyInput.value = window.__slides[i].body;
+    document.getElementById('slideInfo').textContent = `幻灯片 ${i + 1} / ${window.__slides.length}`;
+    document.title = `演示文稿1 (${window.__slides.length}页) - PowerPoint`;
+    renderThumbs();
+  }
+
+  function addSlide() {
+    syncCurrent();
+    window.__slides.push({ title: '', body: '' });
+    selectSlide(window.__slides.length - 1);
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'm') {
+      e.preventDefault();
+      addSlide();
+    }
+  });
+
+  function renderThumbs() {
+    const box = document.getElementById('thumbs');
+    box.innerHTML = '';
+    window.__slides.forEach((s, idx) => {
+      const d = document.createElement('div');
+      d.className = 'thumb' + (idx === curIdx ? ' active' : '');
+      d.innerHTML = `<div style="font-weight:800;color:#c43e1c;margin-bottom:4px;">第 ${idx + 1} 页</div>` +
+                    `<div style="font-weight:700;">${(s.title || '无标题').slice(0, 18)}</div>` +
+                    `<div style="color:#64748b;margin-top:4px;font-size:11px;">${(s.body || '').slice(0, 32)}</div>`;
+      d.onclick = () => { syncCurrent(); selectSlide(idx); };
+      box.appendChild(d);
+    });
+  }
+  selectSlide(0);
+</script>
+</body>
+</html>

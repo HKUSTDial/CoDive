@@ -29,6 +29,8 @@ KEY_ALIASES: dict[str, keyboard.Key] = {
     "escape": keyboard.Key.esc, "tab": keyboard.Key.tab, "space": keyboard.Key.space, "backspace": keyboard.Key.backspace,
     "delete": keyboard.Key.delete, "del": keyboard.Key.delete, "up": keyboard.Key.up, "down": keyboard.Key.down,
     "left": keyboard.Key.left, "right": keyboard.Key.right, "home": keyboard.Key.home, "end": keyboard.Key.end,
+    "arrowup": keyboard.Key.up, "arrowdown": keyboard.Key.down, "arrowleft": keyboard.Key.left, "arrowright": keyboard.Key.right,
+    "arrow_up": keyboard.Key.up, "arrow_down": keyboard.Key.down, "arrow_left": keyboard.Key.left, "arrow_right": keyboard.Key.right,
     "pageup": keyboard.Key.page_up, "pagedown": keyboard.Key.page_down,
 }
 for _i in range(1, 13):
@@ -351,14 +353,19 @@ class DesktopActor:
         if aborted:
             return {"status": "blocked", "reason": reason}
 
-        # Teach Me mode converts physical clicks & app launches into safe visual guidance
-        if self.collab_mode == CollabMode.TEACH and name in ("click", "type_text", "drag", "open_url", "launch_app"):
-            if name in ("open_url", "launch_app"):
-                lbl = f"Teach Mode: Open {args.get('url') or args.get('app')}"
+        # Teach Me mode converts physical input into safe visual guidance pointers (zero OS takeover!)
+        if self.collab_mode == CollabMode.TEACH and name in (
+            "click", "long_press", "type_text", "drag", "draw_path", "hotkey", "hold_key", "open_url", "launch_app"
+        ):
+            if name in ("open_url", "launch_app", "hotkey", "hold_key"):
+                detail = args.get("url") or args.get("app") or "+".join(str(k) for k in args.get("keys", []))
+                lbl = f"Teach Mode: {name} ({detail})"
                 self.emit_overlay(OverlayEvent("toast", {"text": lbl, "duration": 4.0}))
                 return {"status": "guided_only", "mode": "teach", "label": lbl}
-            tx = args.get("x", args.get("x1", 500))
-            ty = args.get("y", args.get("y1", 500))
+            pts = args.get("points")
+            first_pt = pts[0] if (isinstance(pts, list) and pts and isinstance(pts[0], (list, tuple)) and len(pts[0]) >= 2) else None
+            tx = args.get("x", args.get("x1", first_pt[0] if first_pt else 500))
+            ty = args.get("y", args.get("y1", first_pt[1] if first_pt else 500))
             lbl = args.get("target") or f"Teach Mode: {name} here"
             self._exec_guidance("point_at", {"x": tx, "y": ty, "label": str(lbl)})
             return {"status": "guided_only", "mode": "teach", "label": str(lbl)}
@@ -443,14 +450,50 @@ class DesktopActor:
         if name == "click":
             sx, sy, lx, ly = self._move_cursor(args["x"], args["y"])
             btn_name = str(args.get("button", "left")).lower()
-            clicks = max(1, min(3, int(args.get("clicks", 1))))
+            clicks = max(1, min(5, int(args.get("clicks", 1))))
+            mods_raw = [str(m).lower().strip() for m in (args.get("modifiers") or []) if str(m).strip()]
             btn = {"left": mouse.Button.left, "right": mouse.Button.right, "middle": mouse.Button.middle}.get(btn_name, mouse.Button.left)
             self.emit_overlay(OverlayEvent("ripple", {"x": lx, "y": ly, "label": str(args.get("target") or f"{btn_name}×{clicks}")}))
             if not self.dry_run:
-                self.guard.mark_ai_cursor(sx, sy, grace_sec=0.3)
-                self._mouse.click(btn, clicks)
-                self.guard.clear_ai_cursor()
+                held_mods: list[Any] = []
+                try:
+                    for mk in mods_raw:
+                        rk = KEY_ALIASES.get(mk, mk[0] if len(mk) == 1 else mk)
+                        self._kb.press(rk)
+                        held_mods.append(rk)
+                    if held_mods:
+                        time.sleep(0.015)
+                    self.guard.mark_ai_cursor(sx, sy, grace_sec=0.35)
+                    self._mouse.click(btn, clicks)
+                finally:
+                    for rk in reversed(held_mods):
+                        self._kb.release(rk)
+                    self.guard.clear_ai_cursor()
             return {"status": "ok", "dry_run": self.dry_run, "screen_xy": [sx, sy], "clicks": clicks}
+
+        if name == "long_press":
+            sx, sy, lx, ly = self._move_cursor(args["x"], args["y"])
+            btn_name = str(args.get("button", "left")).lower()
+            dur_ms = max(200, min(10000, int(args.get("duration_ms", args.get("ms", 3100)))))
+            btn = {"left": mouse.Button.left, "right": mouse.Button.right, "middle": mouse.Button.middle}.get(btn_name, mouse.Button.left)
+            lbl = str(args.get("target") or f"hold {dur_ms}ms")
+            self.emit_overlay(OverlayEvent("ripple", {"x": lx, "y": ly, "label": f"长按 {dur_ms / 1000:.1f}s"}))
+            self.emit_overlay(OverlayEvent("toast", {"text": f"Long-press ({dur_ms}ms): {lbl[:32]}", "duration": max(2.0, dur_ms / 1000.0)}))
+            if not self.dry_run:
+                self.guard.mark_ai_cursor(sx, sy, grace_sec=0.35)
+                self._mouse.press(btn)
+                try:
+                    deadline = time.monotonic() + dur_ms / 1000.0
+                    while time.monotonic() < deadline:
+                        aborted, why = self.guard.should_abort(epoch)
+                        if aborted:
+                            return {"status": "interrupted", "reason": why}
+                        self.guard.mark_ai_cursor(sx, sy, grace_sec=0.30)
+                        time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
+                finally:
+                    self._mouse.release(btn)
+                    self.guard.clear_ai_cursor()
+            return {"status": "ok", "dry_run": self.dry_run, "screen_xy": [sx, sy], "held_ms": dur_ms}
 
         if name == "type_text":
             if args.get("x") is not None and args.get("y") is not None:
@@ -462,6 +505,16 @@ class DesktopActor:
                     time.sleep(0.10)
             else:
                 self.guard.clear_ai_cursor()
+            if bool(args.get("clear_first", False)) and not self.dry_run:
+                mod_k = keyboard.Key.cmd if sys.platform == "darwin" else keyboard.Key.ctrl
+                self._kb.press(mod_k)
+                time.sleep(0.015)
+                self._kb.tap("a")
+                time.sleep(0.015)
+                self._kb.release(mod_k)
+                time.sleep(0.02)
+                self._kb.tap(keyboard.Key.backspace)
+                time.sleep(0.03)
             text = str(args.get("text", "")).replace("\r\n", "\n").replace("\r", "\n")
             press_enter = bool(args.get("press_enter", False))
             self.emit_overlay(OverlayEvent("toast", {"text": f"Type: {text[:24]}"}))
@@ -501,6 +554,35 @@ class DesktopActor:
                     for rk in reversed(held):
                         self._kb.release(rk)
             return {"status": "ok", "dry_run": self.dry_run, "keys": raw_keys}
+
+        if name == "hold_key":
+            self.guard.clear_ai_cursor()
+            raw_k = args.get("keys") or ([args["key"]] if args.get("key") else [])
+            raw_keys = [str(k).lower().strip() for k in raw_k if str(k).strip()]
+            if not raw_keys:
+                return {"status": "error", "error": "hold_key requires keys"}
+            dur_ms = max(40, min(6000, int(args.get("duration_ms", args.get("ms", 450)))))
+            self.emit_overlay(OverlayEvent("toast", {"text": f"Hold {'+'.join(raw_keys)} ({dur_ms}ms)"}))
+            if not self.dry_run:
+                resolved = [KEY_ALIASES.get(k, k[0] if len(k) == 1 else k) for k in raw_keys]
+                held: list[Any] = []
+                try:
+                    for rk in resolved:
+                        self._kb.press(rk)
+                        held.append(rk)
+                    deadline = time.monotonic() + dur_ms / 1000.0
+                    while time.monotonic() < deadline:
+                        aborted, why = self.guard.should_abort(epoch)
+                        if aborted:
+                            return {"status": "interrupted", "reason": why}
+                        # Re-assert key press every 60ms so HTML5/Windows keydown games see continuous hold
+                        for rk in held:
+                            self._kb.press(rk)
+                        time.sleep(min(0.025, max(0.0, deadline - time.monotonic())))
+                finally:
+                    for rk in reversed(held):
+                        self._kb.release(rk)
+            return {"status": "ok", "dry_run": self.dry_run, "keys": raw_keys, "held_ms": dur_ms}
 
         if name == "scroll":
             dx, dy = int(args.get("dx", 0)), int(args.get("dy", -5))
@@ -553,6 +635,55 @@ class DesktopActor:
                     self.guard.clear_ai_cursor()
             self.emit_overlay(OverlayEvent("ripple", {"x": lx2, "y": ly2, "label": "drag end"}))
             return {"status": "ok", "dry_run": self.dry_run, "from": [sx1, sy1], "to": [sx2, sy2]}
+
+        if name == "draw_path":
+            raw_pts = args.get("points") or []
+            parsed_pts: list[tuple[float, float]] = []
+            for pt in raw_pts:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    parsed_pts.append((float(pt[0]), float(pt[1])))
+                elif isinstance(pt, dict) and "x" in pt and "y" in pt:
+                    parsed_pts.append((float(pt["x"]), float(pt["y"])))
+            if len(parsed_pts) < 2:
+                return {"status": "error", "error": "draw_path requires at least 2 [x, y] points"}
+            if bool(args.get("closed", False)) and parsed_pts[0] != parsed_pts[-1]:
+                parsed_pts.append(parsed_pts[0])
+
+            screen_pts = [self.mapper.to_screen(nx, ny) for nx, ny in parsed_pts]
+            sx0, sy0, lx0, ly0 = self._move_cursor(parsed_pts[0][0], parsed_pts[0][1])
+            total_dur = max(120, min(6000, int(args.get("duration_ms", max(350, len(screen_pts) * 140))))) / 1000.0
+            seg_lengths = [
+                max(1.0, math.hypot(screen_pts[i + 1][0] - screen_pts[i][0], screen_pts[i + 1][1] - screen_pts[i][1]))
+                for i in range(len(screen_pts) - 1)
+            ]
+            total_len = sum(seg_lengths)
+            self.emit_overlay(OverlayEvent("ripple", {"x": lx0, "y": ly0, "label": f"path ({len(parsed_pts)} pts)"}))
+
+            if not self.dry_run:
+                self.guard.mark_ai_cursor(sx0, sy0, grace_sec=0.35)
+                self._mouse.press(mouse.Button.left)
+                try:
+                    for seg_idx, seg_len in enumerate(seg_lengths):
+                        ax, ay = screen_pts[seg_idx]
+                        bx, by = screen_pts[seg_idx + 1]
+                        seg_dur = total_dur * (seg_len / total_len)
+                        sub_steps = max(5, int(seg_dur * 75))
+                        for s in range(1, sub_steps + 1):
+                            aborted, why = self.guard.should_abort(epoch)
+                            if aborted:
+                                return {"status": "interrupted", "reason": why, "completed_segments": seg_idx}
+                            t = s / sub_steps
+                            cx, cy = round(ax + (bx - ax) * t), round(ay + (by - ay) * t)
+                            self.guard.mark_ai_cursor(cx, cy, grace_sec=0.25)
+                            self._mouse.position = (cx, cy)
+                            time.sleep(max(0.004, seg_dur / sub_steps))
+                finally:
+                    self._mouse.release(mouse.Button.left)
+                    self.guard.clear_ai_cursor()
+
+            sxe, sye = screen_pts[-1]
+            self.emit_overlay(OverlayEvent("ripple", {"x": sxe - self.mapper.monitor.left, "y": sye - self.mapper.monitor.top, "label": "path end"}))
+            return {"status": "ok", "dry_run": self.dry_run, "vertices": len(parsed_pts)}
 
         if name == "wait":
             self.guard.clear_ai_cursor()

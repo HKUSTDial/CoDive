@@ -17,6 +17,7 @@ from .actor import DesktopActor, SafetyGuard
 from .audio import VoiceListener
 from .brain import DemoBrain, GeminiLiveBrain, OpenAICompatBrain, OpenAIRealtimeBrain, ToolDispatcher
 from .grounder import VisualGrounder
+from .imitate import TrajectoryRecorder
 from .overlay import NullOverlay, SkydiveCommandBar, SkydiveOverlay
 from .protocol import AgentState, CollabMode, Config, OverlayEvent
 from .screen import CoordinateMapper, ScreenStreamer, enable_dpi_awareness
@@ -36,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Nano-Skydive: Talk to your computer. Watch it work. Take control anytime.",
     )
     p.add_argument("--provider", choices=["gemini", "openai", "openai_compat", "mock"], help="System-1 model provider.")
-    p.add_argument("--mode", choices=["auto", "act", "teach", "collab"], help="Collaboration mode (Act / Teach / Work-with-me).")
+    p.add_argument("--mode", choices=["auto", "act", "teach", "collab", "imitate"], help="Collaboration mode (Act / Teach / Collab / Imitate).")
     p.add_argument("--base-url", help="Base URL for openai_compat provider.")
     p.add_argument("--model", help="Override model name for the selected provider.")
     p.add_argument("--task", help="Execute an initial instruction immediately and exit.")
@@ -218,12 +219,21 @@ def main(argv: Optional[list[str]] = None) -> int:
     grounder = VisualGrounder(cfg, streamer)
     dispatcher = ToolDispatcher(actor=actor, grounder=grounder, emit_overlay=overlay.push)
 
+    recorder = TrajectoryRecorder(
+        streamer=streamer,
+        mapper=mapper,
+        ignore_rect_fn=lambda: overlay.command_bar.physical_rect() if getattr(overlay, "command_bar", None) else None,
+        on_proactive_offer=lambda summary, _steps: overlay.push(OverlayEvent("proactive_offer", {"summary": summary})),
+    )
+    if app is not None and not args.demo_once and not cfg.initial_task:
+        recorder.start_passive_watch()
+
     has_ui_input = (app is not None and not args.no_bar) or (sys.stdin is not None and sys.stdin.isatty())
     auto_exit = 0.6 if (args.demo_once or (cfg.demo_mode and not has_ui_input)) else None
     if provider == "mock" or cfg.demo_mode:
         brain: Any = DemoBrain(cfg, streamer, dispatcher, guard, overlay.push, auto_exit_sec=auto_exit, ui_queue=ui_cmd_queue)
     elif provider == "openai_compat":
-        brain = OpenAICompatBrain(cfg, streamer, dispatcher, guard, overlay.push, ui_queue=ui_cmd_queue)
+        brain = OpenAICompatBrain(cfg, streamer, dispatcher, guard, overlay.push, ui_queue=ui_cmd_queue, recorder=recorder)
     elif provider == "openai":
         brain = OpenAIRealtimeBrain(cfg, streamer, dispatcher, guard, overlay.push, ui_queue=ui_cmd_queue)
     else:
@@ -267,6 +277,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         else:
             run_async_worker()
     finally:
+        recorder.close()
         if voice_listener is not None:
             voice_listener.stop()
         guard.stop_listeners()

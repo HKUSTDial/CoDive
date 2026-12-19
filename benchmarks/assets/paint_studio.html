@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>PAINT_READY - Skydive 画板工作室 (多色多笔触创作)</title>
+<style>
+  * { box-sizing: border-box; user-select: none; margin: 0; padding: 0; }
+  body { background: #0f172a; color: #f8fafc; font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+  .toolbar { height: 74px; background: #1e293b; border-bottom: 2px solid #334155; display: flex; align-items: center; justify-content: space-between; padding: 0 32px; }
+  .swatches { display: flex; gap: 16px; align-items: center; }
+  .swatch { width: 44px; height: 44px; border-radius: 50%; border: 3px solid #475569; cursor: pointer; display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 12px; }
+  .swatch.active { border: 4px solid #ffffff; transform: scale(1.12); box-shadow: 0 0 16px rgba(255,255,255,0.6); }
+  .save-btn { background: #10b981; color: #ffffff; border: none; border-radius: 10px; padding: 11px 26px; font-size: 15px; font-weight: 800; cursor: pointer; }
+  .stage { flex: 1; display: flex; align-items: center; justify-content: center; padding: 18px; }
+  canvas { background: #ffffff; border-radius: 14px; box-shadow: 0 10px 40px rgba(0,0,0,0.5); cursor: crosshair; }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <div style="font-size:18px;font-weight:800;color:#38bdf8;">🎨 Skydive Creative Paint Studio</div>
+    <div class="swatches">
+      <span style="color:#94a3b8;font-size:14px;font-weight:700;">画笔颜色：</span>
+      <div class="swatch active" id="sw-gold" style="background:#f59e0b;color:#000;" onclick="pickColor('#f59e0b','gold')">金黄</div>
+      <div class="swatch" id="sw-blue" style="background:#2563eb;color:#fff;" onclick="pickColor('#2563eb','blue')">深蓝</div>
+      <div class="swatch" id="sw-red" style="background:#ef4444;color:#fff;" onclick="pickColor('#ef4444','red')">绯红</div>
+      <div class="swatch" id="sw-green" style="background:#10b981;color:#fff;" onclick="pickColor('#10b981','green')">翠绿</div>
+    </div>
+    <div style="display:flex;gap:14px;align-items:center;">
+      <span id="statusTxt" style="font-size:14px;color:#fde68a;font-weight:700;">已绘制笔触: 0</span>
+      <button class="save-btn" id="saveBtn" onclick="saveArtwork()">💾 保存画作</button>
+    </div>
+  </div>
+  <div class="stage">
+    <canvas id="cv" width="1440" height="840"></canvas>
+  </div>
+<script>
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 6;
+
+  let curColor = '#f59e0b';
+  let curName = 'gold';
+  let drawing = false;
+  let strokes = 0;
+  const colorsUsed = new Set();
+  const zonesHit = new Set();
+  window.__paintStats = { strokes: 0, colors: [], zones: [], saved: false };
+
+  function pickColor(hex, name) {
+    curColor = hex;
+    curName = name;
+    document.querySelectorAll('.swatch').forEach(el => el.classList.remove('active'));
+    document.getElementById('sw-' + name).classList.add('active');
+  }
+
+  cv.addEventListener('mousedown', (e) => {
+    const r = cv.getBoundingClientRect();
+    drawing = true;
+    ctx.strokeStyle = curColor;
+    ctx.beginPath();
+    ctx.moveTo(e.clientX - r.left, e.clientY - r.top);
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!drawing) return;
+    const r = cv.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    if (x >= 0 && x <= cv.width && y >= 0 && y <= cv.height) {
+      ctx.lineTo(x, y);
+      ctx.stroke();
+      colorsUsed.add(curName);
+      if (x < cv.width / 3) zonesHit.add('left');
+      else if (x < (2 * cv.width) / 3) zonesHit.add('center');
+      else zonesHit.add('right');
+    }
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!drawing) return;
+    drawing = false;
+    strokes++;
+    window.__paintStats = { strokes, colors: Array.from(colorsUsed), zones: Array.from(zonesHit), saved: false };
+    document.getElementById('statusTxt').textContent = `已绘制笔触: ${strokes} | 颜色数: ${colorsUsed.size}`;
+  });
+
+  function saveArtwork() {
+    window.__paintStats.saved = true;
+    document.getElementById('statusTxt').textContent = `✅ 画作已保存 (${strokes} 笔, ${colorsUsed.size} 色, ${zonesHit.size} 区域)`;
+    document.title = `PAINT_SAVED_C${colorsUsed.size}_Z${zonesHit.size}_S${strokes}`;
+  }
+</script>
+</body>
+</html>

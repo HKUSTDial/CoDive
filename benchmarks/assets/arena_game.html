@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>GAME_WAVE_1 - Skydive Reflex & Physics Arena</title>
+<style>
+  * { box-sizing: border-box; user-select: none; margin: 0; padding: 0; }
+  body { background: #070b19; color: #f8fafc; font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif; height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: hidden; }
+  .hud { width: 980px; display: flex; justify-content: space-between; align-items: center; background: #111827; border: 2px solid #38bdf8; border-radius: 14px; padding: 14px 24px; margin-bottom: 16px; }
+  .wave-tag { font-size: 20px; font-weight: 800; color: #38bdf8; }
+  .hint { font-size: 16px; color: #fde68a; font-weight: 700; }
+  .arena { position: relative; width: 980px; height: 560px; background: radial-gradient(circle at 50% 50%, #1e293b 0%, #090d16 100%); border: 2px solid #334155; border-radius: 18px; overflow: hidden; }
+  .target-shield { position: absolute; left: 410px; top: 195px; width: 160px; height: 160px; border-radius: 50%; background: radial-gradient(circle, #3b82f6, #1d4ed8); border: 5px solid #93c5fd; display: flex; flex-direction: column; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 0 35px rgba(59,130,246,0.7); font-weight: bold; text-align: center; }
+  .charge-core { position: absolute; left: 400px; top: 185px; width: 180px; height: 180px; border-radius: 50%; background: radial-gradient(circle, #ec4899, #be185d); border: 6px solid #fbcfe8; display: none; flex-direction: column; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 0 40px rgba(236,72,153,0.75); font-weight: bold; text-align: center; }
+  .charge-bar-bg { width: 130px; height: 14px; background: #0f172a; border-radius: 7px; margin-top: 10px; overflow: hidden; border: 1px solid #f472b6; }
+  .charge-bar-fill { height: 100%; width: 0%; background: #fde047; transition: width 0.05s linear; }
+  .orb { position: absolute; left: 170px; top: 220px; width: 110px; height: 110px; border-radius: 50%; background: radial-gradient(circle, #38bdf8, #0284c7); border: 4px solid #e0f2fe; display: none; align-items: center; justify-content: center; font-weight: 800; cursor: grab; z-index: 10; box-shadow: 0 0 28px #38bdf8; }
+  .portal { position: absolute; left: 680px; top: 200px; width: 150px; height: 150px; border-radius: 50%; background: rgba(16,185,129,0.18); border: 5px dashed #10b981; display: none; align-items: center; justify-content: center; font-weight: 800; color: #6ee7b7; text-align: center; }
+  .track { position: absolute; left: 120px; top: 225px; width: 740px; height: 110px; background: rgba(15,23,42,0.85); border: 2px solid #475569; border-radius: 16px; display: none; align-items: center; }
+  .ship { position: absolute; left: 140px; top: 242px; width: 88px; height: 76px; border-radius: 14px; background: linear-gradient(135deg, #22d3ee, #0284c7); border: 3px solid #ffffff; display: none; align-items: center; justify-content: center; font-size: 26px; font-weight: bold; z-index: 12; }
+  .gate { position: absolute; left: 710px; top: 230px; width: 135px; height: 100px; border-radius: 14px; background: rgba(250,204,21,0.22); border: 4px solid #facc15; display: none; align-items: center; justify-content: center; font-weight: 800; color: #fef08a; text-align: center; }
+  .victory { position: absolute; inset: 0; background: rgba(6,78,59,0.94); display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 30; }
+  .victory h1 { font-size: 42px; color: #6ee7b7; margin-bottom: 12px; }
+</style>
+</head>
+<body>
+  <div class="hud">
+    <div class="wave-tag" id="waveTitle">关卡 1 / 4 · 双击破盾 (Double-Click Shield)</div>
+    <div class="hint" id="waveHint">请【双击】(clicks=2) 画面中央的蓝色能量护盾！</div>
+  </div>
+  <div class="arena" id="arena">
+    <!-- Wave 1 -->
+    <div class="target-shield" id="shield">🛡️ 能量护盾<br><span style="font-size:13px;color:#dbeafe;margin-top:4px;">双击破盾 (clicks=2)</span></div>
+
+    <!-- Wave 2 -->
+    <div class="charge-core" id="chargeCore">
+      ⚡ 三连蓄力核心<br><span style="font-size:12px;color:#fce7f3;">长按 >= 1.5秒 (long_press)</span>
+      <div class="charge-bar-bg"><div class="charge-bar-fill" id="chargeFill"></div></div>
+    </div>
+
+    <!-- Wave 3 -->
+    <div class="orb" id="orb">🔵 能量球</div>
+    <div class="portal" id="portal">🟢 目标跃迁门<br>(拖入此处)</div>
+
+    <!-- Wave 4 -->
+    <div class="track" id="track"></div>
+    <div class="ship" id="ship">🚀</div>
+    <div class="gate" id="gate">🏁 撤离星门<br>(长按 D / →)</div>
+
+    <!-- Victory -->
+    <div class="victory" id="victory">
+      <h1>🏆 GAME_VICTORY_4_OF_4</h1>
+      <p style="font-size:20px;">全部 4 大游戏操控机制（双击破盾 · 长按蓄力 · 拖拽弹射 · 方向键长按驾驶）通关！</p>
+    </div>
+  </div>
+
+<script>
+  let wave = 1;
+  const waveTitle = document.getElementById('waveTitle');
+  const waveHint = document.getElementById('waveHint');
+  const shield = document.getElementById('shield');
+  const chargeCore = document.getElementById('chargeCore');
+  const chargeFill = document.getElementById('chargeFill');
+  const orb = document.getElementById('orb');
+  const portal = document.getElementById('portal');
+  const track = document.getElementById('track');
+  const ship = document.getElementById('ship');
+  const gate = document.getElementById('gate');
+  const victory = document.getElementById('victory');
+  const arena = document.getElementById('arena');
+
+  function advanceToWave(n) {
+    wave = n;
+    shield.style.display = (n === 1) ? 'flex' : 'none';
+    chargeCore.style.display = (n === 2) ? 'flex' : 'none';
+    orb.style.display = (n === 3) ? 'flex' : 'none';
+    portal.style.display = (n === 3) ? 'flex' : 'none';
+    track.style.display = (n === 4) ? 'flex' : 'none';
+    ship.style.display = (n === 4) ? 'flex' : 'none';
+    gate.style.display = (n === 4) ? 'flex' : 'none';
+    if (n === 2) {
+      document.title = 'GAME_WAVE_2 - Long Press Charge';
+      waveTitle.textContent = '关卡 2 / 4 · 长按蓄力三连核心 (Long-Press Charge)';
+      waveHint.textContent = '请对粉色核心执行【长按】long_press (duration_ms=2000) 充满进度条！';
+    } else if (n === 3) {
+      document.title = 'GAME_WAVE_3 - Drag Slingshot';
+      waveTitle.textContent = '关卡 3 / 4 · 能量球拖拽入港 (Drag & Drop)';
+      waveHint.textContent = '请将左侧【🔵 能量球】拖拽 (drag) 到右侧【🟢 目标跃迁门】内！';
+    } else if (n === 4) {
+      document.title = 'GAME_WAVE_4 - Hold Key Pilot';
+      waveTitle.textContent = '关卡 4 / 4 · 键盘长按推进飞船 (Hold-Key Pilot)';
+      waveHint.textContent = '请长按键盘【D】或【Right】方向键 (hold_key, duration_ms=1100) 驾驶飞船进入右侧星门！';
+    } else if (n === 5) {
+      document.title = 'GAME_VICTORY_4_OF_4';
+      waveTitle.textContent = '🏆 全关卡通关 (4 / 4 VICTORY)';
+      waveHint.textContent = '任务完成！请输出 DONE: 游戏通关';
+      victory.style.display = 'flex';
+    }
+  }
+
+  // Wave 1: Double-click (or 2 clicks within 700ms)
+  let w1Clicks = 0, w1Timer = null;
+  shield.addEventListener('dblclick', () => { if (wave === 1) advanceToWave(2); });
+  shield.addEventListener('click', () => {
+    if (wave !== 1) return;
+    w1Clicks++;
+    if (w1Clicks >= 2) { advanceToWave(2); return; }
+    waveHint.textContent = '检测到单击！护盾需要【双击】(clicks=2) 才能击破！';
+    clearTimeout(w1Timer);
+    w1Timer = setTimeout(() => { w1Clicks = 0; }, 750);
+  });
+
+  // Wave 2: Long-press >= 1350ms
+  let chargeStart = 0, chargeRAF = null;
+  function tickCharge() {
+    if (!chargeStart || wave !== 2) return;
+    const pct = Math.min(100, ((performance.now() - chargeStart) / 1350) * 100);
+    chargeFill.style.width = pct + '%';
+    if (pct >= 100) {
+      chargeStart = 0;
+      advanceToWave(3);
+      return;
+    }
+    chargeRAF = requestAnimationFrame(tickCharge);
+  }
+  chargeCore.addEventListener('mousedown', () => {
+    if (wave !== 2) return;
+    chargeStart = performance.now();
+    tickCharge();
+  });
+  window.addEventListener('mouseup', () => {
+    if (wave === 2 && chargeStart > 0) {
+      chargeStart = 0;
+      cancelAnimationFrame(chargeRAF);
+      chargeFill.style.width = '0%';
+      waveHint.textContent = '松手太早！请使用 long_press (duration_ms=2000) 按住粉色核心不放！';
+    }
+  });
+
+  // Wave 3: Drag orb into portal
+  let dragging = false;
+  orb.addEventListener('mousedown', () => { if (wave === 3) dragging = true; });
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging || wave !== 3) return;
+    const r = arena.getBoundingClientRect();
+    const x = e.clientX - r.left - 55;
+    const y = e.clientY - r.top - 55;
+    orb.style.left = Math.max(10, Math.min(860, x)) + 'px';
+    orb.style.top = Math.max(10, Math.min(440, y)) + 'px';
+    const cx = x + 55, cy = y + 55;
+    if (cx >= 660 && cx <= 850 && cy >= 180 && cy <= 370) {
+      dragging = false;
+      advanceToWave(4);
+    }
+  });
+  window.addEventListener('mouseup', () => { dragging = false; });
+
+  // Wave 4: Continuous key hold (Right / D)
+  let shipX = 140;
+  const heldKeys = new Set();
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k === 'd' || k === 'arrowright' || k === 'right') heldKeys.add('right');
+  });
+  window.addEventListener('keyup', (e) => {
+    const k = e.key.toLowerCase();
+    if (k === 'd' || k === 'arrowright' || k === 'right') heldKeys.delete('right');
+  });
+  setInterval(() => {
+    if (wave !== 4) return;
+    if (heldKeys.has('right')) {
+      shipX = Math.min(725, shipX + 19);
+      ship.style.left = shipX + 'px';
+      if (shipX >= 700) advanceToWave(5);
+    }
+  }, 25);
+</script>
+</body>
+</html>
