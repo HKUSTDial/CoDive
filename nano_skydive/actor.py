@@ -521,8 +521,14 @@ class DesktopActor:
             return {"status": "ok", "dry_run": self.dry_run, "dx": dx, "dy": dy}
 
         if name == "drag":
-            sx1, sy1, lx1, ly1 = self._move_cursor(args["x1"], args["y1"])
-            sx2, sy2 = self.mapper.to_screen(args["x2"], args["y2"])
+            x1 = args.get("x1", args.get("from_x", args.get("start_x")))
+            y1 = args.get("y1", args.get("from_y", args.get("start_y")))
+            x2 = args.get("x2", args.get("to_x", args.get("end_x")))
+            y2 = args.get("y2", args.get("to_y", args.get("end_y")))
+            if None in (x1, y1, x2, y2):
+                return {"status": "error", "error": "drag requires x1, y1, x2, y2"}
+            sx1, sy1, lx1, ly1 = self._move_cursor(float(x1), float(y1))
+            sx2, sy2 = self.mapper.to_screen(float(x2), float(y2))
             lx2, ly2 = sx2 - self.mapper.monitor.left, sy2 - self.mapper.monitor.top
             dur = max(100, min(3000, int(args.get("duration_ms", 350)))) / 1000.0
             self.emit_overlay(OverlayEvent("ripple", {"x": lx1, "y": ly1, "label": "drag start"}))

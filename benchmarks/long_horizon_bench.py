@@ -169,11 +169,13 @@ def is_bilibili_video_title(title: str) -> bool:
     low = title.lower()
     if "哔哩哔哩" not in title and "bilibili" not in low:
         return False
-    # Exclude Bilibili homepage ("哔哩哔哩 (゜-゜)つロ 干杯~-bilibili") and search results index ("搜索结果" / "- 搜索")
+    # Exclude Bilibili homepage ("干杯") and search tabs ("搜索结果" or "<keyword>-哔哩哔哩_bilibili")
     excluded = ("干杯", "搜索结果", "search", "全部 - ")
     if any(ex in low for ex in excluded):
         return False
-    return "_哔哩哔哩" in title or "-哔哩哔哩" in title or "bilibili" in low
+    if "-哔哩哔哩_bilibili" in title and "_哔哩哔哩_bilibili" not in title:
+        return False
+    return "_哔哩哔哩" in title or "bilibili" in low
 
 
 def inspect_live_powerpoint_slides() -> PPTInspectionResult:
@@ -337,21 +339,33 @@ class RealDesktopEvaluator:
 
             elif kind in ("say", "done"):
                 txt = str(ev.get("text", "")).strip()
-                if len(txt) < 12:
+                if len(txt) < 14:
                     continue
                 low_txt = txt.lower()
-                is_comment_talk = any(k in low_txt for k in ("评论", "网友", "留言", "讨论", "comment", "弹幕"))
+                if txt.startswith(("视频总结", "视频内容总结")):
+                    self.video_summary = txt
+                    self._mark("C5_summarize_video", rel)
+                    continue
+                if txt.startswith(("评论区观察", "评论区总结", "评论区内容")):
+                    self.comment_summary = txt
+                    if self._scrolled_after_video_ts is not None:
+                        self._mark("C6_browse_comments", rel)
+                    continue
+
+                if any(p in txt for p in ("正在打开", "先打开", "向下滚动查看", "现在启动")):
+                    continue
+
+                is_comment_talk = any(k in low_txt for k in ("评论", "网友", "留言", "讨论", "comment", "热评"))
                 is_video_talk = any(
                     k in low_txt
-                    for k in ("总结", "视频", "天气", "预报", "气温", "降雨", "台风", "气候", "讲解", "画面", "内容")
+                    for k in ("总结", "视频", "预报", "气温", "降雨", "暴雪", "台风", "气候", "讲解", "画面")
                 )
-
                 if "C2_open_video_page" in self.passed_at:
                     if is_comment_talk and self._scrolled_after_video_ts is not None:
                         if not self.comment_summary:
                             self.comment_summary = txt
                         self._mark("C6_browse_comments", rel)
-                    elif is_video_talk and not self.video_summary and not txt.startswith(("正在打开", "好的，我先")):
+                    elif is_video_talk and not self.video_summary:
                         self.video_summary = txt
                         self._mark("C5_summarize_video", rel)
 
@@ -512,6 +526,12 @@ def _run_live_trial(
         try:
             loop.run_until_complete(_drive())
         finally:
+            pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
+            for t in pending:
+                t.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            loop.run_until_complete(loop.shutdown_asyncgens())
             loop.close()
             worker_done.set()
 
