@@ -1,4 +1,4 @@
-"""Synthesize neural TTS voiceover + procedural startup synthwave BGM + MG sound effects."""
+"""Synthesize 23-beat English explainer voiceover + light marimba groove + cartoon foley SFX."""
 
 from __future__ import annotations
 
@@ -16,72 +16,239 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_DIR = ROOT / "assets" / "_build_audio"
 ASSETS_DIR = ROOT / "assets"
-VOICE = "zh-CN-YunxiNeural"
+VOICE = "en-US-AndrewNeural"
 SR = 44100
 
-SCENES = [
+# 23 brisk sentence beats grouped into 8 storybook chapters (mirroring the FastMM explainer style)
+BEATS = [
+    # Chapter 1: Old Screenshot Bot Pain
     {
-        "id": "hook",
-        "title": "THE <2,000 LOC CHALLENGE",
-        "subtitle": "OpenAI Skydive 惊艳了所有人，但它是闭源黑盒。如果用不到两千行纯 Python，亲手复刻它呢？",
-        "tts": "OpenAI 刚刚发布的 Skydive 惊艳了所有人，但它是闭源的，还绑死高价订阅。如果，用不到两千行纯 Python，就能亲手复刻它呢？",
+        "scene": "old_bot",
+        "beat_in_scene": 0,
+        "caption": "Ever try asking an AI to use your computer?",
+        "tts": "Ever try asking an AI to use your computer?",
+        "sfx": ["pop"],
         "pad_before": 0.35,
-        "pad_after": 0.55,
+        "pad_after": 0.25,
     },
     {
-        "id": "duplex",
-        "title": "FULL-DUPLEX VOICE & DIFF STREAM",
-        "subtitle": "全双工实时语音，5ms 极速打断；高 DPI 帧差视觉流，静止画面零冗余上传。",
-        "tts": "认识一下 Nano Skydive！全双工实时语音，随时插话打断，五毫秒极速响应；配合高 DPI 帧差视觉流，静止画面零冗余上传。",
-        "pad_before": 0.20,
+        "scene": "old_bot",
+        "beat_in_scene": 1,
+        "caption": "Most agents snap a screenshot, send it to the cloud, think, and click.",
+        "tts": "Most agents snap a screenshot, send it to the cloud, think, and click.",
+        "sfx": ["shutter"],
+        "pad_before": 0.10,
+        "pad_after": 0.22,
+    },
+    {
+        "scene": "old_bot",
+        "beat_in_scene": 2,
+        "caption": "By the time it clicks, the window moved—and it misses.",
+        "tts": "By the time it clicks, the window moved, and it misses.",
+        "sfx": ["stamp"],
+        "pad_before": 0.10,
+        "pad_after": 0.45,
+    },
+    # Chapter 2: OpenAI Skydive Velvet Rope
+    {
+        "scene": "velvet_rope",
+        "beat_in_scene": 0,
+        "caption": "Then OpenAI showed off Skydive: real-time voice and live screen control.",
+        "tts": "Then OpenAI showed off Skydive: real-time voice and live screen control.",
+        "sfx": ["bubbles", "pop"],
+        "pad_before": 0.28,
+        "pad_after": 0.20,
+    },
+    {
+        "scene": "velvet_rope",
+        "beat_in_scene": 1,
+        "caption": "It feels like magic—until you hit the velvet rope.",
+        "tts": "It feels like magic, until you hit the velvet rope.",
+        "sfx": ["pop"],
+        "pad_before": 0.08,
+        "pad_after": 0.20,
+    },
+    {
+        "scene": "velvet_rope",
+        "beat_in_scene": 2,
+        "caption": "Closed source, pricey subscription tiers, and locked to one vendor.",
+        "tts": "Closed source, pricey subscription tiers, and locked to one vendor.",
+        "sfx": ["stamp"],
+        "pad_before": 0.08,
         "pad_after": 0.50,
     },
+    # Chapter 3: Hero Reveal — Nano-Skydive!
     {
-        "id": "dual_brain",
-        "title": "SYSTEM 1 + SYSTEM 2 DUAL BRAIN",
-        "subtitle": "快慢双脑协同：System 1 实时听聊理解意图，System 2 高清准脑像素级锁定微小按钮。",
-        "tts": "独创快慢双脑架构：System 1 实时大脑负责边听边聊、理解意图；System 2 高清视觉准脑，瞬间锁定微小按钮，彻底告别点偏！",
-        "pad_before": 0.20,
-        "pad_after": 0.50,
+        "scene": "hero_reveal",
+        "beat_in_scene": 0,
+        "caption": "That's where Nano-Skydive comes in.",
+        "tts": "That's where Nano-Skydive comes in!",
+        "sfx": ["burst"],
+        "pad_before": 0.25,
+        "pad_after": 0.22,
     },
     {
-        "id": "tutor_hud",
-        "title": "CLICK-THROUGH TUTOR HUD",
-        "subtitle": "原生鼠标穿透透明层：呼吸灯边框、高亮框选与动态箭头指引，并对 AI 截图自动隐身。",
-        "tts": "它不只是代劳，更是你的屏幕导师。原生鼠标穿透透明层，支持呼吸灯边框、高亮框选与动态箭头指引，还能对 AI 截图自动隐身。",
-        "pad_before": 0.20,
+        "scene": "hero_reveal",
+        "beat_in_scene": 1,
+        "caption": "An open-source real-time desktop agent in under 2,000 lines of Python.",
+        "tts": "An open-source real-time desktop agent, in under two thousand lines of Python.",
+        "sfx": ["pop", "ding"],
+        "pad_before": 0.08,
         "pad_after": 0.50,
     },
+    # Chapter 4: Live Voice & <5ms Barge-In + Frame-Diff
     {
-        "id": "safety_code",
-        "title": "HUMAN-IN-THE-LOOP & ZERO BLACKBOX",
-        "subtitle": "物理鼠标一动立刻让权，双击 Esc 瞬间急停。8 个模块共 1,960 行，半小时彻底读懂。",
-        "tts": "安全感同样拉满：物理鼠标一动，AI 立刻让权；双击 Escape 瞬间急停。八个核心模块，零黑盒代码，半小时就能彻底读懂。",
-        "pad_before": 0.20,
-        "pad_after": 0.50,
+        "scene": "live_speed",
+        "beat_in_scene": 0,
+        "caption": "Speak naturally, and it starts acting while you're still talking.",
+        "tts": "Speak naturally, and it starts acting while you're still talking.",
+        "sfx": ["pop"],
+        "pad_before": 0.18,
+        "pad_after": 0.18,
     },
     {
-        "id": "finale",
-        "title": "OPEN SOURCE ON GITHUB NOW",
-        "subtitle": "Nano-Skydive 现已开源 · 一行命令即刻起飞，让你的桌面听懂每一句话。",
-        "tts": "Nano Skydive，现已在 GitHub 全面开源。一行命令即刻起飞，让你的桌面，从此听懂你说的每一句话！",
+        "scene": "live_speed",
+        "beat_in_scene": 1,
+        "caption": "Interrupt mid-sentence and audio flushes in under five milliseconds.",
+        "tts": "Interrupt mid-sentence, and audio flushes in under five milliseconds.",
+        "sfx": ["ding"],
+        "pad_before": 0.08,
+        "pad_after": 0.18,
+    },
+    {
+        "scene": "live_speed",
+        "beat_in_scene": 2,
+        "caption": "That's twenty times faster than the blink of an eye.",
+        "tts": "That's twenty times faster than the blink of an eye.",
+        "sfx": ["stamp"],
+        "pad_before": 0.08,
+        "pad_after": 0.20,
+    },
+    {
+        "scene": "live_speed",
+        "beat_in_scene": 3,
+        "caption": "And when your screen stays still, frame-diffing wastes zero tokens.",
+        "tts": "And when your screen stays still, frame-diffing wastes zero tokens.",
+        "sfx": ["pop"],
+        "pad_before": 0.08,
+        "pad_after": 0.45,
+    },
+    # Chapter 5: Dual-Brain (Fast Voice + 2K Sniper Grounder)
+    {
+        "scene": "dual_brain",
+        "beat_in_scene": 0,
+        "caption": "Low-res live video is fast, but it can misclick tiny buttons.",
+        "tts": "Low-res live video is fast, but it can misclick tiny buttons.",
+        "sfx": ["bubbles"],
+        "pad_before": 0.22,
+        "pad_after": 0.18,
+    },
+    {
+        "scene": "dual_brain",
+        "beat_in_scene": 1,
+        "caption": "So Nano-Skydive pairs a fast live brain with an optional 2K visual grounder.",
+        "tts": "So Nano-Skydive pairs a fast live brain with an optional two-K visual grounder.",
+        "sfx": ["pop"],
+        "pad_before": 0.08,
+        "pad_after": 0.18,
+    },
+    {
+        "scene": "dual_brain",
+        "beat_in_scene": 2,
+        "caption": "Fast conversation, pixel-accurate clicks.",
+        "tts": "Fast conversation, pixel-accurate clicks.",
+        "sfx": ["ding", "stamp"],
+        "pad_before": 0.08,
+        "pad_after": 0.45,
+    },
+    # Chapter 6: Lined Notebook Code & Tutor Ghost Overlay
+    {
+        "scene": "notebook_tutor",
+        "beat_in_scene": 0,
+        "caption": "Don't want a takeover? Ask it to guide you instead.",
+        "tts": "Don't want a takeover? Ask it to guide you instead.",
+        "sfx": ["scribble"],
         "pad_before": 0.20,
-        "pad_after": 1.35,
+        "pad_after": 0.18,
+    },
+    {
+        "scene": "notebook_tutor",
+        "beat_in_scene": 1,
+        "caption": "A click-through overlay draws glowing boxes and arrows right over your apps.",
+        "tts": "A click-through overlay draws glowing boxes and arrows right over your apps.",
+        "sfx": ["pop"],
+        "pad_before": 0.08,
+        "pad_after": 0.18,
+    },
+    {
+        "scene": "notebook_tutor",
+        "beat_in_scene": 2,
+        "caption": "And it hides itself from screenshots, so the AI never sees its own ink.",
+        "tts": "And it hides itself from screenshots, so the AI never sees its own ink.",
+        "sfx": ["shutter", "stamp"],
+        "pad_before": 0.08,
+        "pad_after": 0.48,
+    },
+    # Chapter 7: Red Theater Curtains — Dry-Run & Human Takeover
+    {
+        "scene": "curtain_safety",
+        "beat_in_scene": 0,
+        "caption": "Before touching real apps, rehearse safely in dry-run mode.",
+        "tts": "Before touching real apps, rehearse safely in dry-run mode.",
+        "sfx": ["curtain"],
+        "pad_before": 0.35,
+        "pad_after": 0.20,
+    },
+    {
+        "scene": "curtain_safety",
+        "beat_in_scene": 1,
+        "caption": "Move your mouse to reclaim control, or double-tap Escape to stop cold.",
+        "tts": "Move your mouse to reclaim control, or double-tap Escape to stop cold.",
+        "sfx": ["stamp"],
+        "pad_before": 0.08,
+        "pad_after": 0.48,
+    },
+    # Chapter 8: Multi-Model Hub + Honest Tool + Open-Source Finale
+    {
+        "scene": "hub_honest",
+        "beat_in_scene": 0,
+        "caption": "Plug in Gemini Live, OpenAI Realtime, or local models via Ollama and UI-TARS.",
+        "tts": "Plug in Gemini Live, OpenAI Realtime, or local models via Ollama and UI-TARS.",
+        "sfx": ["bubbles", "pop"],
+        "pad_before": 0.25,
+        "pad_after": 0.22,
+    },
+    {
+        "scene": "hub_honest",
+        "beat_in_scene": 1,
+        "caption": "To be clear, it's a hackable 1,960-line codebase—not bloated enterprise software.",
+        "tts": "To be clear, it's a hackable nineteen-hundred-line codebase, not bloated enterprise software.",
+        "sfx": ["stamp"],
+        "pad_before": 0.10,
+        "pad_after": 0.45,
+    },
+    {
+        "scene": "finale",
+        "beat_in_scene": 0,
+        "caption": "Nano-Skydive is free and open source. Try the demo today.",
+        "tts": "Nano-Skydive is free and open source. Try the demo today!",
+        "sfx": ["burst", "ding"],
+        "pad_before": 0.28,
+        "pad_after": 1.45,
     },
 ]
 
 
-async def synth_tts_clips(ffmpeg_exe: str) -> list[tuple[dict, np.ndarray]]:
+async def synth_beats(ffmpeg_exe: str) -> list[tuple[dict, np.ndarray]]:
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-    results: list[tuple[dict, np.ndarray]] = []
+    out: list[tuple[dict, np.ndarray]] = []
 
-    for idx, sc in enumerate(SCENES):
-        mp3_path = BUILD_DIR / f"scene_{idx:02d}.mp3"
-        pcm_path = BUILD_DIR / f"scene_{idx:02d}.pcm"
-        comm = edge_tts.Communicate(sc["tts"], voice=VOICE, rate="+8%", pitch="+2Hz")
+    for idx, b in enumerate(BEATS):
+        mp3_path = BUILD_DIR / f"en_beat_{idx:02d}.mp3"
+        pcm_path = BUILD_DIR / f"en_beat_{idx:02d}.pcm"
+        comm = edge_tts.Communicate(b["tts"], voice=VOICE, rate="+6%", pitch="+0Hz")
         await comm.save(str(mp3_path))
-
         subprocess.run(
             [
                 ffmpeg_exe,
@@ -103,227 +270,226 @@ async def synth_tts_clips(ffmpeg_exe: str) -> list[tuple[dict, np.ndarray]]:
             stderr=subprocess.DEVNULL,
         )
         samples = np.fromfile(pcm_path, dtype=np.int16).astype(np.float32) / 32768.0
-        # Trim leading/trailing near-silence for tight startup pacing
         active = np.where(np.abs(samples) > 0.012)[0]
         if len(active) > 100:
-            start = max(0, int(active[0]) - int(0.04 * SR))
-            end = min(len(samples), int(active[-1]) + int(0.08 * SR))
-            samples = samples[start:end]
-        results.append((sc, samples))
-    return results
+            s0 = max(0, int(active[0]) - int(0.03 * SR))
+            s1 = min(len(samples), int(active[-1]) + int(0.06 * SR))
+            samples = samples[s0:s1]
+        out.append((b, samples))
+    return out
 
 
-def make_bgm_and_sfx(total_samples: int, timeline: list[dict]) -> tuple[np.ndarray, np.ndarray]:
-    """Synthesize a stereo 124-BPM startup electronic synthwave track + frame-accurate MG SFX."""
-    t = np.arange(total_samples, dtype=np.float32) / SR
+def make_storybook_bed_and_foley(total_samples: int, timeline: list[dict]) -> tuple[np.ndarray, np.ndarray]:
+    """Warm, quirky marimba/pizzicato indie explainer groove + crisp cartoon foley SFX."""
     left = np.zeros(total_samples, dtype=np.float32)
     right = np.zeros(total_samples, dtype=np.float32)
 
-    bpm = 124.0
+    bpm = 112.0
     beat_sec = 60.0 / bpm
-    step_sec = beat_sec / 4.0  # 16th-note arpeggiator
+    eighth_sec = beat_sec / 2.0
+    step_samples = int(eighth_sec * SR)
+    total_steps = int(math.ceil(total_samples / max(1, step_samples)))
 
-    # Chord progression: Am9 -> Fmaj7 -> Cmaj7 -> G6 (classic optimistic tech launch vibe)
-    chords = [
-        (55.00, [220.00, 261.63, 329.63, 392.00, 493.88]),  # Am9
-        (43.65, [174.61, 220.00, 261.63, 329.63, 440.00]),  # Fmaj7
-        (65.41, [196.00, 261.63, 329.63, 392.00, 493.88]),  # Cmaj7
-        (49.00, [196.00, 246.94, 293.66, 392.00, 440.00]),  # G6
+    # Cheerful major progression: C -> G -> Am -> F (classic warm explainer palette)
+    prog = [
+        (130.81, [261.63, 329.63, 392.00, 523.25]),  # C
+        (98.00, [246.94, 293.66, 392.00, 493.88]),   # G
+        (110.00, [220.00, 261.63, 329.63, 440.00]),  # Am
+        (87.31, [174.61, 261.63, 349.23, 440.00]),   # F
     ]
-    bar_sec = beat_sec * 4.0
+    pattern = [0, 2, 1, 3, 0, 2, 3, 1]
+    rng = np.random.default_rng(7)
 
-    # 1. Warm analog sub-bass + sidechained eighth-note pulse
-    bar_idx = (np.floor(t / bar_sec).astype(np.int32)) % len(chords)
-    bass_freqs = np.array([chords[i][0] for i in range(len(chords))], dtype=np.float32)[bar_idx]
-    phase_bass = 2.0 * np.pi * np.cumsum(bass_freqs) / SR
-    beat_phase = (t % beat_sec) / beat_sec
-    sidechain = 0.35 + 0.65 * np.clip(beat_phase * 2.2, 0.0, 1.0)
-    bass_wave = (0.68 * np.sin(phase_bass) + 0.22 * np.tanh(2.2 * np.sin(phase_bass * 2.0))) * sidechain * 0.20
-    left += bass_wave
-    right += bass_wave
-
-    # 2. Lush stereo detuned synth pad
-    for voice_i in range(3):
-        pad_freqs = np.array([chords[i][1][voice_i] for i in range(len(chords))], dtype=np.float32)[bar_idx]
-        ph_l = 2.0 * np.pi * np.cumsum(pad_freqs * (1.0 - 0.0025 * (voice_i + 1))) / SR
-        ph_r = 2.0 * np.pi * np.cumsum(pad_freqs * (1.0 + 0.0025 * (voice_i + 1))) / SR
-        left += 0.045 * np.sin(ph_l) * sidechain
-        right += 0.045 * np.sin(ph_r) * sidechain
-
-    # 3. Crisp 16th-note pluck arpeggio with stereo pan
-    total_steps = int(math.ceil((total_samples / SR) / step_sec))
-    arp_pattern = [0, 1, 2, 4, 3, 2, 1, 3]
-    step_len = int(step_sec * SR)
     for s in range(total_steps):
-        s0 = s * step_len
+        s0 = s * step_samples
         if s0 >= total_samples:
             break
-        s1 = min(total_samples, s0 + int(step_len * 1.6))
-        n = s1 - s0
-        local_t = np.arange(n, dtype=np.float32) / SR
-        c_idx = int((s * step_sec) / bar_sec) % len(chords)
-        note_freq = chords[c_idx][1][arp_pattern[s % len(arp_pattern)]] * (2.0 if s % 16 == 15 else 1.0)
-        env = np.exp(-local_t * 15.0) * (1.0 - np.exp(-local_t * 220.0))
-        pluck = (np.sin(2.0 * np.pi * note_freq * local_t) + 0.35 * np.sin(4.0 * np.pi * note_freq * local_t)) * env * 0.085
-        pan = 0.5 + 0.35 * math.sin(s * 0.7)
-        left[s0:s1] += pluck * (1.0 - pan * 0.5)
-        right[s0:s1] += pluck * (0.5 + pan * 0.5)
+        chord_idx = (s // 8) % len(prog)
+        bass_f, notes = prog[chord_idx]
 
-    # 4. Electronic kick + crisp hi-hat groove
-    total_beats = int((total_samples / SR) / beat_sec)
-    rng = np.random.default_rng(42)
-    for b in range(total_beats):
-        b0 = int(b * beat_sec * SR)
-        # Soft punchy tech kick
-        k_len = min(int(0.16 * SR), total_samples - b0)
-        if k_len > 0:
-            kt = np.arange(k_len, dtype=np.float32) / SR
-            k_freq = 46.0 + 110.0 * np.exp(-kt * 38.0)
-            k_phase = 2.0 * np.pi * np.cumsum(k_freq) / SR
-            kick = np.sin(k_phase) * np.exp(-kt * 16.0) * 0.22
-            left[b0 : b0 + k_len] += kick
-            right[b0 : b0 + k_len] += kick
-        # Off-beat crisp hat
-        h0 = b0 + int(0.5 * beat_sec * SR)
-        h_len = min(int(0.045 * SR), total_samples - h0)
-        if h_len > 0:
-            ht = np.arange(h_len, dtype=np.float32) / SR
-            noise = rng.normal(0.0, 1.0, h_len).astype(np.float32)
-            # Simple high-pass difference filter
-            hp = np.diff(noise, prepend=0.0)
-            hat = hp * np.exp(-ht * 90.0) * 0.045
-            left[h0 : h0 + h_len] += hat * 0.9
-            right[h0 : h0 + h_len] += hat * 1.1
+        # Warm wooden marimba pluck
+        s1 = min(total_samples, s0 + int(0.28 * SR))
+        lt = np.arange(s1 - s0, dtype=np.float32) / SR
+        nf = notes[pattern[s % len(pattern)]]
+        env = np.exp(-lt * 14.0) * (1.0 - np.exp(-lt * 320.0))
+        marimba = (np.sin(2.0 * np.pi * nf * lt) + 0.18 * np.sin(2.0 * np.pi * nf * 4.0 * lt) * np.exp(-lt * 35.0)) * env * 0.055
+        pan = 0.5 + 0.25 * math.sin(s * 0.9)
+        left[s0:s1] += marimba * (1.0 - 0.4 * pan)
+        right[s0:s1] += marimba * (0.6 + 0.4 * pan)
 
-    # 5. Scene-transition MG Sound Effects (Whoosh + Sub Impact + Tech Chimes)
-    sfx_l = np.zeros(total_samples, dtype=np.float32)
-    sfx_r = np.zeros(total_samples, dtype=np.float32)
+        # Gentle upright pizzicato bass on beats 0 and 4 of each bar
+        if s % 4 == 0:
+            b1 = min(total_samples, s0 + int(0.38 * SR))
+            bt = np.arange(b1 - s0, dtype=np.float32) / SR
+            b_env = np.exp(-bt * 8.5) * (1.0 - np.exp(-bt * 180.0))
+            pizz = (np.sin(2.0 * np.pi * bass_f * bt) + 0.25 * np.sin(4.0 * np.pi * bass_f * bt)) * b_env * 0.075
+            left[s0:b1] += pizz
+            right[s0:b1] += pizz
 
-    def add_whoosh_impact(at_sec: float, intensity: float = 1.0) -> None:
-        center = int(at_sec * SR)
-        w0 = max(0, center - int(0.18 * SR))
-        w1 = min(total_samples, center + int(0.32 * SR))
-        if w1 <= w0:
+        # Soft brush shaker on off-eighths
+        if s % 2 == 1:
+            h1 = min(total_samples, s0 + int(0.035 * SR))
+            ht = np.arange(h1 - s0, dtype=np.float32) / SR
+            shaker = np.diff(rng.normal(0.0, 1.0, h1 - s0).astype(np.float32), prepend=0.0) * np.exp(-ht * 110.0) * 0.014
+            left[s0:h1] += shaker
+            right[s0:h1] += shaker
+
+    # Cartoon / Storybook Foley SFX
+    fl = np.zeros(total_samples, dtype=np.float32)
+    fr = np.zeros(total_samples, dtype=np.float32)
+
+    def add_pop(at: float, pitch: float = 520.0, gain: float = 0.14) -> None:
+        i0 = max(0, int(at * SR))
+        i1 = min(total_samples, i0 + int(0.075 * SR))
+        if i1 <= i0:
             return
-        wt = (np.arange(w1 - w0, dtype=np.float32) - (center - w0)) / SR
-        # Filtered noise whoosh + sub drop
-        n_raw = rng.normal(0.0, 1.0, w1 - w0).astype(np.float32)
-        smooth = np.convolve(n_raw, np.ones(12, dtype=np.float32) / 12.0, mode="same")
-        env = np.exp(-((wt / 0.11) ** 2))
-        pan_curve = np.clip(0.5 + wt * 2.0, 0.1, 0.9)
-        sfx_l[w0:w1] += smooth * env * (1.0 - pan_curve) * 0.22 * intensity
-        sfx_r[w0:w1] += smooth * env * pan_curve * 0.22 * intensity
+        pt = np.arange(i1 - i0, dtype=np.float32) / SR
+        f_curve = pitch * (0.55 + 0.9 * (pt / 0.075))
+        sig = np.sin(2.0 * np.pi * np.cumsum(f_curve) / SR) * np.exp(-pt * 38.0) * gain
+        fl[i0:i1] += sig
+        fr[i0:i1] += sig
 
-        # Sub impact boom starting at center
-        i1 = min(total_samples, center + int(0.42 * SR))
-        if i1 > center:
-            it = np.arange(i1 - center, dtype=np.float32) / SR
-            f_drop = 38.0 + 95.0 * np.exp(-it * 20.0)
-            boom = np.sin(2.0 * np.pi * np.cumsum(f_drop) / SR) * np.exp(-it * 8.5) * 0.26 * intensity
-            sfx_l[center:i1] += boom
-            sfx_r[center:i1] += boom
-
-    def add_chime(at_sec: float, freqs: list[float], dur: float = 0.28, gain: float = 0.12) -> None:
-        c0 = int(at_sec * SR)
-        c1 = min(total_samples, c0 + int(dur * SR))
-        if c1 <= c0:
+    def add_stamp(at: float) -> None:
+        # Crisp rubber-stamp paper thud!
+        i0 = max(0, int(at * SR))
+        i1 = min(total_samples, i0 + int(0.16 * SR))
+        if i1 <= i0:
             return
-        ct = np.arange(c1 - c0, dtype=np.float32) / SR
-        sig = np.zeros_like(ct)
-        for f in freqs:
-            sig += np.sin(2.0 * np.pi * f * ct) * np.exp(-ct * 12.0)
-        sig *= (1.0 - np.exp(-ct * 250.0)) * (gain / max(1, len(freqs)))
-        sfx_l[c0:c1] += sig
-        sfx_r[c0:c1] += sig * 0.95
+        st = np.arange(i1 - i0, dtype=np.float32) / SR
+        f_drop = 62.0 + 140.0 * np.exp(-st * 45.0)
+        thud = np.sin(2.0 * np.pi * np.cumsum(f_drop) / SR) * np.exp(-st * 22.0) * 0.20
+        snap = rng.normal(0.0, 1.0, i1 - i0).astype(np.float32) * np.exp(-st * 95.0) * 0.07
+        fl[i0:i1] += thud + snap
+        fr[i0:i1] += thud + snap
 
-    for idx, sc in enumerate(timeline):
-        add_whoosh_impact(sc["start"], intensity=1.1 if idx in (0, 5) else 0.85)
-        mid = sc["start"] + (sc["end"] - sc["start"]) * 0.52
-        if sc["id"] == "hook":
-            # Odometer digital ticks as 1,960 LOC counts up
-            for k in range(12):
-                add_chime(sc["start"] + 3.8 + k * 0.065, [1320.0 + k * 70.0], dur=0.05, gain=0.06)
-            add_chime(sc["start"] + 4.65, [880.0, 1318.5, 1760.0], dur=0.35, gain=0.14)
-        elif sc["id"] == "duplex":
-            # Barge-in lightning ping
-            add_chime(mid, [1046.5, 1567.98], dur=0.25, gain=0.13)
-        elif sc["id"] == "dual_brain":
-            # System-2 Grounder radar lock-on double-ping
-            add_chime(mid + 0.3, [1174.66], dur=0.12, gain=0.12)
-            add_chime(mid + 0.44, [1760.0, 2349.32], dur=0.30, gain=0.14)
-        elif sc["id"] == "tutor_hud":
-            # Soft glass UI shimmer
-            add_chime(mid, [659.25, 987.77, 1318.5], dur=0.40, gain=0.12)
-        elif sc["id"] == "safety_code":
-            # Double-Esc alert chime
-            add_chime(sc["start"] + 2.9, [783.99], dur=0.10, gain=0.13)
-            add_chime(sc["start"] + 3.05, [587.33, 1174.66], dur=0.24, gain=0.14)
-        elif sc["id"] == "finale":
-            # Final triumphant major chord shimmer
-            add_chime(sc["end"] - 1.5, [523.25, 659.25, 783.99, 1046.5], dur=1.2, gain=0.16)
+    def add_ding(at: float) -> None:
+        i0 = max(0, int(at * SR))
+        i1 = min(total_samples, i0 + int(0.42 * SR))
+        if i1 <= i0:
+            return
+        dt = np.arange(i1 - i0, dtype=np.float32) / SR
+        bell = (np.sin(2.0 * np.pi * 1318.5 * dt) + 0.5 * np.sin(2.0 * np.pi * 1975.5 * dt)) * np.exp(-dt * 9.0) * 0.11
+        fl[i0:i1] += bell
+        fr[i0:i1] += bell
 
-    # Smooth fade-in and fade-out on BGM
-    fade_in = np.clip(t / 0.6, 0.0, 1.0)
-    fade_out = np.clip((total_samples / SR - t) / 1.1, 0.0, 1.0)
-    bgm_stereo = np.stack([left * fade_in * fade_out, right * fade_in * fade_out], axis=1)
-    sfx_stereo = np.stack([sfx_l, sfx_r], axis=1)
-    return bgm_stereo, sfx_stereo
+    def add_bubbles(at: float) -> None:
+        for k in range(5):
+            add_pop(at + k * 0.045, pitch=420.0 + k * 110.0, gain=0.09)
+
+    def add_burst(at: float) -> None:
+        add_stamp(at)
+        add_pop(at + 0.04, pitch=660.0, gain=0.13)
+        add_ding(at + 0.08)
+
+    def add_shutter(at: float) -> None:
+        for off in (0.0, 0.045):
+            i0 = max(0, int((at + off) * SR))
+            i1 = min(total_samples, i0 + int(0.03 * SR))
+            if i1 > i0:
+                ct = np.arange(i1 - i0, dtype=np.float32) / SR
+                clk = rng.normal(0.0, 1.0, i1 - i0).astype(np.float32) * np.exp(-ct * 130.0) * 0.12
+                fl[i0:i1] += clk
+                fr[i0:i1] += clk
+
+    def add_curtain(at: float) -> None:
+        i0 = max(0, int(at * SR))
+        i1 = min(total_samples, i0 + int(0.45 * SR))
+        if i1 <= i0:
+            return
+        ct = np.arange(i1 - i0, dtype=np.float32) / SR
+        raw = rng.normal(0.0, 1.0, i1 - i0).astype(np.float32)
+        sw = np.convolve(raw, np.ones(16, dtype=np.float32) / 16.0, mode="same") * np.sin(np.pi * ct / 0.45) * 0.12
+        fl[i0:i1] += sw
+        fr[i0:i1] += sw
+
+    def add_scribble(at: float) -> None:
+        for k in range(6):
+            i0 = max(0, int((at + 0.25 + k * 0.09) * SR))
+            i1 = min(total_samples, i0 + int(0.04 * SR))
+            if i1 > i0:
+                ct = np.arange(i1 - i0, dtype=np.float32) / SR
+                scr = np.diff(rng.normal(0.0, 1.0, i1 - i0).astype(np.float32), prepend=0.0) * np.exp(-ct * 80.0) * 0.06
+                fl[i0:i1] += scr
+                fr[i0:i1] += scr
+
+    for b in timeline:
+        st = b["start"]
+        mid = b["voice_start"] + (b["voice_end"] - b["voice_start"]) * 0.62
+        for tag in b["sfx"]:
+            if tag == "pop":
+                add_pop(st + 0.12)
+            elif tag == "stamp":
+                add_stamp(mid)
+            elif tag == "ding":
+                add_ding(mid + 0.1)
+            elif tag == "bubbles":
+                add_bubbles(st)
+            elif tag == "burst":
+                add_burst(st + 0.15)
+            elif tag == "shutter":
+                add_shutter(st + 0.55)
+            elif tag == "curtain":
+                add_curtain(st)
+            elif tag == "scribble":
+                add_scribble(st)
+
+    t = np.arange(total_samples, dtype=np.float32) / SR
+    fade = np.clip(t / 0.4, 0.0, 1.0) * np.clip((total_samples / SR - t) / 1.1, 0.0, 1.0)
+    return np.stack([left * fade, right * fade], axis=1), np.stack([fl, fr], axis=1)
 
 
-async def build_master_audio() -> None:
+async def main() -> None:
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-    clips = await synth_tts_clips(ffmpeg_exe)
+    beat_clips = await synth_beats(ffmpeg_exe)
 
     timeline: list[dict] = []
-    voice_chunks: list[np.ndarray] = []
-    cursor_samples = 0
+    chunks: list[np.ndarray] = []
+    cursor = 0
 
-    for sc, v_samples in clips:
-        pre = np.zeros(int(sc["pad_before"] * SR), dtype=np.float32)
-        post = np.zeros(int(sc["pad_after"] * SR), dtype=np.float32)
-        seg = np.concatenate([pre, v_samples, post])
+    for idx, (b, v_pcm) in enumerate(beat_clips):
+        pre = np.zeros(int(b["pad_before"] * SR), dtype=np.float32)
+        post = np.zeros(int(b["pad_after"] * SR), dtype=np.float32)
+        seg = np.concatenate([pre, v_pcm, post])
 
-        start_sec = cursor_samples / SR
-        voice_start_sec = (cursor_samples + len(pre)) / SR
-        voice_end_sec = (cursor_samples + len(pre) + len(v_samples)) / SR
-        cursor_samples += len(seg)
-        end_sec = cursor_samples / SR
+        start_s = cursor / SR
+        v_start_s = (cursor + len(pre)) / SR
+        v_end_s = (cursor + len(pre) + len(v_pcm)) / SR
+        cursor += len(seg)
+        end_s = cursor / SR
 
         timeline.append(
             {
-                "id": sc["id"],
-                "title": sc["title"],
-                "subtitle": sc["subtitle"],
-                "start": round(start_sec, 4),
-                "voice_start": round(voice_start_sec, 4),
-                "voice_end": round(voice_end_sec, 4),
-                "end": round(end_sec, 4),
-                "duration": round(end_sec - start_sec, 4),
+                "index": idx,
+                "scene": b["scene"],
+                "beat_in_scene": b["beat_in_scene"],
+                "caption": b["caption"],
+                "sfx": b["sfx"],
+                "start": round(start_s, 4),
+                "voice_start": round(v_start_s, 4),
+                "voice_end": round(v_end_s, 4),
+                "end": round(end_s, 4),
+                "duration": round(end_s - start_s, 4),
             }
         )
-        voice_chunks.append(seg)
+        chunks.append(seg)
 
-    voice_mono = np.concatenate(voice_chunks)
-    # Normalize voice peak cleanly
-    v_peak = float(np.max(np.abs(voice_mono))) or 1.0
-    voice_mono = (voice_mono / v_peak) * 0.88
+    voice = np.concatenate(chunks)
+    peak = float(np.max(np.abs(voice))) or 1.0
+    voice = (voice / peak) * 0.88
 
-    total_samples = len(voice_mono)
-    bgm_stereo, sfx_stereo = make_bgm_and_sfx(total_samples, timeline)
+    total_samples = len(voice)
+    bed, foley = make_storybook_bed_and_foley(total_samples, timeline)
 
-    # Smooth voice envelope follower for sidechain ducking of BGM
     win = int(0.08 * SR)
-    env = np.convolve(np.abs(voice_mono), np.ones(win, dtype=np.float32) / win, mode="same")
-    duck = 1.0 - 0.56 * np.clip(env * 4.2, 0.0, 1.0)
+    env = np.convolve(np.abs(voice), np.ones(win, dtype=np.float32) / win, mode="same")
+    duck = 1.0 - 0.52 * np.clip(env * 4.5, 0.0, 1.0)
 
     master = np.zeros((total_samples, 2), dtype=np.float32)
-    master[:, 0] = voice_mono + bgm_stereo[:, 0] * duck + sfx_stereo[:, 0]
-    master[:, 1] = voice_mono + bgm_stereo[:, 1] * duck + sfx_stereo[:, 1]
+    master[:, 0] = voice + bed[:, 0] * duck + foley[:, 0]
+    master[:, 1] = voice + bed[:, 1] * duck + foley[:, 1]
+    master = np.tanh(master * 1.06) * 0.93
 
-    # Soft limiter so zero clipping occurs
-    master = np.tanh(master * 1.08) * 0.92
     pcm16 = (np.clip(master, -1.0, 1.0) * 32767.0).astype(np.int16)
-
     wav_path = BUILD_DIR / "master_audio.wav"
     with wave.open(str(wav_path), "wb") as wf:
         wf.setnchannels(2)
@@ -331,16 +497,25 @@ async def build_master_audio() -> None:
         wf.setframerate(SR)
         wf.writeframes(pcm16.tobytes())
 
+    # Group scene time spans for easy scene progress calculation
+    scene_spans: dict[str, dict] = {}
+    for b in timeline:
+        sc = b["scene"]
+        if sc not in scene_spans:
+            scene_spans[sc] = {"start": b["start"], "end": b["end"], "beats": []}
+        scene_spans[sc]["end"] = b["end"]
+        scene_spans[sc]["beats"].append(b)
+
     meta = {
         "total_duration": round(total_samples / SR, 4),
         "sample_rate": SR,
         "wav_path": str(wav_path),
-        "scenes": timeline,
+        "beats": timeline,
+        "scenes": scene_spans,
     }
-    meta_path = BUILD_DIR / "timeline.json"
-    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps(meta, ensure_ascii=False, indent=2))
+    (BUILD_DIR / "timeline.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"Total duration: {meta['total_duration']}s across {len(timeline)} English beats")
 
 
 if __name__ == "__main__":
-    asyncio.run(build_master_audio())
+    asyncio.run(main())

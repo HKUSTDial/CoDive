@@ -1,792 +1,1152 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="UTF-8" />
-<title>Nano-Skydive Startup Launch MG Stage</title>
+<title>Nano-Skydive Hand-Drawn Storybook Stage</title>
 <style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body {
-    width: 1920px;
-    height: 1080px;
-    overflow: hidden;
-    background: #040711;
-    color: #f8fafc;
-    font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
-    -webkit-font-smoothing: antialiased;
-  }
-  .mono {
-    font-family: "Cascadia Code", "Consolas", "JetBrains Mono", monospace;
-  }
-  #stage {
-    position: relative;
-    width: 1920px;
-    height: 1080px;
-    overflow: hidden;
-    background: radial-gradient(circle at 50% 42%, #0b132b 0%, #050814 58%, #02040a 100%);
-  }
-  #bg-canvas, #fg-canvas {
-    position: absolute;
-    inset: 0;
-    width: 1920px;
-    height: 1080px;
-    pointer-events: none;
-  }
-  #bg-canvas { z-index: 1; }
-  #fg-canvas { z-index: 30; }
-
-  /* Top Startup Telemetry Bar */
-  .topbar {
-    position: absolute;
-    top: 34px;
-    left: 64px;
-    right: 64px;
-    height: 52px;
-    z-index: 25;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  .brand-pill {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 10px 20px;
-    border-radius: 999px;
-    background: rgba(15, 23, 42, 0.72);
-    border: 1px solid rgba(56, 189, 248, 0.32);
-    box-shadow: 0 0 28px rgba(56, 189, 248, 0.14);
-  }
-  .brand-dot {
-    width: 11px;
-    height: 11px;
-    border-radius: 50%;
-    background: #38bdf8;
-    box-shadow: 0 0 14px #38bdf8;
-  }
-  .brand-name {
-    font-weight: 800;
-    letter-spacing: 1.5px;
-    font-size: 17px;
-    color: #f8fafc;
-  }
-  .chapter-tag {
-    font-size: 14px;
-    color: #38bdf8;
-    padding-left: 12px;
-    border-left: 1px solid rgba(148, 163, 184, 0.28);
-    letter-spacing: 1px;
-  }
-  .telemetry-right {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-  }
-  .tele-badge {
-    padding: 8px 16px;
-    border-radius: 999px;
-    background: rgba(15, 23, 42, 0.68);
-    border: 1px solid rgba(148, 163, 184, 0.2);
-    font-size: 13px;
-    color: #94a3b8;
-    letter-spacing: 0.8px;
-  }
-  .tele-badge strong { color: #e2e8f0; }
-
-  /* Scene Containers */
-  .scene {
-    position: absolute;
-    inset: 102px 64px 118px 64px;
-    z-index: 10;
-    display: none;
-    perspective: 1400px;
-  }
-  .glass-card {
-    background: linear-gradient(145deg, rgba(15, 23, 42, 0.84), rgba(9, 14, 28, 0.92));
-    border: 1px solid rgba(148, 163, 184, 0.18);
-    border-radius: 26px;
-    box-shadow: 0 28px 70px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  }
-
-  /* Subtitle Cinema Pill */
-  .subtitle-wrap {
-    position: absolute;
-    bottom: 34px;
-    left: 0;
-    right: 0;
-    z-index: 28;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 12px;
-  }
-  .subtitle-pill {
-    padding: 13px 34px;
-    border-radius: 999px;
-    background: rgba(7, 11, 22, 0.86);
-    border: 1px solid rgba(56, 189, 248, 0.28);
-    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.6);
-    font-size: 24px;
-    font-weight: 600;
-    letter-spacing: 0.6px;
-    color: #f1f5f9;
-  }
-  .progress-track {
-    width: 560px;
-    height: 4px;
-    border-radius: 99px;
-    background: rgba(148, 163, 184, 0.18);
-    overflow: hidden;
-  }
-  .progress-fill {
-    height: 100%;
-    width: 0%;
-    background: linear-gradient(90deg, #38bdf8, #818cf8, #10b981);
-    box-shadow: 0 0 14px #38bdf8;
-  }
-
-  /* Gradient Headline Utility */
-  .grad-cyan {
-    background: linear-gradient(95deg, #ffffff 0%, #7dd3fc 45%, #818cf8 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-  }
-  .grad-emerald {
-    background: linear-gradient(95deg, #6ee7b7 0%, #38bdf8 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1920px; height: 1080px; overflow: hidden; background: #EAE2CF; }
+  canvas { display: block; width: 1920px; height: 1080px; }
 </style>
 </head>
 <body>
-<div id="stage">
-  <canvas id="bg-canvas" width="1920" height="1080"></canvas>
-
-  <!-- Top Telemetry Bar -->
-  <div class="topbar">
-    <div class="brand-pill">
-      <div class="brand-dot" id="top-dot"></div>
-      <span class="brand-name mono">NANO-SKYDIVE</span>
-      <span class="chapter-tag mono" id="chapter-label">01 // THE &lt;2,000 LOC CHALLENGE</span>
-    </div>
-    <div class="telemetry-right mono">
-      <div class="tele-badge">GRID <strong>0..1000 NORM</strong></div>
-      <div class="tele-badge">VOICE <strong>16k/24k PCM</strong></div>
-      <div class="tele-badge">SOURCE <strong>1,960 LOC · MIT</strong></div>
-    </div>
-  </div>
-
-  <!-- SCENE 1: HOOK & 1,960 LOC REVEAL -->
-  <div class="scene" id="scene-hook">
-    <!-- Closed Blackbox Card -->
-    <div id="hook-closed" class="glass-card" style="position:absolute; width:920px; left:436px; top:165px; padding:54px 64px; border-color:rgba(239,68,68,0.45); text-align:center;">
-      <div class="mono" style="display:inline-block; padding:7px 18px; border-radius:999px; background:rgba(239,68,68,0.16); color:#fca5a5; border:1px solid rgba(239,68,68,0.4); font-size:16px; font-weight:700; letter-spacing:1.5px; margin-bottom:24px;">
-        🔒 PROPRIETARY DESKTOP AGENT
-      </div>
-      <div style="font-size:66px; font-weight:900; color:#f8fafc; letter-spacing:-1px; margin-bottom:20px;">
-        惊艳，但<span style="color:#f87171;">闭源黑盒</span>
-      </div>
-      <div style="display:flex; justify-content:center; gap:22px; margin-top:28px;">
-        <div class="mono" style="padding:14px 24px; border-radius:14px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.28); color:#fecaca; font-size:20px;">💸 $200+/mo Tier Lock</div>
-        <div class="mono" style="padding:14px 24px; border-radius:14px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.28); color:#fecaca; font-size:20px;">🧱 Zero Custom Models</div>
-        <div class="mono" style="padding:14px 24px; border-radius:14px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.28); color:#fecaca; font-size:20px;">🚫 Unhackable</div>
-      </div>
-    </div>
-
-    <!-- Open-Source Nano Reveal -->
-    <div id="hook-open" style="position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center;">
-      <div class="mono" style="padding:9px 24px; border-radius:999px; background:rgba(56,189,248,0.14); border:1px solid rgba(56,189,248,0.45); color:#7dd3fc; font-size:18px; font-weight:700; letter-spacing:2px; margin-bottom:22px;">
-        ⚡ OPEN-SOURCE MINIMAL REFERENCE IMPLEMENTATION
-      </div>
-      <div class="grad-cyan" style="font-size:112px; font-weight:900; letter-spacing:-3px; line-height:1.05; margin-bottom:18px;">
-        NANO-SKYDIVE
-      </div>
-      <div style="font-size:32px; color:#cbd5e1; font-weight:500; margin-bottom:40px;">
-        用极简纯 Python，复刻实时语音 + 视觉桌面操控核心闭环
-      </div>
-      <div class="glass-card" style="display:flex; align-items:baseline; gap:26px; padding:28px 58px; border-color:rgba(56,189,248,0.45); box-shadow:0 0 65px rgba(56,189,248,0.2);">
-        <span class="mono grad-emerald" id="loc-counter" style="font-size:92px; font-weight:900; line-height:1;">0</span>
-        <div style="text-align:left;">
-          <div class="mono" style="font-size:26px; font-weight:800; color:#f8fafc;">LINES OF PYTHON</div>
-          <div class="mono" style="font-size:16px; color:#38bdf8; letter-spacing:1px;">STRICT &lt; 2,000 LOC BUDGET · MIT LICENSE</div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- SCENE 2: FULL-DUPLEX VOICE & FRAME-DIFF STREAM -->
-  <div class="scene" id="scene-duplex">
-    <div style="display:grid; grid-template-columns:1fr 1fr; gap:38px; height:100%; align-items:center;">
-      <!-- Left: Full-Duplex Audio Card -->
-      <div id="dup-left" class="glass-card" style="height:760px; padding:44px; display:flex; flex-direction:column; justify-content:space-between; border-color:rgba(99,102,241,0.38);">
-        <div>
-          <div class="mono" style="color:#818cf8; font-size:16px; font-weight:700; letter-spacing:1.5px; margin-bottom:12px;">MODULE 01 // audio.py (128 LOC)</div>
-          <div style="font-size:44px; font-weight:800; margin-bottom:12px;">全双工实时语音 &amp; 秒级打断</div>
-          <div style="font-size:21px; color:#94a3b8; line-height:1.5;">16kHz / 24kHz 原生 PCM 双向流，无需笨重 ASR→LLM→TTS 串联，边说边做。</div>
-        </div>
-        <div style="position:relative; height:340px; border-radius:20px; background:rgba(4,7,17,0.85); border:1px solid rgba(99,102,241,0.28); overflow:hidden;">
-          <canvas id="wave-canvas" width="770" height="340"></canvas>
-          <div id="barge-badge" class="mono" style="position:absolute; top:20px; right:22px; padding:8px 18px; border-radius:999px; background:rgba(16,185,129,0.2); border:1px solid #10b981; color:#6ee7b7; font-size:15px; font-weight:800;">
-            ⚡ BARGE-IN FLUSH &lt; 5ms
-          </div>
-        </div>
-        <div style="display:flex; gap:16px;" class="mono">
-          <div style="flex:1; padding:16px 20px; border-radius:16px; background:rgba(56,189,248,0.09); border:1px solid rgba(56,189,248,0.25);">
-            <div style="font-size:13px; color:#7dd3fc;">GEMINI LIVE API</div>
-            <div style="font-size:20px; font-weight:700; margin-top:4px;">Native Audio + Video</div>
-          </div>
-          <div style="flex:1; padding:16px 20px; border-radius:16px; background:rgba(129,140,248,0.09); border:1px solid rgba(129,140,248,0.25);">
-            <div style="font-size:13px; color:#a5b4fc;">OPENAI REALTIME</div>
-            <div style="font-size:20px; font-weight:700; margin-top:4px;">WebSocket Server VAD</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Right: DPI-Aware Frame-Diff Vision -->
-      <div id="dup-right" class="glass-card" style="height:760px; padding:44px; display:flex; flex-direction:column; justify-content:space-between; border-color:rgba(56,189,248,0.38);">
-        <div>
-          <div class="mono" style="color:#38bdf8; font-size:16px; font-weight:700; letter-spacing:1.5px; margin-bottom:12px;">MODULE 02 // screen.py (177 LOC)</div>
-          <div style="font-size:44px; font-weight:800; margin-bottom:12px;">高 DPI 帧差去重视觉流</div>
-          <div style="font-size:21px; color:#94a3b8; line-height:1.5;">Per-Monitor DPI v2 物理像素 1:1 对齐；64×36 极速帧差门控，静止画面 0 Token 消耗。</div>
-        </div>
-        <div id="frame-slots" style="display:flex; flex-direction:column; gap:16px;">
-          <div class="f-row" style="display:flex; align-items:center; justify-content:space-between; padding:20px 24px; border-radius:16px; background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.45);">
-            <span class="mono" style="font-size:19px; font-weight:700; color:#e0f2fe;">Frame #01 · UI Window Opened</span>
-            <span class="mono" style="padding:6px 14px; border-radius:8px; background:#0284c7; color:#fff; font-weight:700;">Δ = 21.4 → STREAM JPEG</span>
-          </div>
-          <div class="f-row" style="display:flex; align-items:center; justify-content:space-between; padding:20px 24px; border-radius:16px; background:rgba(15,23,42,0.65); border:1px solid rgba(148,163,184,0.18);">
-            <span class="mono" style="font-size:19px; color:#94a3b8;">Frame #02 · Static Desktop</span>
-            <span class="mono" style="padding:6px 14px; border-radius:8px; background:rgba(148,163,184,0.16); color:#94a3b8;">Δ = 0.2 → SKIPPED (0 Tokens)</span>
-          </div>
-          <div class="f-row" style="display:flex; align-items:center; justify-content:space-between; padding:20px 24px; border-radius:16px; background:rgba(15,23,42,0.65); border:1px solid rgba(148,163,184,0.18);">
-            <span class="mono" style="font-size:19px; color:#94a3b8;">Frame #03 · Static Desktop</span>
-            <span class="mono" style="padding:6px 14px; border-radius:8px; background:rgba(148,163,184,0.16); color:#94a3b8;">Δ = 0.1 → SKIPPED (0 Tokens)</span>
-          </div>
-          <div class="f-row" style="display:flex; align-items:center; justify-content:space-between; padding:20px 24px; border-radius:16px; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.45);">
-            <span class="mono" style="font-size:19px; font-weight:700; color:#d1fae5;">Frame #04 · Dialog Popped Up</span>
-            <span class="mono" style="padding:6px 14px; border-radius:8px; background:#059669; color:#fff; font-weight:700;">Δ = 16.8 → STREAM JPEG</span>
-          </div>
-        </div>
-        <div class="mono" style="padding:18px 24px; border-radius:16px; background:rgba(4,7,17,0.75); border:1px solid rgba(56,189,248,0.22); color:#7dd3fc; font-size:17px;">
-          CoordinateMapper: <strong>[0..1000, 0..1000]</strong> ⇄ Multi-Monitor Physical Pixels (125% / 150% / 200% DPI)
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- SCENE 3: FAST + ACCURATE DUAL-BRAIN ARCHITECTURE -->
-  <div class="scene" id="scene-dual_brain">
-    <div style="display:flex; flex-direction:column; height:100%; justify-content:space-between;">
-      <div style="text-align:center;">
-        <div class="mono" style="color:#38bdf8; font-size:17px; font-weight:700; letter-spacing:2px; margin-bottom:10px;">KILLER INNOVATION // FAST + ACCURATE ARCHITECTURE</div>
-        <div style="font-size:56px; font-weight:900;" class="grad-cyan">System 1 实时快脑 × System 2 高清准脑</div>
-      </div>
-
-      <div style="display:grid; grid-template-columns:520px 1fr 560px; gap:26px; align-items:center; height:640px;">
-        <!-- System 1 Card -->
-        <div id="db-s1" class="glass-card" style="height:560px; padding:38px; border-color:rgba(56,189,248,0.45); display:flex; flex-direction:column; justify-content:space-between;">
-          <div>
-            <div class="mono" style="display:inline-block; padding:6px 14px; border-radius:8px; background:rgba(56,189,248,0.18); color:#38bdf8; font-weight:700; font-size:15px; margin-bottom:18px;">SYSTEM 1 · FAST LIVE BRAIN</div>
-            <div style="font-size:34px; font-weight:800; margin-bottom:12px;">听懂意图 · 极速响应</div>
-            <div style="font-size:19px; color:#94a3b8; line-height:1.55;">低延迟音视频流理解上下文、即时语音回复，并输出语义目标描述：</div>
-          </div>
-          <div class="mono" style="padding:22px; border-radius:16px; background:#030610; border:1px solid rgba(56,189,248,0.3); font-size:16px; line-height:1.7; color:#e2e8f0;">
-            <div style="color:#64748b;"># Live Function Call</div>
-            <div><span style="color:#38bdf8;">click</span>(</div>
-            <div>&nbsp;&nbsp;x=<span style="color:#fbbf24;">850</span>, y=<span style="color:#fbbf24;">100</span>,</div>
-            <div>&nbsp;&nbsp;target=<span style="color:#6ee7b7;">"Settings gear icon"</span></div>
-            <div>)</div>
-          </div>
-          <div class="mono" style="color:#7dd3fc; font-size:16px;">⚡ Voice Latency: ~180ms</div>
-        </div>
-
-        <!-- Center System 2 Bridge -->
-        <div id="db-s2" class="glass-card" style="padding:32px 28px; text-align:center; border-color:rgba(16,185,129,0.5); box-shadow:0 0 50px rgba(16,185,129,0.16);">
-          <div class="mono" style="color:#34d399; font-size:14px; font-weight:800; letter-spacing:1.5px; margin-bottom:12px;">SYSTEM 2 · GROUNDER</div>
-          <div style="font-size:28px; font-weight:800; margin-bottom:12px;">按需抓 2K 原图精修</div>
-          <div style="font-size:17px; color:#94a3b8; margin-bottom:22px;">UI-TARS · Qwen2.5-VL · Ollama · Gemini</div>
-          <div class="mono" style="padding:14px; border-radius:12px; background:#030610; border:1px solid rgba(16,185,129,0.35); color:#6ee7b7; font-size:17px; font-weight:700;">
-            (850, 100) ➔ (882, 118)
-          </div>
-        </div>
-
-        <!-- Right High-Res Reticle Lock Viewport -->
-        <div id="db-target" class="glass-card" style="height:560px; padding:28px; border-color:rgba(129,140,248,0.42); position:relative; overflow:hidden; display:flex; flex-direction:column; justify-content:space-between;">
-          <div style="display:flex; align-items:center; justify-content:space-between; padding:12px 18px; border-radius:14px; background:rgba(15,23,42,0.9); border:1px solid rgba(148,163,184,0.2);">
-            <div style="display:flex; gap:8px;">
-              <span style="width:12px;height:12px;border-radius:50%;background:#ef4444;"></span>
-              <span style="width:12px;height:12px;border-radius:50%;background:#f59e0b;"></span>
-              <span style="width:12px;height:12px;border-radius:50%;background:#10b981;"></span>
-            </div>
-            <span class="mono" style="font-size:14px; color:#94a3b8;">Workspace — Settings Toolbar (2560×1600)</span>
-            <div id="gear-btn" style="width:38px; height:38px; border-radius:10px; background:rgba(56,189,248,0.18); border:1px solid rgba(56,189,248,0.55); display:flex; align-items:center; justify-content:center; font-size:20px;">⚙️</div>
-          </div>
-          <canvas id="reticle-canvas" width="502" height="390" style="border-radius:16px; background:#050914;"></canvas>
-          <div class="mono" id="lock-status" style="text-align:center; padding:10px; border-radius:10px; background:rgba(16,185,129,0.15); border:1px solid rgba(16,185,129,0.4); color:#6ee7b7; font-weight:700; font-size:16px;">
-            🎯 PIXEL-ACCURATE GROUNDING LOCKED: (882, 118)
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- SCENE 4: TUTOR OVERLAY & WDA_EXCLUDEFROMCAPTURE -->
-  <div class="scene" id="scene-tutor_hud">
-    <div id="hud-mockup" style="position:relative; width:100%; height:100%; border-radius:28px; background:#070d1c; overflow:hidden; border:3px solid #10b981; box-shadow:0 0 60px rgba(16,185,129,0.28), inset 0 0 55px rgba(16,185,129,0.18);">
-      <!-- Simulated Floating Skydive Pill -->
-      <div class="mono" style="position:absolute; top:22px; left:50%; transform:translateX(-50%); padding:10px 28px; border-radius:999px; background:rgba(15,23,42,0.92); border:1.5px solid #10b981; color:#f8fafc; font-size:16px; font-weight:700; display:flex; align-items:center; gap:12px; z-index:5;">
-        <span style="width:10px;height:10px;border-radius:50%;background:#10b981;box-shadow:0 0 10px #10b981;"></span>
-        Nano-Skydive · GUIDING (Tutor Mode) &nbsp;&nbsp;[Esc×2 Stop | F9 Pause]
-      </div>
-
-      <!-- Simulated App UI Inside Desktop -->
-      <div style="display:grid; grid-template-columns:340px 1fr; gap:28px; padding:92px 48px 44px 48px; height:100%;">
-        <div class="glass-card" style="padding:28px; background:rgba(15,23,42,0.65);">
-          <div class="mono" style="font-size:14px; color:#64748b; margin-bottom:18px;">NAVIGATION</div>
-          <div style="padding:14px 18px; border-radius:12px; color:#94a3b8; font-size:18px; margin-bottom:10px;">📊 Overview Dashboard</div>
-          <div style="padding:14px 18px; border-radius:12px; background:rgba(56,189,248,0.12); color:#e2e8f0; font-weight:700; font-size:18px; margin-bottom:10px;">⚡ Live Agent Settings</div>
-          <div style="padding:14px 18px; border-radius:12px; color:#94a3b8; font-size:18px; margin-bottom:10px;">🔑 API Providers</div>
-          <div style="padding:14px 18px; border-radius:12px; color:#94a3b8; font-size:18px;">🛡️ Security Rules</div>
-        </div>
-
-        <div class="glass-card" style="padding:38px; background:rgba(15,23,42,0.65); position:relative;">
-          <div style="font-size:32px; font-weight:800; margin-bottom:10px;">不仅能帮你点，更能画框教你点</div>
-          <div style="font-size:19px; color:#94a3b8; margin-bottom:34px;">100% 操作系统级鼠标穿透（WS_EX_TRANSPARENT），不抢焦点、不挡点击</div>
-
-          <!-- Highlighted Target Area -->
-          <div id="tutor-box" style="position:relative; padding:30px 34px; border-radius:18px; background:rgba(16,185,129,0.08); border:3px solid #10b981; box-shadow:0 0 36px rgba(16,185,129,0.22); margin-bottom:32px;">
-            <div class="mono" style="position:absolute; top:-18px; left:22px; padding:5px 16px; border-radius:8px; background:#064e3b; border:1.5px solid #10b981; color:#ecfdf5; font-size:15px; font-weight:700;">
-              highlight_box() · 第一步：找到实时语音推流开关
-            </div>
-            <div style="display:flex; align-items:center; justify-content:space-between;">
-              <div>
-                <div style="font-size:24px; font-weight:700;">Enable Full-Duplex Voice Stream</div>
-                <div style="font-size:17px; color:#94a3b8; margin-top:6px;">Stream 16kHz PCM audio &amp; live JPEG frames simultaneously</div>
-              </div>
-              <div id="tutor-toggle" style="width:88px; height:46px; border-radius:999px; background:#10b981; padding:5px; display:flex; justify-content:flex-end; align-items:center;">
-                <div style="width:36px; height:36px; border-radius:50%; background:#fff;"></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Animated Pointer Caption -->
-          <div id="tutor-ptr" style="position:absolute; right:88px; top:165px; display:flex; align-items:center; gap:12px;">
-            <span style="font-size:40px;">↙️</span>
-            <div class="mono" style="padding:10px 18px; border-radius:12px; background:#0f172a; border:2px solid #10b981; color:#6ee7b7; font-size:16px; font-weight:700; box-shadow:0 12px 30px rgba(0,0,0,0.6);">
-              point_at() · 点击右侧开关即可激活
-            </div>
-          </div>
-
-          <!-- Anti-Self-Capture Geek Callout -->
-          <div style="display:flex; gap:18px; margin-top:24px;" class="mono">
-            <div style="flex:1; padding:18px 22px; border-radius:14px; background:rgba(56,189,248,0.1); border:1px solid rgba(56,189,248,0.35); font-size:16px; color:#bae6fd;">
-              👁️ <strong>人眼可见</strong>：丝滑呼吸边框 + 教学高亮标注
-            </div>
-            <div style="flex:1; padding:18px 22px; border-radius:14px; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.35); font-size:16px; color:#a7f3d0;">
-              👻 <strong>WDA_EXCLUDEFROMCAPTURE</strong>：对 AI 截屏完全隐身，零视觉污染
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- SCENE 5: SAFETY GUARD & 8-FILE 1,960 LOC BENTO GRID -->
-  <div class="scene" id="scene-safety_code">
-    <div style="display:grid; grid-template-columns:680px 1fr; gap:36px; height:100%; align-items:center;">
-      <!-- Left: Human-in-the-Loop Safety -->
-      <div class="glass-card" style="height:770px; padding:42px; display:flex; flex-direction:column; justify-content:space-between; border-color:rgba(245,158,11,0.42);">
-        <div>
-          <div class="mono" style="color:#fbbf24; font-size:15px; font-weight:800; letter-spacing:1.5px; margin-bottom:10px;">HUMAN-IN-THE-LOOP // actor.py</div>
-          <div style="font-size:42px; font-weight:900; margin-bottom:10px;">随时接管 · 零失控风险</div>
-          <div style="font-size:19px; color:#94a3b8;">你永远拥有桌面最高控制权，AI 绝不和你抢鼠标。</div>
-        </div>
-
-        <div style="display:flex; flex-direction:column; gap:18px;">
-          <div id="safe-1" style="padding:22px 26px; border-radius:18px; background:rgba(245,158,11,0.12); border:1.5px solid rgba(245,158,11,0.5);">
-            <div class="mono" style="color:#fcd34d; font-size:15px; font-weight:800; margin-bottom:6px;">🖱️ PHYSICAL MOUSE TAKEOVER (&gt;45px)</div>
-            <div style="font-size:22px; font-weight:700;">手一动鼠标 → AI 毫秒级切入 PAUSED 让权</div>
-          </div>
-          <div id="safe-2" style="padding:22px 26px; border-radius:18px; background:rgba(239,68,68,0.13); border:1.5px solid rgba(239,68,68,0.55);">
-            <div class="mono" style="color:#fca5a5; font-size:15px; font-weight:800; margin-bottom:6px;">🛑 DOUBLE-ESC KILL SWITCH (&lt;450ms)</div>
-            <div style="font-size:22px; font-weight:700;">连按两下 Esc → 瞬间清空音频并终止会话</div>
-          </div>
-          <div id="safe-3" style="padding:22px 26px; border-radius:18px; background:rgba(56,189,248,0.11); border:1.5px solid rgba(56,189,248,0.4);">
-            <div class="mono" style="color:#7dd3fc; font-size:15px; font-weight:800; margin-bottom:6px;">🛡️ SENSITIVE GATE &amp; --dry-run</div>
-            <div style="font-size:22px; font-weight:700;">高危热键自动挂起确认 · 支持纯视觉空跑预览</div>
-          </div>
-        </div>
-
-        <div class="mono" style="padding:16px 22px; border-radius:14px; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.4); color:#6ee7b7; font-size:17px; font-weight:700; text-align:center;">
-          ✓ 9 / 9 Automated Pytest Suite Passed (0 Warnings)
-        </div>
-      </div>
-
-      <!-- Right: 8-Module 1,960 LOC Bento Grid -->
-      <div class="glass-card" style="height:770px; padding:42px; display:flex; flex-direction:column; justify-content:space-between; border-color:rgba(56,189,248,0.38);">
-        <div style="display:flex; align-items:flex-end; justify-content:space-between;">
-          <div>
-            <div class="mono" style="color:#38bdf8; font-size:15px; font-weight:800; letter-spacing:1.5px; margin-bottom:8px;">ZERO BLACKBOX ARCHITECTURE</div>
-            <div style="font-size:40px; font-weight:900;">8 个模块 · 半小时读透全部源码</div>
-          </div>
-          <div class="mono grad-emerald" style="font-size:42px; font-weight:900;">1,960 LOC</div>
-        </div>
-
-        <div id="code-bento" style="display:grid; grid-template-columns:1fr 1fr; gap:16px;" class="mono">
-          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(56,189,248,0.32);">
-            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>brain.py</span><span style="color:#38bdf8;">458</span></div>
-            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">Gemini Live · OpenAI Realtime · Demo REPL</div>
-          </div>
-          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(99,102,241,0.32);">
-            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>actor.py</span><span style="color:#818cf8;">348</span></div>
-            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">OS Input · SafetyGuard · Esc×2 &amp; Takeover</div>
-          </div>
-          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(16,185,129,0.32);">
-            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>overlay.py</span><span style="color:#34d399;">323</span></div>
-            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">Click-Through PyQt6 Aura · Tutor Arrows</div>
-          </div>
-          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(56,189,248,0.25);">
-            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>protocol.py</span><span style="color:#7dd3fc;">216</span></div>
-            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">0..1000 Tool Schemas · Config · State</div>
-          </div>
-          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(56,189,248,0.25);">
-            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>main.py</span><span style="color:#7dd3fc;">194</span></div>
-            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">CLI &amp; Qt Main-Thread + Asyncio Runtime</div>
-          </div>
-          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(56,189,248,0.25);">
-            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>screen.py</span><span style="color:#7dd3fc;">177</span></div>
-            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">DPI-Aware mss · Frame-Diff Deduplication</div>
-          </div>
-          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(99,102,241,0.25);">
-            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>audio.py</span><span style="color:#a5b4fc;">128</span></div>
-            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">Full-Duplex PortAudio · &lt;5ms Barge-In</div>
-          </div>
-          <div class="b-item" style="padding:18px 22px; border-radius:16px; background:rgba(15,23,42,0.85); border:1px solid rgba(16,185,129,0.25);">
-            <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;"><span>grounder.py</span><span style="color:#6ee7b7;">113</span></div>
-            <div style="font-size:14px;color:#94a3b8;margin-top:6px;">System-2 Hi-Res Vision Refiner (+ __init__ 3)</div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- SCENE 6: STARTUP LAUNCH FINALE & GITHUB CTA -->
-  <div class="scene" id="scene-finale">
-    <div style="height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center;">
-      <div class="mono" style="padding:8px 22px; border-radius:999px; background:rgba(16,185,129,0.15); border:1px solid rgba(16,185,129,0.5); color:#6ee7b7; font-size:17px; font-weight:800; letter-spacing:2px; margin-bottom:20px;">
-        🚀 AVAILABLE NOW · MIT OPEN SOURCE
-      </div>
-      <div class="grad-cyan" style="font-size:104px; font-weight:900; letter-spacing:-2.5px; line-height:1.06; margin-bottom:14px;">
-        🪂 NANO-SKYDIVE
-      </div>
-      <div style="font-size:30px; color:#cbd5e1; margin-bottom:36px;">
-        Your Desktop Now Listens, Sees, Guides, and Acts — in &lt; 2,000 Lines of Python.
-      </div>
-
-      <!-- Live Typing Terminal Card -->
-      <div class="glass-card mono" style="width:1040px; padding:28px 38px; text-align:left; border-color:rgba(56,189,248,0.45); margin-bottom:36px; background:rgba(3,6,15,0.92);">
-        <div style="display:flex; gap:8px; margin-bottom:16px;">
-          <span style="width:12px;height:12px;border-radius:50%;background:#ef4444;"></span>
-          <span style="width:12px;height:12px;border-radius:50%;background:#f59e0b;"></span>
-          <span style="width:12px;height:12px;border-radius:50%;background:#10b981;"></span>
-          <span style="margin-left:10px; font-size:13px; color:#64748b;">PowerShell / bash — Quickstart</span>
-        </div>
-        <div id="term-line-1" style="font-size:21px; color:#e2e8f0; margin-bottom:8px;"></div>
-        <div id="term-line-2" style="font-size:21px; color:#38bdf8; margin-bottom:8px;"></div>
-        <div id="term-line-3" style="font-size:18px; color:#34d399;"></div>
-      </div>
-
-      <!-- GitHub Star CTA Pill -->
-      <div id="gh-cta" style="display:inline-flex; align-items:center; gap:18px; padding:20px 44px; border-radius:999px; background:linear-gradient(90deg, rgba(56,189,248,0.22), rgba(99,102,241,0.25)); border:2px solid #38bdf8; box-shadow:0 0 55px rgba(56,189,248,0.32);">
-        <span style="font-size:32px;">⭐</span>
-        <span class="mono" style="font-size:30px; font-weight:800; color:#ffffff; letter-spacing:0.5px;">
-          github.com/IatomicreactorI/nano-skydive
-        </span>
-      </div>
-    </div>
-  </div>
-
-  <canvas id="fg-canvas" width="1920" height="1080"></canvas>
-
-  <!-- Bottom Cinema Subtitle & Progress -->
-  <div class="subtitle-wrap">
-    <div class="subtitle-pill" id="subtitle-text">Nano-Skydive</div>
-    <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
-  </div>
-</div>
-
+<canvas id="stage" width="1920" height="1080"></canvas>
 <script>
-  const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
-  const easeOutCubic = (x) => 1 - Math.pow(1 - clamp(x), 3);
-  const easeOutBack = (x) => {
-    const t = clamp(x);
-    const c1 = 1.70158, c3 = c1 + 1;
-    return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+const W = 1920, H = 1080;
+const INK = "#1E1C1A";
+const CREAM = "#FAF6EC";
+const PAPER = "#EAE2CF";
+const RED = "#D63834";
+const BLUE = "#2E62B8";
+const GOLD = "#F3C432";
+const GREEN = "#339A5E";
+const NAVY = "#14233C";
+const GREY = "#BFB8A6";
+const WOOD = "#CE9F66";
+
+const HAND_FONT = '"Segoe Print", "Comic Sans MS", cursive, sans-serif';
+const UI_FONT = '"Trebuchet MS", "Segoe UI", sans-serif';
+const CODE_FONT = '"Segoe Print", "Cascadia Code", Consolas, monospace';
+
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const easeOutCubic = (x) => 1 - Math.pow(1 - clamp(x), 3);
+const easeOutBack = (x) => {
+  const t = clamp(x);
+  const c1 = 1.75, c3 = c1 + 1;
+  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+};
+
+// Deterministic hash [-1, 1]
+function h1(n) {
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+  return (s - Math.floor(s)) * 2 - 1;
+}
+
+// Pre-bake warm textured parchment paper once
+const paperCanvas = document.createElement("canvas");
+paperCanvas.width = W;
+paperCanvas.height = H;
+(function bakePaper() {
+  const pctx = paperCanvas.getContext("2d");
+  const rad = pctx.createRadialGradient(W * 0.5, H * 0.46, 120, W * 0.5, H * 0.5, W * 0.72);
+  rad.addColorStop(0, "#EFE8D8");
+  rad.addColorStop(0.7, "#E7DEC9");
+  rad.addColorStop(1, "#D6CBB2");
+  pctx.fillStyle = rad;
+  pctx.fillRect(0, 0, W, H);
+
+  // Organic soft seamless watercolor paper mottling (radial gradients, zero hard edges)
+  for (let i = 0; i < 120; i++) {
+    const x = ((h1(i * 3.1) + 1) * 0.5) * W;
+    const y = ((h1(i * 7.3) + 1) * 0.5) * H;
+    const r = 90 + ((h1(i * 11.7) + 1) * 0.5) * 220;
+    const g = pctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, i % 2 === 0 ? "rgba(255,251,240,0.05)" : "rgba(175,158,128,0.042)");
+    g.addColorStop(1, "rgba(234,226,207,0)");
+    pctx.fillStyle = g;
+    pctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  // Fine paper fibers
+  for (let i = 0; i < 3500; i++) {
+    const x = ((h1(i * 1.9) + 1) * 0.5) * W;
+    const y = ((h1(i * 2.7) + 1) * 0.5) * H;
+    pctx.fillStyle = i % 3 === 0 ? "rgba(120,105,82,0.055)" : "rgba(255,255,255,0.06)";
+    pctx.fillRect(x, y, 2, 2);
+  }
+})();
+
+// Global 8-Hz line-boil seed (animating on threes @ 24fps for authentic hand-drawn life)
+let BOIL = 0;
+
+function roughLine(ctx, x1, y1, x2, y2, seed = 1, lw = 3.2, color = INK, wobble = 2.2) {
+  const dist = Math.hypot(x2 - x1, y2 - y1);
+  const steps = Math.max(3, Math.min(14, Math.round(dist / 45)));
+  for (let pass = 0; pass < 2; pass++) {
+    ctx.beginPath();
+    const sBase = seed * 97 + pass * 31 + BOIL * 13;
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps;
+      const mid = Math.sin(u * Math.PI);
+      const jx = h1(sBase + i * 3.7) * wobble * mid * (pass === 0 ? 1 : 0.7);
+      const jy = h1(sBase + i * 5.3) * wobble * mid * (pass === 0 ? 1 : 0.7);
+      const px = lerp(x1, x2, u) + jx;
+      const py = lerp(y1, y2, u) + jy;
+      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = pass === 0 ? 1.0 : 0.34;
+    ctx.lineWidth = pass === 0 ? lw : lw * 0.65;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1.0;
+}
+
+function roughRect(ctx, x, y, w, h, fill = null, r = 12, seed = 1, lw = 3.2, stroke = INK) {
+  const rr = Math.min(r, w * 0.3, h * 0.3);
+  const s = seed * 53 + BOIL * 7;
+  const pts = [
+    [x + rr, y], [x + w * 0.5, y + h1(s + 1) * 1.6], [x + w - rr, y],
+    [x + w, y + rr], [x + w + h1(s + 2) * 1.6, y + h * 0.5], [x + w, y + h - rr],
+    [x + w - rr, y + h], [x + w * 0.5, y + h + h1(s + 3) * 1.6], [x + rr, y + h],
+    [x, y + h - rr], [x + h1(s + 4) * 1.6, y + h * 0.5], [x, y + rr]
+  ];
+  const trace = (jitterScale) => {
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    ctx.lineTo(pts[1][0], pts[1][1]);
+    ctx.lineTo(pts[2][0], pts[2][1]);
+    ctx.quadraticCurveTo(x + w + h1(s + 5) * jitterScale, y, pts[3][0], pts[3][1]);
+    ctx.lineTo(pts[4][0], pts[4][1]);
+    ctx.lineTo(pts[5][0], pts[5][1]);
+    ctx.quadraticCurveTo(x + w, y + h + h1(s + 6) * jitterScale, pts[6][0], pts[6][1]);
+    ctx.lineTo(pts[7][0], pts[7][1]);
+    ctx.lineTo(pts[8][0], pts[8][1]);
+    ctx.quadraticCurveTo(x + h1(s + 7) * jitterScale, y + h, pts[9][0], pts[9][1]);
+    ctx.lineTo(pts[10][0], pts[10][1]);
+    ctx.lineTo(pts[11][0], pts[11][1]);
+    ctx.quadraticCurveTo(x, y + h1(s + 8) * jitterScale, pts[0][0], pts[0][1]);
+    ctx.closePath();
   };
-
-  // Pre-seed deterministic particles
-  const PARTICLES = Array.from({ length: 58 }, (_, i) => ({
-    x: (i * 197.3) % 1920,
-    y: (i * 131.7) % 1080,
-    vx: ((i % 7) - 3) * 14,
-    vy: -12 - (i % 5) * 9,
-    r: 1.4 + (i % 4) * 0.9,
-    hue: i % 3 === 0 ? "56,189,248" : (i % 3 === 1 ? "129,140,248" : "16,185,129"),
-  }));
-
-  window.TIMELINE = null;
-
-  function drawBackground(t, accentRgb) {
-    const c = document.getElementById("bg-canvas");
-    const ctx = c.getContext("2d");
-    ctx.clearRect(0, 0, 1920, 1080);
-
-    // Moving volumetric spotlight
-    const gx = 960 + Math.sin(t * 0.7) * 280;
-    const gy = 480 + Math.cos(t * 0.5) * 140;
-    const grad = ctx.createRadialGradient(gx, gy, 30, gx, gy, 760);
-    grad.addColorStop(0, `rgba(${accentRgb}, 0.17)`);
-    grad.addColorStop(1, "rgba(4, 7, 17, 0)");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 1920, 1080);
-
-    // Subtle cyber grid
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.055)";
-    ctx.lineWidth = 1;
-    const offset = (t * 28) % 64;
-    for (let x = -64 + offset; x < 1920; x += 64) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 1080); ctx.stroke();
-    }
-    for (let y = -64 + offset * 0.5; y < 1080; y += 64) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(1920, y); ctx.stroke();
-    }
-
-    // Floating particles
-    for (const p of PARTICLES) {
-      const px = ((p.x + p.vx * t) % 1920 + 1920) % 1920;
-      const py = ((p.y + p.vy * t) % 1080 + 1080) % 1080;
-      const alpha = 0.25 + 0.35 * Math.sin(t * 2.5 + p.x);
-      ctx.fillStyle = `rgba(${p.hue}, ${alpha.toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(px, py, p.r, 0, Math.PI * 2);
-      ctx.fill();
-    }
+  if (fill) {
+    trace(1.2);
+    ctx.fillStyle = fill;
+    ctx.fill();
   }
-
-  function drawWaveforms(t, localP) {
-    const c = document.getElementById("wave-canvas");
-    const ctx = c.getContext("2d");
-    ctx.clearRect(0, 0, 770, 340);
-
-    const interrupted = localP > 0.46;
-    const badge = document.getElementById("barge-badge");
-    badge.style.opacity = interrupted ? "1" : "0.28";
-    badge.style.transform = interrupted ? `scale(${1 + 0.06 * Math.sin(t * 14)})` : "scale(0.95)";
-
-    // AI Indigo wave (attenuates immediately after barge-in!)
-    const aiAmp = interrupted ? Math.max(2, 68 * Math.exp(-(localP - 0.46) * 18)) : 64;
-    ctx.strokeStyle = "rgba(129, 140, 248, 0.85)";
-    ctx.lineWidth = 3.2;
-    ctx.beginPath();
-    for (let x = 0; x < 770; x += 4) {
-      const env = Math.sin((x / 770) * Math.PI);
-      const y = 115 + Math.sin(x * 0.035 + t * 14) * Math.cos(x * 0.012 - t * 6) * aiAmp * env;
-      x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-    }
+  if (stroke && lw > 0) {
+    trace(1.4);
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lw;
     ctx.stroke();
-
-    // User Cyan wave (surges in at localP > 0.42)
-    const userAmp = localP > 0.40 ? 74 * easeOutCubic((localP - 0.40) * 5) : 8;
-    ctx.strokeStyle = "rgba(56, 189, 248, 0.95)";
-    ctx.lineWidth = 3.6;
-    ctx.beginPath();
-    for (let x = 0; x < 770; x += 4) {
-      const env = Math.sin((x / 770) * Math.PI);
-      const y = 235 + Math.sin(x * 0.045 - t * 17) * Math.cos(x * 0.018 + t * 9) * userAmp * env;
-      x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-
-    ctx.fillStyle = "#a5b4fc";
-    ctx.font = "600 14px Consolas, monospace";
-    ctx.fillText(interrupted ? "AI OUTPUT: FLUSHED (YIELDED TO USER)" : "AI OUTPUT: STREAMING 24kHz PCM...", 22, 34);
-    ctx.fillStyle = "#7dd3fc";
-    ctx.fillText(interrupted ? "USER MIC: LIVE VOICE BARGE-IN ACTIVE" : "USER MIC: LISTENING (16kHz PCM)", 22, 194);
-  }
-
-  function drawReticleViewport(t, localP) {
-    const c = document.getElementById("reticle-canvas");
-    const ctx = c.getContext("2d");
-    ctx.clearRect(0, 0, 502, 390);
-
-    // Draw zoomed UI grid & target button inside viewport
-    ctx.strokeStyle = "rgba(56, 189, 248, 0.09)";
-    for (let x = 0; x < 502; x += 32) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 390); ctx.stroke(); }
-    for (let y = 0; y < 390; y += 32) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(502, y); ctx.stroke(); }
-
-    // Mock dense toolbar buttons
-    const btns = [
-      { x: 130, y: 185, label: "Run" },
-      { x: 235, y: 185, label: "Debug" },
-      { x: 365, y: 145, label: "⚙️", target: true },
-    ];
-    for (const b of btns) {
-      ctx.fillStyle = b.target ? "rgba(56, 189, 248, 0.18)" : "rgba(30, 41, 59, 0.85)";
-      ctx.strokeStyle = b.target ? "rgba(56, 189, 248, 0.7)" : "rgba(148, 163, 184, 0.28)";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.roundRect(b.x - 38, b.y - 24, 76, 48, 10);
-      ctx.fill(); ctx.stroke();
-      ctx.fillStyle = "#f8fafc";
-      ctx.font = "700 18px Segoe UI, sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(b.label, b.x, b.y);
-    }
-
-    // Coarse System-1 estimate at (255, 225) snapping to exact target (365, 145)
-    const snap = easeOutCubic((localP - 0.28) * 2.6);
-    const rx = 255 + (365 - 255) * snap;
-    const ry = 225 + (145 - 225) * snap;
-
-    // Dashed coarse circle
     ctx.save();
-    ctx.setLineDash([6, 6]);
-    ctx.strokeStyle = "rgba(251, 191, 36, 0.55)";
-    ctx.lineWidth = 1.8;
-    ctx.beginPath(); ctx.arc(255, 225, 34, 0, Math.PI * 2); ctx.stroke();
+    ctx.globalAlpha = 0.3;
+    trace(2.5);
+    ctx.lineWidth = lw * 0.6;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function roughCircle(ctx, cx, cy, r, fill = null, seed = 1, lw = 3.2, stroke = INK) {
+  const segs = 20;
+  const s = seed * 71 + BOIL * 11;
+  const build = (jit) => {
+    ctx.beginPath();
+    for (let i = 0; i <= segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const dr = h1(s + (i % segs) * 2.3) * jit;
+      const px = cx + Math.cos(a) * (r + dr);
+      const py = cy + Math.sin(a) * (r + dr);
+      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  };
+  if (fill) { build(r * 0.03); ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke && lw > 0) {
+    build(r * 0.035);
+    ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke();
+    ctx.save(); ctx.globalAlpha = 0.28; build(r * 0.06); ctx.lineWidth = lw * 0.6; ctx.stroke(); ctx.restore();
+  }
+}
+
+function drawGround(ctx, y = 785) {
+  roughLine(ctx, 70, y, W - 70, y, 101, 3.2, INK, 2.5);
+  for (let i = 0; i < 18; i++) {
+    const gx = 120 + i * 98 + h1(i * 4.1) * 22;
+    const gy = y + 10 + (i % 3) * 4;
+    roughLine(ctx, gx, gy, gx + 16 + (i % 4) * 5, gy, 200 + i, 2.0, "rgba(30,28,26,0.45)", 0.8);
+  }
+}
+
+function drawSparkle(ctx, x, y, size = 14, fill = GOLD, seed = 1) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.beginPath();
+  ctx.moveTo(0, -size);
+  ctx.quadraticCurveTo(size * 0.18, -size * 0.18, size, 0);
+  ctx.quadraticCurveTo(size * 0.18, size * 0.18, 0, size);
+  ctx.quadraticCurveTo(-size * 0.18, size * 0.18, -size, 0);
+  ctx.quadraticCurveTo(-size * 0.18, -size * 0.18, 0, -size);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawStarburst(ctx, cx, cy, rOuter, rInner, points = 16, fill = GOLD, seed = 5) {
+  const s = seed * 37 + BOIL * 5;
+  ctx.beginPath();
+  for (let i = 0; i < points * 2; i++) {
+    const a = (i / (points * 2)) * Math.PI * 2;
+    const base = i % 2 === 0 ? rOuter : rInner;
+    const rad = base + h1(s + i * 1.9) * (base * 0.08);
+    const px = cx + Math.cos(a) * rad;
+    const py = cy + Math.sin(a) * rad;
+    i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 4.2;
+  ctx.lineJoin = "round";
+  ctx.stroke();
+}
+
+function drawActionLines(ctx, cx, cy, r1, r2, count = 18, seed = 9, xStretch = 1.0) {
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2 + h1(seed + i) * 0.08;
+    const a0 = r1 + (i % 2) * 14;
+    const a1 = r2 + h1(seed * 3 + i) * 22;
+    roughLine(
+      ctx,
+      cx + Math.cos(a) * a0 * xStretch,
+      cy + Math.sin(a) * a0,
+      cx + Math.cos(a) * a1 * xStretch,
+      cy + Math.sin(a) * a1,
+      seed + i,
+      2.4,
+      INK,
+      1.2
+    );
+  }
+}
+
+function drawSmokePuffs(ctx, cx, cy, prog, seed = 11) {
+  if (prog <= 0 || prog >= 1) return;
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 7) * Math.PI * 2 + 0.3;
+    const dist = 20 + prog * (85 + (i % 3) * 25);
+    const r = (1 - prog * 0.72) * (26 + (i % 2) * 10);
+    if (r > 3) {
+      roughCircle(ctx, cx + Math.cos(a) * dist, cy + Math.sin(a) * dist * 0.65, r, CREAM, seed + i, 2.5);
+    }
+  }
+}
+
+// Tilted hand-stamped banner (TOO SLOW!, OPEN SOURCE, BULLSEYE!, etc.)
+function drawStamp(ctx, cx, cy, text, bg = RED, angle = -0.06, popProg = 1.0, seed = 3, fontSize = 34) {
+  if (popProg <= 0) return;
+  const sc = easeOutBack(Math.min(1, popProg * 1.4));
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+  ctx.scale(sc, sc);
+  ctx.font = `700 ${fontSize}px ${HAND_FONT}`;
+  const tw = ctx.measureText(text).width;
+  const bw = tw + 46, bh = fontSize + 28;
+  roughRect(ctx, -bw / 2, -bh / 2, bw, bh, bg, 10, seed, 3.2, INK);
+  roughRect(ctx, -bw / 2 + 5, -bh / 2 + 5, bw - 10, bh - 10, null, 7, seed + 1, 1.5, "rgba(255,255,255,0.55)");
+  ctx.fillStyle = CREAM;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, 0, 2);
+  ctx.restore();
+}
+
+// Brand Lockup: Hand-lettered "Nano" + dark-navy badge "[Skydive]" in gold (FastMM style!)
+function drawBrandLogo(ctx, cx, cy, scale = 1.0, seed = 21) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(scale, scale);
+
+  ctx.font = `700 84px ${UI_FONT}`;
+  ctx.fillStyle = NAVY;
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  ctx.fillText("Nano", -28, 2);
+  // Subtle hand-drawn serif ticks like FastMM
+  roughLine(ctx, -238, -32, -214, -32, seed, 3.5, NAVY, 0.8);
+  roughLine(ctx, -238, 34, -214, 34, seed + 1, 3.5, NAVY, 0.8);
+
+  roughRect(ctx, -14, -48, 298, 96, NAVY, 16, seed + 2, 3.8, INK);
+  ctx.font = `700 66px ${UI_FONT}`;
+  ctx.fillStyle = GOLD;
+  ctx.textAlign = "center";
+  ctx.fillText("Skydive", 135, 3);
+  ctx.restore();
+}
+
+// Cute Round-Head Human Character
+function drawHuman(ctx, x, groundY, opts = {}) {
+  const {
+    shirt = BLUE,
+    mood = "happy", // happy | shocked | wave
+    facing = 1,
+    signText = null,
+    signColor = BLUE,
+    t = 0,
+    seed = 30,
+  } = opts;
+  const bob = Math.sin(t * 4) * 2.5;
+  const footY = groundY;
+  const bodyY = footY - 62 + bob;
+  const headY = bodyY - 48;
+
+  // Legs & shoes
+  roughLine(ctx, x - 12, bodyY + 26, x - 14, footY, seed + 1, 3.4);
+  roughLine(ctx, x + 12, bodyY + 26, x + 14, footY, seed + 2, 3.4);
+  roughLine(ctx, x - 24, footY, x - 8, footY, seed + 3, 4.2);
+  roughLine(ctx, x + 8, footY, x + 24, footY, seed + 4, 4.2);
+
+  // Arms
+  const waveY = mood === "wave" ? -28 + Math.sin(t * 10) * 12 : (mood === "shocked" ? -22 : 10);
+  roughLine(ctx, x - 22, bodyY - 8, x - 44, bodyY + (facing < 0 ? waveY : 12), seed + 5, 3.2);
+  roughLine(ctx, x + 22, bodyY - 8, x + 46, bodyY + (facing > 0 ? waveY : 12), seed + 6, 3.2);
+  roughCircle(ctx, x - 45, bodyY + (facing < 0 ? waveY : 12), 5.5, "#FCE2C4", seed + 7, 2.2);
+  roughCircle(ctx, x + 47, bodyY + (facing > 0 ? waveY : 12), 5.5, "#FCE2C4", seed + 8, 2.2);
+
+  // Tunic body
+  roughCircle(ctx, x, bodyY, 27, shirt, seed + 9, 3.2);
+
+  // Head & hair cap
+  roughCircle(ctx, x, headY, 25, "#FCE2C4", seed + 10, 3.2);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, headY - 4, 24, Math.PI * 1.08, Math.PI * 1.92);
+  ctx.fillStyle = INK;
+  ctx.fill();
+  ctx.restore();
+
+  // Rosy cheeks
+  ctx.fillStyle = "rgba(235, 120, 110, 0.55)";
+  ctx.beginPath(); ctx.arc(x - 13, headY + 5, 4.5, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + 13, headY + 5, 4.5, 0, Math.PI * 2); ctx.fill();
+
+  // Eyes & mouth
+  ctx.fillStyle = INK;
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.4;
+  if (mood === "shocked") {
+    roughCircle(ctx, x - 8, headY - 2, 4.2, CREAM, seed + 11, 2.2);
+    roughCircle(ctx, x + 8, headY - 2, 4.2, CREAM, seed + 12, 2.2);
+    ctx.beginPath(); ctx.arc(x - 8, headY - 2, 1.8, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + 8, headY - 2, 1.8, 0, Math.PI * 2); ctx.fill();
+    roughCircle(ctx, x, headY + 10, 4.5, null, seed + 13, 2.2);
+    // Sweat drop!
+    ctx.fillStyle = "#5CC8F2";
+    ctx.beginPath();
+    ctx.moveTo(x + 28, headY - 18);
+    ctx.quadraticCurveTo(x + 35, headY - 6, x + 28, headY - 3);
+    ctx.quadraticCurveTo(x + 21, headY - 6, x + 28, headY - 18);
+    ctx.fill(); ctx.stroke();
+  } else {
+    ctx.beginPath(); ctx.arc(x - 8, headY - 2, 2.8, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + 8, headY - 2, 2.8, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x, headY + 6, 7, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+  }
+
+  if (signText) {
+    const sx = x + facing * 64, sy = bodyY - 46;
+    roughLine(ctx, x + facing * 45, bodyY - 14, sx, sy + 18, seed + 14, 3.0);
+    drawStamp(ctx, sx, sy, signText, signColor, facing * 0.08, 1.0, seed + 15, 20);
+  }
+}
+
+// Star Mascot: SkyBot! (Cute yellow square retro-bot with lightning antenna, NS screen, optional parachute/wand/signs)
+function drawSkyBot(ctx, x, groundY, opts = {}) {
+  const {
+    scale = 1.0,
+    t = 0,
+    parachute = false,
+    wand = false,
+    handsUp = false,
+    wrench = false,
+    leftSign = null,
+    rightSign = null,
+    mood = "happy", // happy | focus | cheer
+    seed = 50,
+  } = opts;
+
+  ctx.save();
+  ctx.translate(x, groundY);
+  ctx.scale(scale, scale);
+
+  const bob = Math.sin(t * 5.2) * 3.0;
+  const bw = 96, bh = 88;
+  const bx = -bw / 2, by = -bh - 30 + bob;
+
+  // Parachute canopy if dropping in!
+  if (parachute) {
+    const py = by - 115;
+    roughLine(ctx, -92, py + 24, bx + 12, by + 6, seed + 1, 2.2);
+    roughLine(ctx, -32, py + 22, bx + 30, by + 4, seed + 2, 2.2);
+    roughLine(ctx, 32, py + 22, bx + bw - 30, by + 4, seed + 3, 2.2);
+    roughLine(ctx, 92, py + 24, bx + bw - 12, by + 6, seed + 4, 2.2);
+    // Striped dome
+    for (let k = 0; k < 5; k++) {
+      const a0 = Math.PI + (k / 5) * Math.PI;
+      const a1 = Math.PI + ((k + 1) / 5) * Math.PI;
+      ctx.beginPath();
+      ctx.moveTo(0, py - 58);
+      ctx.arc(0, py + 24, 98, a0, a1);
+      ctx.closePath();
+      ctx.fillStyle = k % 2 === 0 ? RED : CREAM;
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 3.0;
+      ctx.stroke();
+    }
+  }
+
+  // Little legs & boots
+  roughLine(ctx, -20, by + bh, -20, 0, seed + 5, 4.0);
+  roughLine(ctx, 20, by + bh, 20, 0, seed + 6, 4.0);
+  roughRect(ctx, -34, -10, 22, 11, NAVY, 4, seed + 7, 2.8);
+  roughRect(ctx, 12, -10, 22, 11, NAVY, 4, seed + 8, 2.8);
+
+  // Arms
+  const armY = by + 42;
+  if (handsUp || mood === "cheer") {
+    const wave = Math.sin(t * 11) * 7;
+    roughLine(ctx, bx, armY, bx - 34, by - 8 + wave, seed + 9, 3.6);
+    roughLine(ctx, bx + bw, armY, bx + bw + 34, by - 8 - wave, seed + 10, 3.6);
+    roughCircle(ctx, bx - 36, by - 10 + wave, 7, GOLD, seed + 11, 2.6);
+    roughCircle(ctx, bx + bw + 36, by - 10 - wave, 7, GOLD, seed + 12, 2.6);
+  } else {
+    roughLine(ctx, bx, armY, bx - 36, armY - (leftSign || wand || wrench ? 18 : -10), seed + 9, 3.6);
+    roughLine(ctx, bx + bw, armY, bx + bw + 36, armY - (rightSign ? 18 : -10), seed + 10, 3.6);
+    roughCircle(ctx, bx - 38, armY - (leftSign || wand || wrench ? 19 : -11), 7, GOLD, seed + 11, 2.6);
+    roughCircle(ctx, bx + bw + 38, armY - (rightSign ? 19 : -11), 7, GOLD, seed + 12, 2.6);
+  }
+
+  if (wand) {
+    roughLine(ctx, bx - 38, armY - 19, bx - 88, armY - 62, seed + 20, 5.0, GOLD);
+    roughLine(ctx, bx - 38, armY - 19, bx - 88, armY - 62, seed + 21, 2.2, INK);
+  }
+  if (wrench) {
+    roughLine(ctx, bx - 38, armY - 19, bx - 72, armY - 68, seed + 22, 6.0, GREY);
+    roughCircle(ctx, bx - 76, armY - 74, 12, PAPER, seed + 23, 3.2);
+  }
+  if (leftSign) {
+    roughLine(ctx, bx - 38, armY - 19, bx - 52, by - 22, seed + 24, 3.0);
+    drawStamp(ctx, bx - 72, by - 42, leftSign.text, leftSign.bg || BLUE, -0.14, 1.0, seed + 25, 20);
+  }
+  if (rightSign) {
+    roughLine(ctx, bx + bw + 38, armY - 19, bx + bw + 52, by - 22, seed + 26, 3.0);
+    drawStamp(ctx, bx + bw + 72, by - 42, rightSign.text, rightSign.bg || RED, 0.14, 1.0, seed + 27, 20);
+  }
+
+  // Antenna with red lightning bolt tip!
+  roughLine(ctx, 0, by, 0, by - 22, seed + 13, 3.4);
+  ctx.beginPath();
+  ctx.moveTo(-5, by - 36); ctx.lineTo(7, by - 36); ctx.lineTo(1, by - 27);
+  ctx.lineTo(9, by - 27); ctx.lineTo(-4, by - 15); ctx.lineTo(-1, by - 25); ctx.lineTo(-8, by - 25);
+  ctx.closePath();
+  ctx.fillStyle = RED; ctx.fill();
+  ctx.strokeStyle = INK; ctx.lineWidth = 2.2; ctx.stroke();
+
+  // Main golden body
+  roughRect(ctx, bx, by, bw, bh, GOLD, 16, seed + 14, 3.8);
+
+  // Chest badge [NS]
+  roughRect(ctx, -26, by + 56, 52, 23, NAVY, 6, seed + 15, 2.4);
+  ctx.font = `700 15px ${UI_FONT}`;
+  ctx.fillStyle = GOLD;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("NS", 0, by + 68);
+
+  // Rosy cheeks & cute face
+  ctx.fillStyle = "rgba(225, 95, 85, 0.55)";
+  ctx.beginPath(); ctx.arc(-26, by + 38, 6, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(26, by + 38, 6, 0, Math.PI * 2); ctx.fill();
+
+  ctx.fillStyle = INK;
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.8;
+  if (mood === "focus") {
+    roughCircle(ctx, -15, by + 28, 7, CREAM, seed + 16, 2.4);
+    roughCircle(ctx, 15, by + 28, 7, CREAM, seed + 17, 2.4);
+    ctx.beginPath(); ctx.arc(-15, by + 28, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(15, by + 28, 3, 0, Math.PI * 2); ctx.fill();
+    roughCircle(ctx, 0, by + 44, 4.5, RED, seed + 18, 2.0);
+  } else {
+    ctx.beginPath(); ctx.arc(-15, by + 28, 4.2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(15, by + 28, 4.2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(0, by + 34, 9, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+// Bottom Rounded Cream Caption Box (exact FastMM layout)
+function drawCaptionBox(ctx, text) {
+  if (!text) return;
+  ctx.save();
+  ctx.font = `600 26px ${UI_FONT}`;
+  const tw = ctx.measureText(text).width;
+  const bw = tw + 56, bh = 54;
+  const bx = (W - bw) / 2, by = 948;
+  roughRect(ctx, bx, by, bw, bh, CREAM, 11, 901, 2.5, INK);
+  ctx.fillStyle = INK;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, W / 2, by + bh / 2 + 1);
+  ctx.restore();
+}
+
+// Bubble Pop Wipe Transition between chapters
+function drawBubbleWipe(ctx, p) {
+  // p in 0..1, peaks at 0.5
+  const strength = Math.sin(clamp(p) * Math.PI);
+  if (strength <= 0.01) return;
+  for (let i = 0; i < 24; i++) {
+    const cx = ((i * 233 + 90) % (W + 160)) - 80;
+    const cy = ((i * 157 + 60) % (H + 120)) - 60;
+    const r = strength * (145 + (i % 4) * 55);
+    roughCircle(ctx, cx, cy, r, CREAM, 700 + i, 3.4, INK);
+  }
+}
+
+// Red Stage Curtains for Chapter 7 (Safety & Dry-Run Stage!)
+function drawStageCurtains(ctx, openProg) {
+  // openProg: 0 = fully closed, 1 = pulled neatly to sides framing wooden stage
+  // Wooden floor planks
+  ctx.fillStyle = WOOD;
+  ctx.fillRect(0, 775, W, H - 775);
+  roughLine(ctx, 0, 775, W, 775, 810, 3.5, INK);
+  for (let k = 1; k < 10; k++) {
+    roughLine(ctx, k * 200, 775, k * 200 - 35, H, 820 + k, 2.0, "rgba(30,28,26,0.35)");
+  }
+
+  const sideW = lerp(W * 0.51, 145, easeOutCubic(openProg));
+  // Left & right wavy curtains
+  for (const dir of [-1, 1]) {
+    const xEdge = dir === -1 ? sideW : W - sideW;
+    const xOuter = dir === -1 ? 0 : W;
+    ctx.beginPath();
+    ctx.moveTo(xOuter, 58);
+    ctx.lineTo(xEdge, 58);
+    for (let y = 58; y <= 795; y += 36) {
+      const wave = Math.sin(y * 0.045) * 11 * dir;
+      ctx.lineTo(xEdge + wave, y);
+    }
+    ctx.lineTo(xOuter, 795);
+    ctx.closePath();
+    ctx.fillStyle = "#C9322D";
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    // Curtain vertical folds
+    const folds = Math.max(2, Math.round(sideW / 70));
+    for (let f = 1; f < folds; f++) {
+      const fx = dir === -1 ? (sideW * f) / folds : W - (sideW * f) / folds;
+      roughLine(ctx, fx, 70, fx + Math.sin(f) * 8, 785, 850 + f, 2.0, "rgba(90,15,12,0.45)");
+    }
+  }
+  // Top crimson pelmet valance
+  roughRect(ctx, -10, -8, W + 20, 76, "#961E1B", 8, 880, 3.6, INK);
+}
+
+// ==================== CHAPTER RENDERERS ====================
+
+function renderOldBot(ctx, t, beatIdx, beatP, sceneP) {
+  drawGround(ctx, 785);
+
+  // Desk & PC Monitor at center
+  roughRect(ctx, 780, 625, 360, 160, "#C9A66B", 6, 11, 3.4); // wooden desk
+  roughRect(ctx, 845, 420, 230, 165, NAVY, 12, 12, 3.6);     // monitor frame
+  roughRect(ctx, 860, 435, 200, 130, "#F5EFE0", 6, 13, 2.2); // screen
+  roughRect(ctx, 938, 585, 44, 40, GREY, 4, 14, 3.0);        // stand
+
+  // Tiny Settings button inside screen (moves away on beat 2!)
+  const shiftX = beatIdx >= 2 ? easeOutCubic(beatP * 2.2) * 88 : 0;
+  roughRect(ctx, 900 + shiftX, 475, 72, 34, BLUE, 7, 15, 2.4);
+  ctx.font = `700 15px ${UI_FONT}`;
+  ctx.fillStyle = CREAM; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText("⚙️ Set", 936 + shiftX, 492);
+
+  // Left Human asking AI
+  drawHuman(ctx, 560, 785, {
+    shirt: BLUE,
+    mood: beatIdx >= 2 ? "shocked" : "happy",
+    facing: 1,
+    t,
+  });
+  if (beatIdx === 0) {
+    drawStamp(ctx, 615, 555, '"Click Settings!"', CREAM, -0.05, easeOutBack(beatP * 2));
+    // Redraw text in dark ink on cream bubble
+    roughRect(ctx, 515, 528, 205, 52, CREAM, 12, 19, 2.8);
+    ctx.font = `700 22px ${HAND_FONT}`; ctx.fillStyle = INK;
+    ctx.fillText('"Click Settings!"', 617, 555);
+  }
+
+  // Right Clunky Tin-Can Old Bot
+  const bx = 1330, by = 635;
+  roughLine(ctx, bx - 18, by + 110, bx - 18, 785, 31, 3.5);
+  roughLine(ctx, bx + 18, by + 110, bx + 18, 785, 32, 3.5);
+  roughRect(ctx, bx - 52, by, 104, 110, GREY, 10, 33, 3.5);
+  roughRect(ctx, bx - 36, by - 58, 72, 58, GREY, 8, 34, 3.5);
+  roughCircle(ctx, bx - 14, by - 30, 7, CREAM, 35, 2.4);
+  roughCircle(ctx, bx + 14, by - 30, 7, CREAM, 36, 2.4);
+  ctx.font = `700 16px ${UI_FONT}`; ctx.fillStyle = INK;
+  ctx.fillText("OLD BOT", bx, by + 58);
+
+  if (beatIdx === 1) {
+    // Camera flash & spinning hourglass!
+    roughRect(ctx, bx - 130, by + 10, 58, 42, "#333", 6, 37, 2.8);
+    roughCircle(ctx, bx - 101, by + 31, 12, GOLD, 38, 2.4);
+    if (beatP < 0.35) {
+      drawStarburst(ctx, bx - 145, by + 15, 36, 14, 10, "#FFF", 39);
+    }
+    // Cloud mail envelope flying up
+    const cy = lerp(520, 290, easeOutCubic(beatP));
+    roughCircle(ctx, 1190, 240, 54, CREAM, 40, 3.0);
+    ctx.font = `700 18px ${HAND_FONT}`; ctx.fillStyle = INK;
+    ctx.fillText("☁️ Cloud... ⏳", 1190, 242);
+    roughRect(ctx, 1165, cy, 52, 34, GOLD, 5, 41, 2.4);
+  }
+
+  if (beatIdx >= 2) {
+    // Pokey stick arm clicks the WRONG old spot (918, 492) and misses!
+    roughLine(ctx, bx - 52, by + 35, 912, 495, 42, 3.8, INK);
+    roughLine(ctx, 896, 480, 926, 510, 43, 4.2, RED);
+    roughLine(ctx, 926, 480, 896, 510, 44, 4.2, RED);
+    drawStamp(ctx, 1280, 330, "TOO SLOW!", RED, 0.08, easeOutBack(beatP * 2.0), 45, 38);
+    drawStamp(ctx, 680, 350, "MISSED!", RED, -0.09, easeOutBack((beatP - 0.18) * 2.2), 46, 34);
+  }
+}
+
+function renderVelvetRope(ctx, t, beatIdx, beatP) {
+  drawGround(ctx, 785);
+
+  // Shiny VIP Kiosk Booth at center (like FastMM's Fruit Stand / Exchange!)
+  const kx = 810, ky = 430, kw = 340, kh = 355;
+  roughRect(ctx, kx, ky + 145, kw, 210, "#D9AE73", 8, 60, 3.6); // wooden booth counter
+  roughLine(ctx, kx + 24, ky + 65, kx + 24, ky + 145, 61, 4.5);
+  roughLine(ctx, kx + kw - 24, ky + 65, kx + kw - 24, ky + 145, 62, 4.5);
+
+  // Red & cream striped awning
+  roughRect(ctx, kx - 18, ky, kw + 36, 56, RED, 10, 63, 3.6);
+  for (let i = 0; i < 6; i++) {
+    roughRect(ctx, kx - 10 + i * 60, ky + 54, 54, 34, i % 2 === 0 ? RED : CREAM, 12, 64 + i, 2.8);
+  }
+  ctx.font = `700 26px ${UI_FONT}`; ctx.fillStyle = CREAM; ctx.textAlign = "center";
+  ctx.fillText("VIP DESKTOP AI", kx + kw / 2, ky + 30);
+  drawSparkle(ctx, kx - 42, ky + 14, 15, GOLD, 71);
+  drawSparkle(ctx, kx + kw + 42, ky + 24, 13, GOLD, 72);
+
+  // Eager human walking up on left
+  const hx = beatIdx === 0 ? lerp(380, 560, easeOutCubic(beatP)) : 560;
+  drawHuman(ctx, hx, 785, {
+    shirt: GOLD,
+    mood: beatIdx >= 1 ? "shocked" : "happy",
+    facing: 1,
+    t,
+  });
+
+  if (beatIdx >= 1) {
+    // Velvet rope stanchions + giant brass padlock!
+    roughLine(ctx, 705, 635, 705, 785, 75, 5.0, NAVY);
+    roughLine(ctx, 1245, 635, 1245, 785, 76, 5.0, NAVY);
+    ctx.beginPath();
+    ctx.moveTo(705, 660);
+    ctx.quadraticCurveTo(975, 735, 1245, 660);
+    ctx.strokeStyle = RED; ctx.lineWidth = 9; ctx.stroke();
+    ctx.strokeStyle = INK; ctx.lineWidth = 2.5; ctx.stroke();
+
+    // Padlock at center
+    ctx.beginPath();
+    ctx.arc(980, 610, 26, Math.PI, 0);
+    ctx.lineWidth = 8; ctx.strokeStyle = INK; ctx.stroke();
+    roughRect(ctx, 946, 610, 68, 56, GOLD, 10, 77, 3.6);
+    roughCircle(ctx, 980, 636, 7, INK, 78, 2.0);
+  }
+
+  if (beatIdx >= 2) {
+    drawStamp(ctx, 980, 285, "CLOSED BLACKBOX", NAVY, -0.04, easeOutBack(beatP * 2.2), 80, 36);
+    drawStamp(ctx, 560, 370, "$200 / MONTH", RED, -0.10, easeOutBack((beatP - 0.12) * 2.2), 81, 32);
+    drawStamp(ctx, 1390, 390, "ONE VENDOR ONLY", BLUE, 0.09, easeOutBack((beatP - 0.24) * 2.2), 82, 30);
+  }
+}
+
+function renderHeroReveal(ctx, t, beatIdx, beatP) {
+  if (beatIdx === 0 && beatP < 0.55) {
+    const sc = easeOutBack(beatP * 2.2);
+    ctx.save();
+    ctx.translate(W / 2, 420);
+    ctx.scale(sc * 1.18, sc);
+    drawStarburst(ctx, 0, 0, 310, 185, 16, GOLD, 91);
+    ctx.restore();
+  } else {
+    drawActionLines(ctx, W / 2 + 10, 420, 215, 310, 18, 92, 1.48);
+  }
+
+  drawSparkle(ctx, 470, 285, 16, GOLD, 93);
+  drawSparkle(ctx, 1450, 315, 14, GOLD, 94);
+  drawSparkle(ctx, 510, 565, 11, GOLD, 95);
+
+  const logoSc = beatIdx === 0 ? easeOutBack(beatP * 1.8) : 1.0;
+  drawBrandLogo(ctx, W / 2 - 20, 420, logoSc * 1.15, 96);
+
+  if (beatIdx >= 1) {
+    // Red hand-lettered script tagline underneath
+    ctx.font = `700 36px ${HAND_FONT}`;
+    ctx.fillStyle = RED;
+    ctx.textAlign = "center";
+    ctx.fillText("real-time voice + vision, in 1,960 lines of Python", W / 2, 548);
+
+    // Cute SkyBot parachutes in and lands with smoke puffs behind it!
+    const dropY = lerp(240, 770, easeOutCubic(Math.min(1, beatP * 1.7)));
+    const landed = beatP > 0.58;
+    if (landed) {
+      drawSmokePuffs(ctx, 1460, 755, (beatP - 0.58) * 2.8, 99);
+    }
+    drawSkyBot(ctx, 1460, dropY, {
+      scale: 1.08,
+      t,
+      parachute: !landed,
+      mood: "cheer",
+    });
+  }
+}
+
+function renderLiveSpeed(ctx, t, beatIdx, beatP) {
+  drawBrandLogo(ctx, 215, 72, 0.38, 110);
+  drawGround(ctx, 795);
+
+  // Human on left speaking live voice waves to SkyBot at center
+  drawHuman(ctx, 350, 795, {
+    shirt: BLUE,
+    mood: beatIdx >= 1 ? "wave" : "happy",
+    facing: 1,
+    t,
+  });
+
+  // Animated sound wave arcs
+  for (let w = 0; w < 4; w++) {
+    const r = 45 + w * 32 + ((t * 65) % 32);
+    ctx.beginPath();
+    ctx.arc(410, 650, r, -0.45, 0.45);
+    ctx.strokeStyle = beatIdx >= 1 ? RED : BLUE;
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+  }
+  ctx.font = `700 24px ${HAND_FONT}`;
+  ctx.fillStyle = beatIdx >= 1 ? RED : BLUE;
+  ctx.textAlign = "left";
+  ctx.fillText(beatIdx >= 1 ? '"Wait—open VS Code instead!"' : '"Open Chrome and search..."', 420, 545);
+
+  drawSkyBot(ctx, 880, 795, {
+    scale: 1.15,
+    t,
+    mood: beatIdx >= 1 ? "focus" : "happy",
+    leftSign: { text: "16kHz MIC", bg: BLUE },
+    rightSign: { text: beatIdx >= 1 ? "FLUSHED!" : "ACTING!", bg: beatIdx >= 1 ? GREEN : RED },
+  });
+
+  // Stopwatch (<5ms) + Blinking Human Eye (100ms) on right — direct FastMM homage!
+  if (beatIdx >= 1) {
+    const swX = 1280, swY = 470;
+    roughRect(ctx, swX - 16, swY - 102, 32, 16, INK, 4, 115, 2.5);
+    roughCircle(ctx, swX, swY, 78, CREAM, 116, 3.6);
+    const handA = -Math.PI * 0.5 + 0.35;
+    roughLine(ctx, swX, swY, swX + Math.cos(handA) * 56, swY + Math.sin(handA) * 56, 117, 3.6, RED);
+    roughCircle(ctx, swX, swY, 5, INK, 118, 2.0);
+    ctx.font = `700 26px ${HAND_FONT}`; ctx.fillStyle = INK; ctx.textAlign = "center";
+    ctx.fillText("< 5 milliseconds", swX, swY + 112);
+    ctx.font = `700 20px ${HAND_FONT}`; ctx.fillStyle = RED;
+    ctx.fillText("0.005 seconds", swX, swY + 142);
+  }
+
+  if (beatIdx >= 2) {
+    // Blinking eye comparison
+    const ex = 1585, ey = 470;
+    const blink = Math.abs(Math.sin(t * 3.2)) < 0.18;
+    ctx.save();
+    ctx.translate(ex, ey);
+    ctx.beginPath();
+    ctx.moveTo(-70, 0);
+    ctx.quadraticCurveTo(0, blink ? -6 : -52, 70, 0);
+    ctx.quadraticCurveTo(0, blink ? 6 : 52, -70, 0);
+    ctx.fillStyle = blink ? "#F5D5B8" : CREAM;
+    ctx.fill();
+    ctx.strokeStyle = INK; ctx.lineWidth = 3.5; ctx.stroke();
+    if (!blink) {
+      roughCircle(ctx, 0, 0, 24, "#6B4423", 121, 2.5);
+      roughCircle(ctx, 0, 0, 10, INK, 122, 1.5);
+      roughCircle(ctx, -6, -6, 4, "#FFF", 123, 0);
+    }
+    ctx.restore();
+    ctx.font = `600 22px ${HAND_FONT}`; ctx.fillStyle = INK; ctx.textAlign = "center";
+    ctx.fillText("a blink: 100 ms", ex, ey + 82);
+
+    drawStamp(ctx, 1430, 285, "20× FASTER!", RED, -0.05, easeOutBack(beatP * 2.2), 125, 36);
+  }
+
+  if (beatIdx >= 3) {
+    // Frame-diff badge at bottom right
+    drawStamp(ctx, 1430, 705, "STATIC SCREEN = 0 TOKENS", GREEN, 0.03, easeOutBack(beatP * 2.2), 128, 26);
+  }
+}
+
+function renderDualBrain(ctx, t, beatIdx, beatP) {
+  drawBrandLogo(ctx, 215, 72, 0.38, 140);
+
+  // Large Hand-Drawn Desktop Window on Left
+  const wx = 150, wy = 195, ww = 820, wh = 530;
+  roughRect(ctx, wx, wy, ww, wh, CREAM, 14, 141, 3.8);
+  roughLine(ctx, wx, wy + 56, wx + ww, wy + 56, 142, 3.0);
+  roughCircle(ctx, wx + 28, wy + 28, 8, RED, 143, 2.0);
+  roughCircle(ctx, wx + 54, wy + 28, 8, GOLD, 144, 2.0);
+  roughCircle(ctx, wx + 80, wy + 28, 8, GREEN, 145, 2.0);
+  ctx.font = `700 20px ${UI_FONT}`; ctx.fillStyle = INK; ctx.textAlign = "left";
+  ctx.fillText("Desktop App — 2560 × 1600 High-DPI", wx + 115, wy + 34);
+
+  // Mock content lines + tiny target Gear button at top-right of window
+  for (let r = 0; r < 5; r++) {
+    roughLine(ctx, wx + 48, wy + 135 + r * 68, wx + 520 - (r % 2) * 120, wy + 135 + r * 68, 150 + r, 3.0, GREY);
+  }
+  const gx = wx + ww - 84, gy = wy + 118;
+  roughRect(ctx, gx - 26, gy - 26, 52, 52, "#E0ECFF", 10, 156, 3.0, BLUE);
+  ctx.font = `700 26px ${UI_FONT}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText("⚙️", gx, gy + 1);
+
+  // Coarse dashed circle vs 2K Grounded bullseye!
+  const snap = beatIdx === 0 ? 0 : (beatIdx === 1 ? easeOutCubic(beatP) : 1.0);
+  const cx = lerp(gx - 95, gx, snap);
+  const cy = lerp(gy + 78, gy, snap);
+
+  ctx.save();
+  ctx.setLineDash([8, 8]);
+  ctx.strokeStyle = RED; ctx.lineWidth = 3.0;
+  ctx.beginPath(); ctx.arc(gx - 95, gy + 78, 38, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+  if (beatIdx === 0) {
+    drawStamp(ctx, gx - 110, gy + 155, "LOW-RES DRIFT?", RED, -0.06, easeOutBack(beatP * 2), 158, 24);
+  }
+
+  if (beatIdx >= 1) {
+    // Crisp sniper crosshair snapping onto tiny gear!
+    const col = snap > 0.9 ? GREEN : BLUE;
+    roughCircle(ctx, cx, cy, 34, null, 160, 3.6, col);
+    roughLine(ctx, cx - 48, cy, cx - 14, cy, 161, 3.4, col);
+    roughLine(ctx, cx + 14, cy, cx + 48, cy, 162, 3.4, col);
+    roughLine(ctx, cx, cy - 48, cx, cy - 14, 163, 3.4, col);
+    roughLine(ctx, cx, cy + 14, cx, cy + 48, 164, 3.4, col);
+  }
+
+  // Right Side: SkyBot orchestrating System 1 + System 2 cards
+  drawSkyBot(ctx, 1420, 775, {
+    scale: 1.15,
+    t,
+    leftSign: { text: "SYS 1: LIVE VOICE", bg: BLUE },
+    rightSign: { text: "SYS 2: 2K SNIPER", bg: GREEN },
+  });
+
+  roughRect(ctx, 1110, 225, 640, 175, CREAM, 14, 166, 3.2);
+  ctx.font = `700 24px ${HAND_FONT}`; ctx.fillStyle = BLUE; ctx.textAlign = "left";
+  ctx.fillText("1. Fast Brain: Gemini Live / OpenAI Realtime", 1140, 272);
+  ctx.font = `600 21px ${HAND_FONT}`; ctx.fillStyle = INK;
+  ctx.fillText('   click(target="Settings gear", x=850, y=100)', 1140, 315);
+  ctx.fillStyle = GREEN;
+  ctx.fillText("2. 2K Grounder: UI-TARS / Qwen-VL → (882, 118)!", 1140, 360);
+
+  if (beatIdx >= 2) {
+    // Expanding green click ripples on the gear + BULLSEYE stamp!
+    const rp = (t * 1.6) % 1;
+    roughCircle(ctx, gx, gy, 18 + rp * 56, null, 168, 3.0, GREEN);
+    drawStamp(ctx, 730, 560, "PIXEL BULLSEYE!", GREEN, -0.07, easeOutBack(beatP * 2.2), 169, 36);
+  }
+}
+
+function renderNotebookTutor(ctx, t, beatIdx, beatP) {
+  // Lined School Notebook Page on Left (exact tribute to FastMM's strategy.py notebook!)
+  const nx = 130, ny = 155, nw = 960, nh = 640;
+  ctx.save();
+  ctx.rotate(-0.012);
+  roughRect(ctx, nx, ny, nw, nh, "#FCF9F0", 10, 180, 3.8);
+  // Red vertical margin line + blue ruled horizontal lines
+  roughLine(ctx, nx + 95, ny + 4, nx + 95, ny + nh - 4, 181, 2.2, "rgba(214,56,52,0.55)", 0.8);
+  for (let l = 1; l <= 9; l++) {
+    const ly = ny + 64 * l;
+    roughLine(ctx, nx + 6, ly, nx + nw - 6, ly, 182 + l, 1.6, "rgba(46,98,184,0.22)", 0.6);
+  }
+
+  ctx.font = `600 22px ${CODE_FONT}`;
+  ctx.fillStyle = "#8C8575"; ctx.textAlign = "left";
+  ctx.fillText("overlay.py  (Tutor & Guidance Mode)", nx + 118, ny + 44);
+
+  const lines = [
+    { txt: "def guide_user(actor):", col: INK },
+    { txt: '    actor.highlight_box(220, 200, 780, 760)', col: GREEN },
+    { txt: '    actor.point_at(880, 120, "Click here!")', col: BLUE },
+    { txt: "    # Win32 WDA_EXCLUDEFROMCAPTURE = 0x11", col: RED },
+  ];
+  const totalChars = lines.reduce((a, b) => a + b.txt.length, 0);
+  const progChars = beatIdx === 0 ? Math.floor(clamp(beatP * 1.35) * totalChars) : totalChars;
+  let rem = progChars;
+  lines.forEach((ln, idx) => {
+    if (rem <= 0) return;
+    const shown = ln.txt.slice(0, rem);
+    rem -= ln.txt.length;
+    ctx.font = `700 27px ${CODE_FONT}`;
+    ctx.fillStyle = ln.col;
+    ctx.fillText(shown, nx + 118, ny + 112 + idx * 64);
+  });
+
+  if (beatIdx >= 1) {
+    // Glowing green tutor highlight box & bouncing pointer arrow drawn right on the page!
+    roughRect(ctx, nx + 125, ny + 395, 760, 195, "rgba(51,154,94,0.10)", 14, 195, 4.0, GREEN);
+    drawStamp(ctx, nx + 310, ny + 392, "CLICK-THROUGH HUD", GREEN, -0.03, 1.0, 196, 22);
+    const bounce = Math.abs(Math.sin(t * 6)) * 16;
+    ctx.font = `700 25px ${HAND_FONT}`; ctx.fillStyle = INK;
+    ctx.fillText("↙️  Bouncing Tutor Arrow (mouse passes right through!)", nx + 165 + bounce, ny + 495 - bounce * 0.4);
+  }
+  ctx.restore();
+
+  // SkyBot on Right with Teaching Pointer Wand!
+  drawSkyBot(ctx, 1480, 775, { scale: 1.18, t, wand: true, mood: "happy" });
+
+  if (beatIdx >= 2) {
+    // Cute Ghost Camera Viewfinder showing AI screenshots don't see the HUD ink!
+    roughRect(ctx, 1190, 190, 580, 230, CREAM, 14, 197, 3.4);
+    ctx.font = `700 24px ${HAND_FONT}`; ctx.fillStyle = NAVY; ctx.textAlign = "center";
+    ctx.fillText("📷 What AI Screenshot Sees:", 1480, 235);
+    roughRect(ctx, 1230, 262, 500, 105, "#FFF", 10, 198, 2.4, GREY);
+    ctx.font = `600 20px ${HAND_FONT}`; ctx.fillStyle = GREEN;
+    ctx.fillText("👻 Clean screen — zero HUD clutter!", 1480, 315);
+    drawStamp(ctx, 1480, 445, "INVISIBLE TO CAPTURE", BLUE, 0.05, easeOutBack(beatP * 2.2), 199, 26);
+  }
+}
+
+function renderCurtainSafety(ctx, t, beatIdx, beatP) {
+  const openP = beatIdx === 0 ? clamp((beatP - 0.14) * 2.2) : 1.0;
+
+  // Stage contents behind curtains
+  roughRect(ctx, W / 2 - 235, 112, 470, 66, CREAM, 10, 211, 3.2);
+  ctx.font = `700 32px ${UI_FONT}`; ctx.fillStyle = RED; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText("DRY-RUN & SAFETY", W / 2, 146);
+
+  if (beatIdx === 0) {
+    // Rehearsal mode: SkyBot popping harmless soap-bubble ripples (--dry-run)
+    drawSkyBot(ctx, W / 2, 775, { scale: 1.15, t, mood: "happy" });
+    for (let i = 0; i < 3; i++) {
+      const bx = 540 + i * 420;
+      const by = 390 + (i % 2) * 55;
+      roughCircle(ctx, bx, by, 52 + Math.sin(t * 4 + i) * 6, "rgba(46,98,184,0.12)", 215 + i, 3.0, BLUE);
+      roughCircle(ctx, bx, by, 24, null, 220 + i, 2.2, BLUE);
+    }
+    ctx.font = `700 28px ${HAND_FONT}`; ctx.fillStyle = BLUE;
+    ctx.fillText("nano-skydive --dry-run   (visual ripples only, 0 real clicks!)", W / 2, 265);
+  } else {
+    // Split Stage: Left = Mouse Takeover -> Hands Up! | Right = Esc x 2 -> Instant Brake!
+    roughLine(ctx, W / 2, 220, W / 2, 755, 225, 3.0, INK);
+
+    // Left: Human nudges physical mouse -> SkyBot yields hands-up!
+    roughRect(ctx, 355, 455, 90, 130, CREAM, 42, 226, 3.6);
+    roughLine(ctx, 400, 455, 400, 505, 227, 2.8);
+    drawActionLines(ctx, 400, 520, 75, 102, 10, 228);
+    ctx.font = `700 25px ${HAND_FONT}`; ctx.fillStyle = INK;
+    ctx.fillText("Move physical mouse (>45px)", 520, 310);
+    drawSkyBot(ctx, 640, 775, { scale: 0.98, t, handsUp: true, mood: "focus" });
+    drawStamp(ctx, 640, 485, "PAUSED · YOUR TURN!", GOLD, -0.06, easeOutBack(beatP * 2.2), 229, 26);
+    // Redraw dark ink text on gold stamp for high contrast
+    ctx.save(); ctx.translate(640, 485); ctx.rotate(-0.06);
+    ctx.font = `700 26px ${HAND_FONT}`; ctx.fillStyle = INK; ctx.fillText("PAUSED · YOUR TURN!", 0, 2);
     ctx.restore();
 
-    // Active Grounder Reticle
-    const locked = snap > 0.96;
-    const col = locked ? "16, 185, 129" : "56, 189, 248";
-    ctx.strokeStyle = `rgba(${col}, 0.95)`;
-    ctx.lineWidth = 2.6;
-    ctx.beginPath(); ctx.arc(rx, ry, 24 - 6 * snap, 0, Math.PI * 2); ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(rx - 34, ry); ctx.lineTo(rx - 10, ry);
-    ctx.moveTo(rx + 10, ry); ctx.lineTo(rx + 34, ry);
-    ctx.moveTo(rx, ry - 34); ctx.lineTo(rx, ry - 10);
-    ctx.moveTo(rx, ry + 10); ctx.lineTo(rx, ry + 34);
-    ctx.stroke();
+    // Right: Double-Esc Keycaps!
+    roughRect(ctx, 1180, 420, 120, 110, CREAM, 14, 231, 3.8);
+    roughRect(ctx, 1335, 420, 120, 110, CREAM, 14, 232, 3.8);
+    ctx.font = `700 34px ${UI_FONT}`; ctx.fillStyle = INK;
+    ctx.fillText("Esc", 1240, 475);
+    ctx.fillText("Esc", 1395, 475);
+    ctx.font = `700 25px ${HAND_FONT}`;
+    ctx.fillText("Double-tap Escape (< 450 ms)", 1320, 310);
+    drawStamp(ctx, 1320, 625, "INSTANT KILL SWITCH", RED, 0.05, easeOutBack((beatP - 0.12) * 2.2), 234, 30);
+  }
 
-    // Click ripples once locked
-    if (localP > 0.66) {
-      const rp = ((localP - 0.66) * 2.4) % 1;
-      ctx.strokeStyle = `rgba(16, 185, 129, ${(1 - rp).toFixed(3)})`;
-      ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(365, 145, 12 + rp * 58, 0, Math.PI * 2); ctx.stroke();
+  drawStageCurtains(ctx, openP);
+  if (beatIdx === 0 && beatP < 0.22) {
+    drawSmokePuffs(ctx, W / 2, 520, beatP * 4.5, 239);
+  }
+}
+
+function renderHubHonest(ctx, t, beatIdx, beatP) {
+  if (beatIdx === 0) {
+    // Hub-and-Spoke Mini Awnings (exact tribute to FastMM's 7-exchange hub!)
+    const botX = W / 2, botY = 795;
+    const hubs = [
+      { x: 260, y: 460, name: "Gemini Live", col: BLUE },
+      { x: 460, y: 270, name: "OpenAI Realtime", col: RED },
+      { x: 780, y: 190, name: "Ollama (Local)", col: GREEN },
+      { x: 1140, y: 190, name: "Qwen2.5-VL", col: BLUE },
+      { x: 1460, y: 270, name: "UI-TARS", col: RED },
+      { x: 1660, y: 460, name: "OpenRouter", col: GREEN },
+    ];
+    hubs.forEach((h, i) => {
+      const p = easeOutBack((beatP * 1.5) - i * 0.11);
+      if (p <= 0) return;
+      // Curved hand-drawn wire from SkyBot to booth
+      ctx.beginPath();
+      ctx.moveTo(botX, 585);
+      ctx.quadraticCurveTo(lerp(botX, h.x, 0.35), 555, h.x, h.y + 52);
+      ctx.strokeStyle = NAVY; ctx.lineWidth = 3.0; ctx.stroke();
+
+      ctx.save();
+      ctx.translate(h.x, h.y);
+      ctx.scale(p, p);
+      roughRect(ctx, -96, -34, 192, 84, CREAM, 8, 250 + i, 3.2);
+      for (let s = 0; s < 4; s++) {
+        roughRect(ctx, -96 + s * 48, -48, 48, 24, s % 2 === 0 ? h.col : CREAM, 8, 260 + s, 2.4);
+      }
+      ctx.font = `700 21px ${UI_FONT}`; ctx.fillStyle = INK; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(h.name, 0, 14);
+      ctx.restore();
+    });
+    drawSkyBot(ctx, botX, botY, { scale: 1.12, t, mood: "cheer" });
+  } else {
+    // Honest Note: Clean 1,960-line tool ✓ vs 50,000-line Bloatware ✗ (tribute to FastMM's wrench + crossed-out money printer!)
+    drawGround(ctx, 785);
+    drawSkyBot(ctx, 390, 785, { scale: 1.12, t, wrench: true, mood: "happy" });
+    ctx.font = `700 32px ${HAND_FONT}`; ctx.fillStyle = GREEN; ctx.textAlign = "center";
+    ctx.fillText("1,960 lines · 8 files  ✓", 390, 445);
+
+    // Balance scale in middle: Speed + Clarity
+    roughLine(ctx, 975, 470, 975, 785, 270, 5.0, WOOD);
+    roughLine(ctx, 895, 785, 1055, 785, 271, 5.0, INK);
+    roughLine(ctx, 785, 495, 1165, 495, 272, 4.2, INK);
+    roughRect(ctx, 740, 535, 110, 52, BLUE, 8, 273, 3.0);
+    roughRect(ctx, 1100, 535, 115, 52, GREEN, 8, 274, 3.0);
+    ctx.font = `700 20px ${UI_FONT}`; ctx.fillStyle = CREAM; ctx.textAlign = "center";
+    ctx.fillText("FAST", 795, 562);
+    ctx.fillText("HACKABLE", 1157, 562);
+    ctx.font = `700 27px ${HAND_FONT}`; ctx.fillStyle = RED;
+    ctx.fillText("Read it all in 30 mins!", 975, 405);
+
+    // Crossed-out 50k-LOC Bloatware Box on Right
+    roughRect(ctx, 1390, 380, 250, 280, GREY, 12, 276, 3.6);
+    ctx.font = `700 24px ${UI_FONT}`; ctx.fillStyle = INK;
+    ctx.fillText("50,000 LOC", 1515, 485);
+    ctx.fillText("BLOATWARE", 1515, 525);
+    roughLine(ctx, 1365, 360, 1665, 680, 277, 8.0, RED);
+    roughLine(ctx, 1665, 360, 1365, 680, 278, 8.0, RED);
+  }
+}
+
+function renderFinale(ctx, t, beatIdx, beatP) {
+  // Top-center Logo + OPEN SOURCE & FREE stamps (exact FastMM finale layout!)
+  drawBrandLogo(ctx, W / 2 - 20, 275, 1.18, 301);
+  drawStamp(ctx, 455, 205, "OPEN SOURCE", GREEN, -0.09, easeOutBack(beatP * 3.0), 302, 30);
+  drawStamp(ctx, 1465, 210, "FREE · MIT", BLUE, 0.08, easeOutBack((beatP - 0.08) * 3.0), 303, 30);
+  drawSparkle(ctx, 430, 340, 14, GOLD, 304);
+  drawSparkle(ctx, 1490, 340, 14, GOLD, 305);
+
+  // Dark Navy Hand-Drawn Terminal Pill typing out quickstart command
+  const termW = 790, termH = 84;
+  roughRect(ctx, (W - termW) / 2, 445, termW, termH, "#1A1917", 14, 306, 3.8, INK);
+  const cmd = '$ pip install -e . && nano-skydive --demo';
+  const shown = cmd.slice(0, Math.floor(clamp(beatP * 2.2) * cmd.length));
+  ctx.font = `700 28px ${CODE_FONT}`;
+  ctx.fillStyle = GOLD;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(shown, (W - termW) / 2 + 34, 488);
+
+  // Bold Red Hand-Outlined Tagline + Cheering SkyBot + GitHub URL!
+  if (beatP > 0.32) {
+    const tp = easeOutBack((beatP - 0.32) * 2.2);
+    ctx.save();
+    ctx.translate(W / 2 - 75, 695);
+    ctx.scale(tp, tp);
+    ctx.font = `900 50px ${HAND_FONT}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = INK;
+    ctx.strokeText("Real-time computer use, zero blackbox", 0, 0);
+    ctx.fillStyle = RED;
+    ctx.fillText("Real-time computer use, zero blackbox", 0, 0);
+    ctx.restore();
+
+    drawSmokePuffs(ctx, 1650, 730, (beatP - 0.32) * 2.8, 310);
+    drawSkyBot(ctx, 1650, 745, { scale: 0.92, t, mood: "cheer" });
+
+    ctx.font = `700 26px ${CODE_FONT}`;
+    ctx.fillStyle = NAVY;
+    ctx.textAlign = "center";
+    ctx.fillText("github.com/IatomicreactorI/nano-skydive", W / 2, 835);
+  }
+}
+
+// ==================== MASTER FRAME ENTRYPOINT ====================
+
+window.TIMELINE = null;
+const WIPE_SCENES = new Set(["velvet_rope", "hero_reveal", "dual_brain", "hub_honest", "finale"]);
+
+window.setTime = function(t) {
+  const tl = window.TIMELINE;
+  if (!tl) return;
+  BOIL = Math.floor(t * 8);
+
+  const canvas = document.getElementById("stage");
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(paperCanvas, 0, 0);
+
+  const beats = tl.beats;
+  let active = beats[beats.length - 1];
+  for (let i = 0; i < beats.length; i++) {
+    if (t < beats[i].end || i === beats.length - 1) {
+      active = beats[i];
+      break;
     }
   }
 
-  window.setTime = function(t) {
-    const tl = window.TIMELINE;
-    if (!tl) return;
-    const total = tl.total_duration;
-    document.getElementById("progress-fill").style.width = `${(clamp(t / total) * 100).toFixed(2)}%`;
+  const scSpan = tl.scenes[active.scene];
+  const beatP = clamp((t - active.start) / Math.max(0.01, active.duration));
+  const sceneP = clamp((t - scSpan.start) / Math.max(0.01, scSpan.end - scSpan.start));
 
-    let active = tl.scenes[tl.scenes.length - 1];
-    let idx = tl.scenes.length - 1;
-    for (let i = 0; i < tl.scenes.length; i++) {
-      if (t < tl.scenes[i].end || i === tl.scenes.length - 1) {
-        active = tl.scenes[i];
-        idx = i;
-        break;
-      }
-    }
+  switch (active.scene) {
+    case "old_bot":        renderOldBot(ctx, t, active.beat_in_scene, beatP, sceneP); break;
+    case "velvet_rope":    renderVelvetRope(ctx, t, active.beat_in_scene, beatP, sceneP); break;
+    case "hero_reveal":    renderHeroReveal(ctx, t, active.beat_in_scene, beatP, sceneP); break;
+    case "live_speed":     renderLiveSpeed(ctx, t, active.beat_in_scene, beatP, sceneP); break;
+    case "dual_brain":     renderDualBrain(ctx, t, active.beat_in_scene, beatP, sceneP); break;
+    case "notebook_tutor": renderNotebookTutor(ctx, t, active.beat_in_scene, beatP, sceneP); break;
+    case "curtain_safety": renderCurtainSafety(ctx, t, active.beat_in_scene, beatP, sceneP); break;
+    case "hub_honest":     renderHubHonest(ctx, t, active.beat_in_scene, beatP, sceneP); break;
+    case "finale":         renderFinale(ctx, t, active.beat_in_scene, beatP, sceneP); break;
+  }
 
-    const localT = Math.max(0, t - active.start);
-    const localP = clamp(localT / Math.max(0.01, active.duration));
+  // Draw Bubble Pop Wipe right across chapter boundaries
+  const sinceSceneStart = t - scSpan.start;
+  const untilSceneEnd = scSpan.end - t;
+  if (WIPE_SCENES.has(active.scene) && sinceSceneStart < 0.34) {
+    drawBubbleWipe(ctx, 0.5 + (sinceSceneStart / 0.34) * 0.5);
+  } else if (untilSceneEnd < 0.32 && active.scene !== "finale" && active.scene !== "notebook_tutor") {
+    drawBubbleWipe(ctx, (1 - untilSceneEnd / 0.32) * 0.5);
+  }
 
-    // Update top chapter & subtitle
-    document.getElementById("chapter-label").textContent = `0${idx + 1} // ${active.title}`;
-    document.getElementById("subtitle-text").textContent = active.subtitle;
-
-    const accents = ["56,189,248", "99,102,241", "16,185,129", "16,185,129", "245,158,11", "56,189,248"];
-    drawBackground(t, accents[idx] || "56,189,248");
-
-    // Hide all scenes, show active with smooth entrance/exit
-    for (const sc of tl.scenes) {
-      const el = document.getElementById(`scene-${sc.id}`);
-      if (!el) continue;
-      if (sc.id === active.id) {
-        el.style.display = "block";
-        const enter = easeOutCubic(localT / 0.45);
-        const exit = clamp((active.end - t) / 0.28);
-        const vis = Math.min(enter, exit);
-        el.style.opacity = vis.toFixed(3);
-        el.style.transform = `scale(${(0.96 + 0.04 * vis).toFixed(4)}) translateY(${((1 - enter) * 24).toFixed(1)}px)`;
-      } else {
-        el.style.display = "none";
-      }
-    }
-
-    // Scene-specific MG choreography
-    const fg = document.getElementById("fg-canvas");
-    const fctx = fg.getContext("2d");
-    fctx.clearRect(0, 0, 1920, 1080);
-
-    if (active.id === "hook") {
-      const closedEl = document.getElementById("hook-closed");
-      const openEl = document.getElementById("hook-open");
-      if (localP < 0.44) {
-        const p = easeOutBack(localP / 0.22);
-        const fade = clamp((0.44 - localP) / 0.08);
-        closedEl.style.display = "block";
-        openEl.style.display = "none";
-        closedEl.style.opacity = Math.min(1, p * fade).toFixed(3);
-        closedEl.style.transform = `scale(${(0.88 + 0.12 * p).toFixed(3)}) rotateX(${((1 - p) * 14).toFixed(1)}deg)`;
-      } else {
-        closedEl.style.display = "none";
-        openEl.style.display = "flex";
-        const p = easeOutBack((localP - 0.44) / 0.22);
-        openEl.style.opacity = clamp((localP - 0.44) / 0.12).toFixed(3);
-        openEl.style.transform = `scale(${(0.86 + 0.14 * p).toFixed(3)})`;
-        const countP = easeOutCubic((localP - 0.48) / 0.34);
-        document.getElementById("loc-counter").textContent = Math.round(1960 * countP).toLocaleString();
-      }
-    } else if (active.id === "duplex") {
-      drawWaveforms(t, localP);
-      const rows = document.querySelectorAll("#frame-slots .f-row");
-      rows.forEach((r, i) => {
-        const rp = easeOutCubic((localP - 0.08 - i * 0.14) * 4);
-        r.style.opacity = rp.toFixed(3);
-        r.style.transform = `translateX(${((1 - rp) * 36).toFixed(1)}px)`;
-      });
-    } else if (active.id === "dual_brain") {
-      drawReticleViewport(t, localP);
-      const s2 = document.getElementById("db-s2");
-      const pulse = 1 + 0.03 * Math.sin(t * 7);
-      s2.style.transform = `scale(${pulse.toFixed(4)})`;
-    } else if (active.id === "tutor_hud") {
-      const box = document.getElementById("tutor-box");
-      const ptr = document.getElementById("tutor-ptr");
-      const bp = easeOutBack((localP - 0.12) * 3.2);
-      box.style.opacity = clamp((localP - 0.12) * 4).toFixed(3);
-      box.style.transform = `scale(${(0.92 + 0.08 * bp).toFixed(3)})`;
-      const bounce = Math.abs(Math.sin(t * 5.5)) * 12;
-      ptr.style.opacity = clamp((localP - 0.32) * 4).toFixed(3);
-      ptr.style.transform = `translate(${bounce.toFixed(1)}px, ${(-bounce).toFixed(1)}px)`;
-    } else if (active.id === "safety_code") {
-      const items = document.querySelectorAll("#code-bento .b-item");
-      items.forEach((el, i) => {
-        const ip = easeOutCubic((localP - 0.06 - i * 0.06) * 4.5);
-        el.style.opacity = ip.toFixed(3);
-        el.style.transform = `translateY(${((1 - ip) * 24).toFixed(1)}px)`;
-      });
-    } else if (active.id === "finale") {
-      const cmd1 = "$ git clone https://github.com/IatomicreactorI/nano-skydive";
-      const cmd2 = "$ nano-skydive --provider gemini";
-      const cmd3 = "✓ [Nano-Skydive] Live voice + vision active (1,960 LOC · <5ms barge-in)";
-      const n1 = Math.floor(clamp(localP / 0.32) * cmd1.length);
-      const n2 = Math.floor(clamp((localP - 0.34) / 0.24) * cmd2.length);
-      document.getElementById("term-line-1").textContent = cmd1.slice(0, n1);
-      document.getElementById("term-line-2").textContent = n2 > 0 ? cmd2.slice(0, n2) : "";
-      document.getElementById("term-line-3").textContent = localP > 0.62 ? cmd3 : "";
-      const cta = document.getElementById("gh-cta");
-      const s = 1 + 0.035 * Math.sin(t * 6);
-      cta.style.transform = `scale(${s.toFixed(4)})`;
-    }
-  };
+  drawCaptionBox(ctx, active.caption);
+};
 </script>
 </body>
 </html>
