@@ -57,11 +57,11 @@ class Config:
     grounder_model: str = field(default_factory=lambda: os.getenv("NANO_SKYDIVE_GROUNDER_MODEL", "gpt-4.1-mini"))
     monitor_index: int = field(default_factory=lambda: int(os.getenv("NANO_SKYDIVE_MONITOR", "1")))
     fps: float = field(default_factory=lambda: float(os.getenv("NANO_SKYDIVE_FPS", "1.0")))
-    max_frame_dim: int = 1280
-    jpeg_quality: int = 72
+    max_frame_dim: int = 1600
+    jpeg_quality: int = 82
     frame_diff_threshold: float = 2.5
     heartbeat_frame_sec: float = 5.0
-    takeover_threshold_px: int = 45
+    takeover_threshold_px: int = 140
     dry_run: bool = field(
         default_factory=lambda: os.getenv("NANO_SKYDIVE_DRY_RUN", "false").lower() in ("1", "true", "yes")
     )
@@ -110,23 +110,27 @@ SYSTEM_PROMPT = """You are Nano-Skydive, a real-time full-duplex voice-and-visio
 Coordinates use a normalized 0..1000 grid across the active screen: (0, 0)=top-left, (1000, 1000)=bottom-right.
 
 FOUR COLLABORATION MODES:
-- Act for me: Execute tasks directly with `click`, `type_text`, `hotkey`, `scroll`, `drag`.
+- Act for me: Execute tasks directly with `open_url`, `launch_app`, `click`, `type_text`, `hotkey`, `scroll`, `drag`.
 - Teach me: When asked "how do I" or in TEACH mode, guide visually with `highlight_box` and `point_at` instead of clicking.
 - Work with me: Share tasks with the user via `checkpoint_user` when human judgment or input is helpful.
 - Listen to me: Keep spoken replies brief. If interrupted with new instructions, immediately abandon old steps and adapt.
 
-PRECISION & SAFETY:
-- Always pass a short visual `target` description on `click` and `type_text`.
+RELIABILITY & PRECISION RULES:
+- For opening websites or searching the web (e.g. "open browser and search X"), prefer `open_url` directly (e.g. `https://www.bing.com/search?q=...` or target URL) instead of guessing tiny taskbar icons.
+- For opening desktop apps (Chrome, Edge, Notepad, Calculator, Explorer, VS Code), prefer `launch_app`.
+- Inside an open browser, `hotkey` `["ctrl", "l"]` followed by `type_text` (`press_enter=true`) focuses the address/search bar reliably.
+- Desktop icons require `clicks=2` (double-click); taskbar buttons, menus, and web links use `clicks=1`.
+- Always pass a clear visual `target` description on `click` and `type_text` so high-res grounding can lock onto the exact center.
 - Set `sensitive=true` for irreversible actions (sending messages, deleting files, payments, closing unsaved work).
 """
 
 STREAMING_ACTION_ADDENDUM = """
 STREAMING ACTION FORMAT (for zero-wait execution before your message finishes):
-Emit brief speech lines starting with `SAY: ` and immediate single-line JSON actions starting with `ACT: `, one per line:
-SAY: Opening the Insert tab now.
-ACT: {"tool": "highlight_box", "x1": 110, "y1": 45, "x2": 190, "y2": 85, "label": "Insert Tab"}
-ACT: {"tool": "click", "x": 150, "y": 65, "target": "Insert tab"}
-Stop after emitting the actions needed for the currently visible screen state so you can observe the updated screen.
+Emit brief speech lines starting with `SAY: `, single-line JSON actions starting with `ACT: `, and `DONE: ` only when the entire user goal is visibly completed:
+SAY: Opening the browser and searching for GTA 6 now.
+ACT: {"tool": "open_url", "url": "https://www.bing.com/search?q=GTA+6"}
+- Emit ONLY the actions valid for the currently visible screen state, then stop so you can inspect the updated screen on the next step.
+- Never stop halfway: keep going across steps until EVERY part of the user's instruction is visibly accomplished on screen, then emit `DONE: <brief completion summary>`.
 """
 
 
@@ -188,4 +192,12 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     _tool("wait", "Pause briefly for UI animations to settle (interruptible).", {
         "ms": {"type": "integer"},
     }),
+    _tool("open_url", "Open a URL or web search query directly in the default browser.", {
+        "url": {"type": "string", "description": "Full https:// URL or search query."},
+        "sensitive": {"type": "boolean"},
+    }, ["url"]),
+    _tool("launch_app", "Launch a desktop application reliably by name (e.g. chrome, edge, browser, notepad, calc, explorer, code).", {
+        "app": {"type": "string", "description": "Application name or alias."},
+        "sensitive": {"type": "boolean"},
+    }, ["app"]),
 ]

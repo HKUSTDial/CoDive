@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 from google import genai
@@ -62,33 +63,50 @@ def parse_grounded_xy(text: str) -> Optional[tuple[float, float]]:
 
 
 class VisualGrounder:
-    """Optional high-resolution System-2 coordinate refiner with honest failure/fallback reporting."""
+    """Optional high-resolution System-2 coordinate refiner (full-frame or zero-extra-key `crop_zoom`)."""
 
     def __init__(self, config: Config, streamer: ScreenStreamer) -> None:
         self.mode = (config.grounder or "none").lower().strip()
         self.strict = config.grounder_strict
-        self.base_url = config.grounder_base_url.rstrip("/")
+        self.provider = config.provider.lower().strip()
+        if self.mode == "crop_zoom":
+            custom_g_url = os.getenv("NANO_SKYDIVE_GROUNDER_BASE_URL", "").strip()
+            custom_g_model = os.getenv("NANO_SKYDIVE_GROUNDER_MODEL", "").strip()
+            self.base_url = (custom_g_url or config.openai_base_url).rstrip("/")
+            self.model = custom_g_model or (config.gemini_text_model if self.provider == "gemini" else config.openai_model)
+        else:
+            self.base_url = config.grounder_base_url.rstrip("/")
+            self.model = config.grounder_model
         self.api_key = config.grounder_api_key or config.openai_api_key or config.gemini_api_key
-        self.model = config.grounder_model
         self.gemini_key = config.gemini_api_key
         self.streamer = streamer
 
     @property
     def enabled(self) -> bool:
-        return self.mode in ("openai_compat", "gemini")
+        return self.mode in ("crop_zoom", "openai_compat", "gemini")
 
     async def refine(self, target: str, fallback_x: float, fallback_y: float) -> GroundingResult:
         if not self.enabled or not target.strip():
             return GroundingResult("skipped", fallback_x, fallback_y)
         try:
-            frame = self.streamer.capture_high_res()
-            if self.mode == "gemini":
-                coords = await self._query_gemini(frame.jpeg_bytes, target)
+            if self.mode == "crop_zoom":
+                jpg, x0, y0, x1, y1 = self.streamer.capture_crop_zoom(fallback_x, fallback_y, half_span=180.0)
+                use_gemini = self.provider == "gemini" and bool(self.gemini_key)
+                local_xy = await (self._query_gemini(jpg, target) if use_gemini else self._query_openai_compat(jpg, target))
+                if local_xy is not None:
+                    gx = round(x0 + (local_xy[0] / 1000.0) * (x1 - x0), 1)
+                    gy = round(y0 + (local_xy[1] / 1000.0) * (y1 - y0), 1)
+                    return GroundingResult("grounded", gx, gy)
+                reason = f"Target {target!r} not resolved in crop_zoom window"
             else:
-                coords = await self._query_openai_compat(frame.jpeg_bytes, target)
-            if coords is not None:
-                return GroundingResult("grounded", coords[0], coords[1])
-            reason = f"Target {target!r} not resolved by grounder"
+                frame = self.streamer.capture_high_res()
+                if self.mode == "gemini":
+                    coords = await self._query_gemini(frame.jpeg_bytes, target)
+                else:
+                    coords = await self._query_openai_compat(frame.jpeg_bytes, target)
+                if coords is not None:
+                    return GroundingResult("grounded", coords[0], coords[1])
+                reason = f"Target {target!r} not resolved by grounder"
         except httpx.TimeoutException:
             reason = "Grounder timed out"
         except Exception as exc:
@@ -117,7 +135,7 @@ class VisualGrounder:
         }
         if "deepseek" in self.model.lower():
             payload["thinking"] = {"type": "disabled"}
-        async with httpx.AsyncClient(timeout=3.5) as client:
+        async with httpx.AsyncClient(timeout=5.5) as client:
             resp = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=payload)
             resp.raise_for_status()
             content = resp.json()["choices"][0]["message"]["content"]

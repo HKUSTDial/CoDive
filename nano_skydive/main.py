@@ -48,7 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--text-only", action="store_true", help="Mute AI voice output and disable mic audio.")
     p.add_argument("--no-overlay", action="store_true", help="Run headless without desktop HUD or floating bar.")
     p.add_argument("--capture-overlay", action="store_true", help="Make HUD & floating bar visible to OBS / screen recorders.")
-    p.add_argument("--grounder", choices=["none", "openai_compat", "gemini"], help="Optional System-2 high-res grounder.")
+    p.add_argument("--grounder", choices=["none", "crop_zoom", "openai_compat", "gemini"], help="Optional System-2 high-res grounder.")
     p.add_argument("--grounder-strict", action="store_true", help="Abort click instead of falling back if grounder fails.")
     p.add_argument("--grounder-url", help="Base URL for openai_compat grounder (e.g. Ollama / vLLM / UI-TARS).")
     p.add_argument("--grounder-model", help="Model name for System-2 visual grounder.")

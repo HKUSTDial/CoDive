@@ -6,10 +6,13 @@ import asyncio
 import base64
 import json
 import queue
+import re
 import sys
+import time
 from typing import Any, Callable, Optional
 
 import httpx
+import numpy as np
 import websockets
 from google import genai
 from google.genai import types
@@ -54,11 +57,17 @@ class ActionStreamParser:
     @staticmethod
     def _parse_line(raw: str) -> Optional[tuple[str, dict[str, Any]]]:
         s = raw.strip()
-        if not s:
+        if not s or s.startswith("```"):
             return None
-        if s.upper().startswith("SAY:"):
+        s = re.sub(r"^(?:[-*•]+|\d+[.)])\s*", "", s).strip()
+        up = s.upper()
+        if up.startswith("SAY:"):
             return ("say", {"text": s[4:].strip()})
-        payload_str = s[4:].strip() if s.upper().startswith("ACT:") else (s if s.startswith("{") and s.endswith("}") else "")
+        if up.startswith("DONE:"):
+            return ("done", {"text": s[5:].strip()})
+        payload_str = s[4:].strip() if up.startswith("ACT:") else (s if s.startswith("{") and s.endswith("}") else "")
+        if not payload_str and "{" in s and "}" in s and up.startswith("ACT"):
+            payload_str = s[s.find("{") : s.rfind("}") + 1]
         if not payload_str:
             return None
         try:
@@ -274,6 +283,8 @@ class GeminiLiveBrain:
                     break
                 if _handle_runtime_command(text, self.dispatcher.actor, self.guard, self.emit_overlay):
                     continue
+                if self.guard.state == AgentState.PAUSED:
+                    self.guard.resume("Resumed by new user instruction")
                 self.guard.interrupt("New user instruction")
                 if active_turn and not active_turn.done():
                     active_turn.cancel()
@@ -341,6 +352,8 @@ class GeminiLiveBrain:
                 return
             if _handle_runtime_command(text, self.dispatcher.actor, self.guard, self.emit_overlay):
                 continue
+            if self.guard.state == AgentState.PAUSED:
+                self.guard.resume("Resumed by new user instruction")
             self.guard.interrupt("User text override")
             self.audio.clear_playback()
             frame = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
@@ -466,6 +479,8 @@ class OpenAIRealtimeBrain:
                 return
             if _handle_runtime_command(text, self.dispatcher.actor, self.guard, self.emit_overlay):
                 continue
+            if self.guard.state == AgentState.PAUSED:
+                self.guard.resume("Resumed by new user instruction")
             self.guard.interrupt("User text override")
             self.audio.clear_playback()
             await ws.send(json.dumps({"type": "response.cancel"}))
@@ -553,6 +568,8 @@ class OpenAICompatBrain:
                     break
                 if _handle_runtime_command(task_str, self.dispatcher.actor, self.guard, self.emit_overlay):
                     continue
+                if self.guard.state == AgentState.PAUSED:
+                    self.guard.resume("Resumed by new user instruction")
                 self.guard.interrupt("New user instruction")
                 if active_task and not active_task.done():
                     active_task.cancel()
@@ -563,6 +580,28 @@ class OpenAICompatBrain:
             reader.cancel()
             ui_reader.cancel()
 
+    async def _wait_for_ui_settle(self, epoch: int, min_sec: float = 0.40, max_sec: float = 1.45) -> None:
+        """Wait for newly opened windows, browser omniboxes, or page loads to visually stabilize."""
+        t0 = time.monotonic()
+        await asyncio.sleep(min_sec)
+        if self.guard.should_abort(epoch)[0]:
+            return
+        try:
+            prev = await asyncio.to_thread(self.streamer.quick_thumb)
+        except Exception:
+            return
+        while (time.monotonic() - t0) < max_sec:
+            if self.guard.should_abort(epoch)[0]:
+                return
+            await asyncio.sleep(0.22)
+            try:
+                cur = await asyncio.to_thread(self.streamer.quick_thumb)
+                if float(np.mean(np.abs(cur - prev))) < 1.1:
+                    return
+                prev = cur
+            except Exception:
+                return
+
     async def run_task(self, task: str, base_url: str, headers: dict[str, str], stop_event: asyncio.Event) -> None:
         epoch = self.guard.current_epoch
         use_stream_act = self.config.stream_actions
@@ -570,10 +609,12 @@ class OpenAICompatBrain:
             {"role": "system", "content": build_system_prompt(self.dispatcher.actor.collab_mode, streaming_protocol=use_stream_act)}
         ]
         tools = [{"type": "function", "function": s} for s in TOOL_SCHEMAS]
+        last_action_logs: list[dict[str, Any]] = []
+        idle_streak = 0
 
-        async with httpx.AsyncClient(timeout=45.0) as client:
+        async with httpx.AsyncClient(timeout=60.0) as client:
             try:
-                for step in range(8):
+                for step in range(15):
                     if stop_event.is_set() or self.guard.should_abort(epoch)[0]:
                         return
                     for m in messages:
@@ -581,7 +622,22 @@ class OpenAICompatBrain:
                             m["content"] = [c for c in m["content"] if c.get("type") != "image_url"]
                     frame = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
                     b64 = base64.b64encode(frame.jpeg_bytes).decode("ascii") if frame else ""
-                    prompt = task if step == 0 else "Screen updated after actions. Continue remaining steps or reply concisely with no actions if done."
+                    if step == 0:
+                        prompt = task
+                    elif last_action_logs:
+                        fb = json.dumps(last_action_logs, ensure_ascii=False)
+                        prompt = (
+                            f"Original user goal: {task}\n"
+                            f"Previous step execution results: {fb}\n"
+                            "Inspect the updated screenshot carefully. If a click missed or the target window just opened, "
+                            "emit the next ACT: steps needed to finish the goal. Emit DONE: <summary> ONLY when the entire goal is visibly accomplished on screen."
+                        )
+                    else:
+                        prompt = (
+                            f"Original user goal: {task}\n"
+                            "No action or DONE: was emitted on the last turn. Inspect the screen now: "
+                            "if the entire goal is visibly finished, reply with DONE: <summary>; otherwise emit the next ACT: line."
+                        )
                     messages.append({
                         "role": "user",
                         "content": [
@@ -591,10 +647,23 @@ class OpenAICompatBrain:
                     })
 
                     if use_stream_act:
-                        acted, full_txt = await self._stream_sse_step(client, base_url, headers, messages, epoch)
+                        action_logs, full_txt, saw_done = await self._stream_sse_step(client, base_url, headers, messages, epoch)
                         messages.append({"role": "assistant", "content": full_txt})
-                        if acted == 0:
+                        last_action_logs = action_logs
+                        if saw_done:
                             return
+                        if not action_logs:
+                            # Pure Q&A on step 0 without loading keywords exits cleanly in 1 turn
+                            waiting_kw = ("稍等", "等待", "加载", "正在打开", "loading", "wait")
+                            if step == 0 and not any(k in full_txt.lower() for k in waiting_kw):
+                                return
+                            idle_streak += 1
+                            if idle_streak >= 2:
+                                return
+                            await asyncio.sleep(0.9)
+                        else:
+                            idle_streak = 0
+                            await self._wait_for_ui_settle(epoch)
                     else:
                         resp = await client.post(
                             f"{base_url}/chat/completions",
@@ -619,6 +688,7 @@ class OpenAICompatBrain:
                             fargs = json.loads(tc["function"].get("arguments") or "{}")
                             res = await self.dispatcher.dispatch(fn, fargs, epoch)
                             messages.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(res)})
+                        await self._wait_for_ui_settle(epoch)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -628,63 +698,101 @@ class OpenAICompatBrain:
 
     async def _stream_sse_step(
         self, client: httpx.AsyncClient, base_url: str, headers: dict[str, str], messages: list[dict[str, Any]], epoch: int
-    ) -> tuple[int, str]:
-        parser = ActionStreamParser()
-        running_actions: list[asyncio.Task[dict[str, Any]]] = []
-        full_text: list[str] = []
-        said_any = False
+    ) -> tuple[list[dict[str, Any]], str, bool]:
+        """Streams SSE tokens while dispatching ACT: directives strictly in FIFO order via an async queue."""
         payload: dict[str, Any] = {"model": self.config.openai_model, "messages": messages, "temperature": 0.1, "stream": True}
         if "deepseek" in self.config.openai_model.lower():
             payload["thinking"] = {"type": "disabled"}
 
-        async with client.stream("POST", f"{base_url}/chat/completions", headers=headers, json=payload) as resp:
-            resp.raise_for_status()
-            async for line in resp.aiter_lines():
-                if self.guard.should_abort(epoch)[0]:
-                    break
-                if not line.startswith("data:"):
-                    continue
-                data_s = line[5:].strip()
-                if data_s == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(data_s)
-                    delta = chunk["choices"][0].get("delta", {}).get("content") or ""
-                except Exception:
-                    continue
-                if not delta:
-                    continue
-                full_text.append(delta)
-                for kind, ev in parser.feed(delta):
-                    if kind == "say":
-                        said_any = True
-                        print(f"[AI] {ev['text']}")
-                        self.emit_overlay(OverlayEvent("toast", {"text": ev["text"][:64]}))
-                        asyncio.create_task(_speak_text_async(ev["text"], self.config.voice_enabled, epoch, self.guard, self.emit_overlay))
-                    elif kind == "act":
-                        print(f"[StreamAction] {ev['tool']}({ev['args']})")
-                        running_actions.append(asyncio.create_task(self.dispatcher.dispatch(ev["tool"], ev["args"], epoch)))
+        for attempt in range(2):
+            parser = ActionStreamParser()
+            act_q: asyncio.Queue[Optional[dict[str, Any]]] = asyncio.Queue()
+            action_logs: list[dict[str, Any]] = []
+            full_text: list[str] = []
+            said_any = False
+            saw_done = False
 
-        for kind, ev in parser.flush():
-            if kind == "say":
-                said_any = True
-                print(f"[AI] {ev['text']}")
-                self.emit_overlay(OverlayEvent("toast", {"text": ev["text"][:64]}))
-                asyncio.create_task(_speak_text_async(ev["text"], self.config.voice_enabled, epoch, self.guard, self.emit_overlay))
-            elif kind == "act":
-                print(f"[StreamAction] {ev['tool']}({ev['args']})")
-                running_actions.append(asyncio.create_task(self.dispatcher.dispatch(ev["tool"], ev["args"], epoch)))
+            async def fifo_executor() -> None:
+                idx = 0
+                while True:
+                    item = await act_q.get()
+                    if item is None:
+                        return
+                    if self.guard.should_abort(epoch)[0]:
+                        continue
+                    if idx > 0:
+                        await asyncio.sleep(0.16)
+                    idx += 1
+                    res = await self.dispatcher.dispatch(item["tool"], item["args"], epoch)
+                    action_logs.append({"tool": item["tool"], "target": item["args"].get("target") or item["args"].get("url") or item["args"].get("app", ""), "result": res})
+
+            worker = asyncio.create_task(fifo_executor())
+
+            def handle_parsed(kind: str, ev: dict[str, Any]) -> None:
+                nonlocal said_any, saw_done
+                if kind == "say":
+                    said_any = True
+                    print(f"[AI] {ev['text']}")
+                    self.emit_overlay(OverlayEvent("toast", {"text": ev["text"][:64]}))
+                    asyncio.create_task(_speak_text_async(ev["text"], self.config.voice_enabled, epoch, self.guard, self.emit_overlay))
+                elif kind == "done":
+                    saw_done = True
+                    if ev["text"] and not said_any:
+                        said_any = True
+                        print(f"[DONE] {ev['text']}")
+                        self.emit_overlay(OverlayEvent("toast", {"text": f"✓ {ev['text'][:60]}"}))
+                        asyncio.create_task(_speak_text_async(ev["text"], self.config.voice_enabled, epoch, self.guard, self.emit_overlay))
+                    elif ev["text"]:
+                        print(f"[DONE] {ev['text']}")
+                        self.emit_overlay(OverlayEvent("toast", {"text": f"✓ {ev['text'][:60]}"}))
+                elif kind == "act":
+                    print(f"[StreamAction] {ev['tool']}({ev['args']})")
+                    act_q.put_nowait(ev)
+
+            try:
+                async with client.stream("POST", f"{base_url}/chat/completions", headers=headers, json=payload) as resp:
+                    resp.raise_for_status()
+                    async for line in resp.aiter_lines():
+                        if self.guard.should_abort(epoch)[0]:
+                            break
+                        if not line.startswith("data:"):
+                            continue
+                        data_s = line[5:].strip()
+                        if data_s == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data_s)
+                            delta = chunk["choices"][0].get("delta", {}).get("content") or ""
+                        except Exception:
+                            continue
+                        if not delta:
+                            continue
+                        full_text.append(delta)
+                        for kind, ev in parser.feed(delta):
+                            handle_parsed(kind, ev)
+
+                for kind, ev in parser.flush():
+                    handle_parsed(kind, ev)
+
+                await act_q.put(None)
+                await worker
+                break
+            except (httpx.TransportError, httpx.TimeoutException):
+                await act_q.put(None)
+                await worker
+                if attempt == 0 and not action_logs and not self.guard.should_abort(epoch)[0]:
+                    await asyncio.sleep(0.6)
+                    continue
+                raise
 
         joined = "".join(full_text)
-        if not said_any and not running_actions and joined.strip():
+        if not said_any and not action_logs and joined.strip():
             plain = joined.strip()
             print(f"[AI] {plain}")
             self.emit_overlay(OverlayEvent("toast", {"text": plain[:64]}))
             asyncio.create_task(_speak_text_async(plain[:240], self.config.voice_enabled, epoch, self.guard, self.emit_overlay))
 
-        if running_actions:
-            await asyncio.gather(*running_actions, return_exceptions=True)
-        return len(running_actions), joined
+        return action_logs, joined, saw_done
 
 
 class DemoBrain:

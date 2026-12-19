@@ -9,6 +9,7 @@ import os
 import queue
 import tempfile
 import threading
+import time
 import wave
 from pathlib import Path
 from typing import Callable, Optional
@@ -181,6 +182,7 @@ class VoiceListener:
         onset_hits = 0
         silence_frames = 0
         noise_floor = 0.008
+        tts_cooldown_until = 0.0
 
         while self._active:
             try:
@@ -189,14 +191,18 @@ class VoiceListener:
                 continue
             samples = np.frombuffer(chunk, dtype=np.int16).astype(np.float32) / 32768.0
             rms = float(np.sqrt(np.mean(samples * samples)))
-            tts_busy = bool(self.is_tts_playing and self.is_tts_playing())
-            thresh = max(0.042 if tts_busy else 0.017, noise_floor * (3.6 if tts_busy else 2.6))
+            now = time.monotonic()
+            if self.is_tts_playing and self.is_tts_playing():
+                tts_cooldown_until = now + 0.45  # Suppress speaker reverb tail so TTS never self-interrupts!
+            tts_echo_zone = now < tts_cooldown_until
+            thresh = max(0.14 if tts_echo_zone else 0.018, noise_floor * (7.5 if tts_echo_zone else 2.6))
+            needed_hits = 5 if tts_echo_zone else 2
 
             if not speaking:
                 preroll.append(chunk)
                 if rms >= thresh:
                     onset_hits += 1
-                    if onset_hits >= 2:  # 120ms confirmed speech onset -> instant barge-in!
+                    if onset_hits >= needed_hits:
                         speaking = True
                         silence_frames = 0
                         utterance.clear()
@@ -206,7 +212,8 @@ class VoiceListener:
                         self.on_status("🎙️ 正在听你说话…", True)
                 else:
                     onset_hits = 0
-                    noise_floor = 0.96 * noise_floor + 0.04 * min(rms, 0.025)
+                    if not tts_echo_zone:
+                        noise_floor = 0.96 * noise_floor + 0.04 * min(rms, 0.025)
             else:
                 utterance.extend(chunk)
                 if rms < thresh * 0.72:

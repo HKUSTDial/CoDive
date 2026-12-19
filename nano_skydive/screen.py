@@ -183,3 +183,29 @@ class ScreenStreamer:
             timestamp=time.monotonic(),
             diff_score=100.0,
         )
+
+    def capture_crop_zoom(
+        self, center_x: float, center_y: float, half_span: float = 180.0, quality: int = 92
+    ) -> tuple[bytes, float, float, float, float]:
+        """Grab a native-res zoomed ROI patch around normalized (center_x, center_y) for small-icon precision."""
+        img, _ = self._grab_pil()
+        w, h = img.size
+        span = max(80.0, min(500.0, half_span * 2.0))
+        cx = max(0.0, min(NORM_SCALE, float(center_x)))
+        cy = max(0.0, min(NORM_SCALE, float(center_y)))
+
+        x0 = max(0.0, min(NORM_SCALE - span, cx - span / 2.0))
+        y0 = max(0.0, min(NORM_SCALE - span, cy - span / 2.0))
+        x1 = min(NORM_SCALE, x0 + span)
+        y1 = min(NORM_SCALE, y0 + span)
+
+        px0, py0 = round((x0 / NORM_SCALE) * w), round((y0 / NORM_SCALE) * h)
+        px1, py1 = max(px0 + 16, round((x1 / NORM_SCALE) * w)), max(py0 + 16, round((y1 / NORM_SCALE) * h))
+        patch = img.crop((px0, py0, px1, py1))
+        if patch.width < 640:
+            up = 640.0 / float(max(1, patch.width))
+            patch = patch.resize((round(patch.width * up), round(patch.height * up)), Image.Resampling.LANCZOS)
+
+        buf = io.BytesIO()
+        patch.save(buf, format="JPEG", quality=quality)
+        return buf.getvalue(), x0, y0, x1, y1

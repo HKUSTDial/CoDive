@@ -81,10 +81,12 @@ nano-skydive --provider gemini --text-only
 nano-skydive --provider openai
 
 # Option C: Any OpenAI-Compatible Vision LLM (DeepSeek V4.1 Flash `deepseek-flash`, Qwen2.5-VL, OpenRouter, vLLM, Ollama)
-# Includes floating Spotlight desktop command & voice dock (`--mic` for hands-free VAD + ASR + neural Edge-TTS):
+# Includes floating Spotlight desktop command & voice dock (`--mic` for hands-free VAD + ASR + neural Edge-TTS)
+# and `--grounder crop_zoom` for zero-extra-key local ROI zoom refinement on small taskbar/toolbar icons:
 nano-skydive --provider openai_compat \
   --base-url https://api.deepseek.com/v1 \
   --model deepseek-flash \
+  --grounder crop_zoom \
   --mic
 
 # Windows console-free desktop launch (no terminal window — just the floating Spotlight dock & perimeter HUD):
@@ -129,7 +131,7 @@ flowchart LR
 | **Mid-Action Emergency Stop (`Esc×2`)** | **`< 25 ms`** (single interpolation slice) | Per-step epoch/latch check inside `drag`, `wait`, and `type_text` |
 | **Barge-In During 350ms+ Tool Call** | **`< 50 ms`** WebSocket event handling | 3-way async decoupling (`_recv_loop` never blocks on OS tool execution) |
 | **High-DPI Frame Capture + JPEG** | **`~125 ms`** (`2560×1600` → `1280×800`) | Thread-local `mss` handle reuse + `64×36` frame-diff deduplication |
-| **Automated Regression & E2E Suite** | **`24 / 24 Passed`** (`0` warnings) | Covers P0/P1 safety latches, 10× CJK stress, barge-in, Excel/Browser/File E2E |
+| **Automated Regression & E2E Suite** | **`31 / 31 Passed`** (`0` warnings) | Covers P0/P1 safety latches, `crop_zoom`, FIFO `ACT:`, 10× CJK stress, secret scan, E2E |
 
 ### Provider Trade-Off Reference
 

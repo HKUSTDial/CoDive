@@ -439,8 +439,12 @@ async def test_demo_brain_end_to_end_headless() -> None:
 
 def test_tool_schemas_well_formed() -> None:
     names = {s["name"] for s in TOOL_SCHEMAS}
-    assert len(names) == 10
-    assert {"click", "type_text", "hotkey", "scroll", "drag", "point_at", "highlight_box", "checkpoint_user", "clear_annotations", "wait"} == names
+    assert len(names) == 12
+    assert {
+        "click", "type_text", "hotkey", "scroll", "drag",
+        "point_at", "highlight_box", "checkpoint_user", "clear_annotations",
+        "wait", "open_url", "launch_app",
+    } == names
 
 
 def test_pyqt6_overlay_rendering_cycle() -> None:
@@ -533,4 +537,130 @@ async def test_ui_queue_reader_pumps_floating_bar_and_voice_commands() -> None:
     assert got == "打开浏览器搜索 DeepSeek"
     stop_ev.set()
     await asyncio.wait_for(task, timeout=0.5)
+
+
+@pytest.mark.asyncio
+async def test_crop_zoom_grounder_maps_local_roi_to_exact_global_coords() -> None:
+    streamer = ScreenStreamer()
+    # Stub capture_crop_zoom -> patch covering x=[130..490], y=[640..1000]
+    streamer.capture_crop_zoom = lambda cx, cy, half_span=180.0, quality=92: (b"fake_jpg", 130.0, 640.0, 490.0, 1000.0)  # type: ignore[method-assign]
+    cfg = Config(provider="openai_compat", openai_api_key="sk-dummy", grounder="crop_zoom", dry_run=True)
+    grounder = VisualGrounder(cfg, streamer)
+    assert grounder.enabled is True
+
+    async def fake_query(jpg: bytes, target: str):
+        return (415.0, 940.0)
+
+    grounder._query_openai_compat = fake_query  # type: ignore[method-assign]
+    res = await grounder.refine("Chrome 浏览器图标", 310.0, 980.0)
+    assert res.status == "grounded"
+    assert abs(res.x - 279.4) < 0.2
+    assert abs(res.y - 978.4) < 0.2
+
+
+def test_open_url_and_launch_app_dry_run_and_teach_mode() -> None:
+    events: list[OverlayEvent] = []
+    mapper = CoordinateMapper(MonitorRect(0, 0, 1920, 1080))
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING)
+    actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=events.append, dry_run=True)
+
+    r_search = actor.execute("open_url", {"url": "gta6 发售日期"})
+    assert r_search["status"] == "ok"
+    assert "bing.com/search?q=gta6" in r_search["url"]
+
+    r_domain = actor.execute("open_url", {"url": "github.com/IatomicreactorI/nano-skydive"})
+    assert r_domain["url"] == "https://github.com/IatomicreactorI/nano-skydive"
+
+    r_app = actor.execute("launch_app", {"app": "chrome"})
+    assert r_app["status"] == "ok" and r_app["dry_run"] is True
+
+    # Teach mode blocks OS launch and guides visually instead
+    actor.collab_mode = CollabMode.TEACH
+    r_teach = actor.execute("open_url", {"url": "https://example.com"})
+    assert r_teach["status"] == "guided_only"
+
+
+def test_action_stream_parser_done_and_bullet_resilience() -> None:
+    parser = ActionStreamParser()
+    evs = parser.feed(
+        "- SAY: 正在打开浏览器搜索 GTA 6。\n"
+        '1. ACT: {"tool": "open_url", "url": "gta6"}\n'
+        "DONE: 已打开浏览器并展示 GTA 6 搜索结果。\n"
+    )
+    assert [k for k, _ in evs] == ["say", "act", "done"]
+    assert evs[1][1]["tool"] == "open_url"
+    assert "GTA 6" in evs[2][1]["text"]
+
+
+@pytest.mark.asyncio
+async def test_fifo_action_ordering_no_parallel_collision() -> None:
+    """Multiple ACT: lines streamed in one turn MUST execute strictly sequentially in FIFO order, never concurrently."""
+    from nano_skydive.brain import OpenAICompatBrain
+
+    order_log: list[str] = []
+
+    class OrderedDummyDispatcher:
+        def __init__(self, guard: SafetyGuard) -> None:
+            self.guard = guard
+
+        async def dispatch(self, name: str, args: dict[str, Any], epoch: int) -> dict[str, Any]:
+            order_log.append(f"start:{name}")
+            await asyncio.sleep(0.06)
+            order_log.append(f"end:{name}")
+            return {"status": "ok"}
+
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING)
+    cfg = Config(provider="openai_compat", openai_api_key="sk-dummy", voice_enabled=False, dry_run=True)
+    brain = OpenAICompatBrain(cfg, ScreenStreamer(), OrderedDummyDispatcher(guard), guard, lambda _: None)  # type: ignore[arg-type]
+
+    sse_lines = [
+        'data: {"choices":[{"delta":{"content":"SAY: Searching GTA6.\\nACT: {\\"tool\\": \\"hotkey\\", \\"keys\\": [\\"ctrl\\", \\"l\\"]}\\n"}}]}',
+        'data: {"choices":[{"delta":{"content":"ACT: {\\"tool\\": \\"type_text\\", \\"text\\": \\"gta6\\", \\"press_enter\\": true}\\nDONE: Finished\\n"}}]}',
+        "data: [DONE]",
+    ]
+
+    class FakeStreamResp:
+        def raise_for_status(self) -> None:
+            pass
+
+        async def aiter_lines(self):
+            for ln in sse_lines:
+                yield ln
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    class FakeClient:
+        def stream(self, *a, **kw):
+            return FakeStreamResp()
+
+    logs, _, saw_done = await brain._stream_sse_step(FakeClient(), "http://test", {}, [], guard.current_epoch)  # type: ignore[arg-type]
+    assert saw_done is True
+    assert len(logs) == 2
+    assert order_log == ["start:hotkey", "end:hotkey", "start:type_text", "end:type_text"]
+
+
+def test_no_hardcoded_api_keys_in_tracked_files() -> None:
+    """Security regression guard: ensure zero real API keys (`sk-...`, `AIza...`) exist in any git-tracked file."""
+    import re
+    import subprocess
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+    tracked = subprocess.check_output(["git", "-C", str(repo_root), "ls-files"], text=True, encoding="utf-8").splitlines()
+    secret_re = re.compile(r"\b(sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{25,})\b")
+    for rel in tracked:
+        assert rel != ".env", ".env must NEVER be tracked by git!"
+        p = repo_root / rel
+        if not p.is_file() or p.suffix.lower() in (".mp4", ".gif", ".png", ".jpg", ".jpeg", ".webp"):
+            continue
+        content = p.read_text(encoding="utf-8", errors="ignore")
+        leaks = secret_re.findall(content)
+        assert not leaks, f"Potential API key leaked in tracked file {rel}: {leaks}"
+
 

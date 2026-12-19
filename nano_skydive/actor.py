@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import ctypes
 import math
+import os
+import shutil
+import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import webbrowser
 from typing import Any, Callable, Optional
 
 import numpy as np
@@ -97,7 +102,7 @@ class SafetyGuard:
 
     def __init__(
         self,
-        takeover_threshold_px: int = 45,
+        takeover_threshold_px: int = 140,
         on_state_change: Optional[Callable[[AgentState, str], None]] = None,
         on_interrupt: Optional[Callable[[str], None]] = None,
     ) -> None:
@@ -110,6 +115,7 @@ class SafetyGuard:
         self._stopped = False
         self._epoch = 0
         self._expected_pos: Optional[tuple[int, int]] = None
+        self._tug_hits: int = 0
         self._ai_grace_until: float = 0.0
         self._last_esc_ts: float = 0.0
         self._mouse_listener: Optional[mouse.Listener] = None
@@ -215,7 +221,13 @@ class SafetyGuard:
     def mark_ai_cursor(self, x: int, y: int, grace_sec: float = 0.25) -> None:
         with self._lock:
             self._expected_pos = (x, y)
+            self._tug_hits = 0
             self._ai_grace_until = max(self._ai_grace_until, time.monotonic() + grace_sec)
+
+    def clear_ai_cursor(self) -> None:
+        with self._lock:
+            self._expected_pos = None
+            self._tug_hits = 0
 
     def can_act(self) -> tuple[bool, str]:
         st = self.state
@@ -267,7 +279,12 @@ class SafetyGuard:
                 return
             if self._expected_pos is not None:
                 if math.hypot(x - self._expected_pos[0], y - self._expected_pos[1]) > self.takeover_threshold_px:
-                    tugged = True
+                    self._tug_hits += 1
+                    if self._tug_hits >= 2:
+                        self._tug_hits = 0
+                        tugged = True
+                else:
+                    self._tug_hits = 0
         if tugged:
             self.pause("Human moved mouse — AI yielded control (F9 to resume)")
 
@@ -326,8 +343,12 @@ class DesktopActor:
         if aborted:
             return {"status": "blocked", "reason": reason}
 
-        # Teach Me mode converts physical clicks into safe visual guidance pointers
-        if self.collab_mode == CollabMode.TEACH and name in ("click", "type_text", "drag"):
+        # Teach Me mode converts physical clicks & app launches into safe visual guidance
+        if self.collab_mode == CollabMode.TEACH and name in ("click", "type_text", "drag", "open_url", "launch_app"):
+            if name in ("open_url", "launch_app"):
+                lbl = f"Teach Mode: Open {args.get('url') or args.get('app')}"
+                self.emit_overlay(OverlayEvent("toast", {"text": lbl, "duration": 4.0}))
+                return {"status": "guided_only", "mode": "teach", "label": lbl}
             tx = args.get("x", args.get("x1", 500))
             ty = args.get("y", args.get("y1", 500))
             lbl = args.get("target") or f"Teach Mode: {name} here"
@@ -420,6 +441,7 @@ class DesktopActor:
             if not self.dry_run:
                 self.guard.mark_ai_cursor(sx, sy, grace_sec=0.3)
                 self._mouse.click(btn, clicks)
+                self.guard.clear_ai_cursor()
             return {"status": "ok", "dry_run": self.dry_run, "screen_xy": [sx, sy], "clicks": clicks}
 
         if name == "type_text":
@@ -428,7 +450,10 @@ class DesktopActor:
                 self.emit_overlay(OverlayEvent("ripple", {"x": lx, "y": ly, "label": "focus & type"}))
                 if not self.dry_run:
                     self._mouse.click(mouse.Button.left, 1)
-                    time.sleep(0.08)
+                    self.guard.clear_ai_cursor()
+                    time.sleep(0.10)
+            else:
+                self.guard.clear_ai_cursor()
             text = str(args.get("text", ""))
             press_enter = bool(args.get("press_enter", False))
             self.emit_overlay(OverlayEvent("toast", {"text": f"Type: {text[:24]}"}))
@@ -440,14 +465,16 @@ class DesktopActor:
                         return {"status": "interrupted", "reason": why, "typed_chars": typed}
                     _type_char_cross_platform(self._kb, ch)
                     typed += 1
+                    time.sleep(0.010)
                 if press_enter:
-                    time.sleep(0.02)
+                    time.sleep(0.08)
                     self._kb.tap(keyboard.Key.enter)
             else:
                 typed = len(text)
             return {"status": "ok", "dry_run": self.dry_run, "typed_chars": typed}
 
         if name == "hotkey":
+            self.guard.clear_ai_cursor()
             raw_keys = [str(k).lower().strip() for k in args.get("keys", []) if str(k).strip()]
             if not raw_keys:
                 return {"status": "error", "error": "Empty keys list"}
@@ -459,7 +486,9 @@ class DesktopActor:
                     for rk in resolved[:-1]:
                         self._kb.press(rk)
                         held.append(rk)
+                        time.sleep(0.015)
                     self._kb.tap(resolved[-1])
+                    time.sleep(0.015)
                 finally:
                     for rk in reversed(held):
                         self._kb.release(rk)
@@ -498,17 +527,104 @@ class DesktopActor:
                         time.sleep(dur / steps)
                 finally:
                     self._mouse.release(mouse.Button.left)
+                    self.guard.clear_ai_cursor()
             self.emit_overlay(OverlayEvent("ripple", {"x": lx2, "y": ly2, "label": "drag end"}))
             return {"status": "ok", "dry_run": self.dry_run, "from": [sx1, sy1], "to": [sx2, sy2]}
 
         if name == "wait":
+            self.guard.clear_ai_cursor()
             ms = max(50, min(5000, int(args.get("ms", 1000))))
-            deadline = time.monotonic() + ms / 1000.0
-            while time.monotonic() < deadline:
-                aborted, why = self.guard.should_abort(epoch)
-                if aborted:
-                    return {"status": "interrupted", "reason": why}
-                time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
-            return {"status": "ok", "waited_ms": ms}
+            return self._interruptible_sleep_ms(ms, epoch)
+
+        if name == "open_url":
+            self.guard.clear_ai_cursor()
+            raw = str(args.get("url", "")).strip()
+            if not raw:
+                return {"status": "error", "error": "Empty url"}
+            if raw.startswith(("http://", "https://")):
+                final_url = raw
+            elif "." in raw and " " not in raw and not any("\u4e00" <= c <= "\u9fff" for c in raw):
+                final_url = f"https://{raw}"
+            else:
+                final_url = f"https://www.bing.com/search?q={urllib.parse.quote_plus(raw)}"
+            self.emit_overlay(OverlayEvent("toast", {"text": f"Open URL: {final_url[:42]}"}))
+            if not self.dry_run:
+                webbrowser.open(final_url, new=2)
+                wait_res = self._interruptible_sleep_ms(900, epoch)
+                if wait_res["status"] != "ok":
+                    return wait_res
+            return {"status": "ok", "dry_run": self.dry_run, "url": final_url}
+
+        if name == "launch_app":
+            self.guard.clear_ai_cursor()
+            app_raw = str(args.get("app", "")).strip()
+            if not app_raw:
+                return {"status": "error", "error": "Empty app name"}
+            self.emit_overlay(OverlayEvent("toast", {"text": f"Launch: {app_raw}"}))
+            if self.dry_run:
+                return {"status": "ok", "dry_run": True, "app": app_raw}
+            ok, detail = _launch_safe_app(app_raw)
+            if not ok:
+                return {"status": "error", "error": detail}
+            wait_res = self._interruptible_sleep_ms(850, epoch)
+            if wait_res["status"] != "ok":
+                return wait_res
+            return {"status": "ok", "dry_run": False, "app": app_raw, "launched": detail}
 
         return {"status": "error", "error": f"Unknown tool: {name}"}
+
+    def _interruptible_sleep_ms(self, ms: int, epoch: int) -> dict[str, Any]:
+        deadline = time.monotonic() + ms / 1000.0
+        while time.monotonic() < deadline:
+            aborted, why = self.guard.should_abort(epoch)
+            if aborted:
+                return {"status": "interrupted", "reason": why}
+            time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
+        return {"status": "ok", "waited_ms": ms}
+
+
+def _launch_safe_app(app_raw: str) -> tuple[bool, str]:
+    """Safely launch common desktop apps across Windows/macOS/Linux without shell injection."""
+    key = app_raw.lower().strip()
+    if key in ("browser", "web", "浏览器", "默认浏览器"):
+        webbrowser.open("https://www.bing.com", new=2)
+        return True, "default_browser"
+
+    win_aliases: dict[str, list[str]] = {
+        "chrome": ["chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"],
+        "谷歌浏览器": ["chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe"],
+        "google chrome": ["chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe"],
+        "edge": ["msedge", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"],
+        "msedge": ["msedge", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"],
+        "notepad": ["notepad.exe"],
+        "记事本": ["notepad.exe"],
+        "calc": ["calc.exe"],
+        "calculator": ["calc.exe"],
+        "计算器": ["calc.exe"],
+        "explorer": ["explorer.exe"],
+        "文件管理器": ["explorer.exe"],
+        "资源管理器": ["explorer.exe"],
+        "code": ["code", "code.cmd"],
+        "vscode": ["code", "code.cmd"],
+        "mspaint": ["mspaint.exe"],
+        "画图": ["mspaint.exe"],
+        "cmd": ["cmd.exe"],
+        "powershell": ["powershell.exe"],
+    }
+    if sys.platform == "win32" and key in ("settings", "设置", "系统设置"):
+        os.startfile("ms-settings:")  # type: ignore[attr-defined]
+        return True, "ms-settings:"
+
+    candidates = win_aliases.get(key, [key])
+    for cand in candidates:
+        resolved = shutil.which(cand) or (cand if os.path.isfile(cand) else None)
+        if resolved:
+            subprocess.Popen([resolved], close_fds=True)
+            return True, resolved
+    if sys.platform == "win32" and key.isalnum():
+        try:
+            os.startfile(key)  # type: ignore[attr-defined]
+            return True, key
+        except Exception:
+            pass
+    return False, f"App {app_raw!r} not found in safe launcher paths; use UI click or Win search."
