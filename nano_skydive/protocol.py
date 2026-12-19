@@ -164,7 +164,13 @@ def build_system_prompt(mode: CollabMode, streaming_protocol: bool = False) -> s
             "NEVER click or type for the user! Guide ONE clear beginner step at a time with SAY: + highlight_box/point_at, "
             "wait to see the user perform it on the next screenshot, correct gently if they misclicked, and emit DONE: only when they finish the goal)."
         ),
-        CollabMode.COLLAB: "ACTIVE MODE: WORK WITH ME (prepare steps, then call checkpoint_user at key decisions).",
+        CollabMode.COLLAB: (
+            "ACTIVE MODE: WORK WITH ME (HUMAN-FIRST CO-PILOT — NEVER RUN AHEAD OR MONOPOLIZE THE MOUSE!). "
+            "Execute ONLY ONE small atomic stage per turn (e.g. open the search page via `open_url` with zero mouse movement, "
+            "or apply 1 filter, or scroll 1 screen), then IMMEDIATELY stop emitting `ACT:` (or call `checkpoint_user`) and emit "
+            "a brief `SAY:` handing control back to the user so they can freely browse, click items they like, or tell you the next step. "
+            "Only emit `DONE:` when the user says they are satisfied or the final step is explicitly completed."
+        ),
         CollabMode.IMITATE: (
             "ACTIVE MODE: IMITATE & AUTOMATE (infer the repetitive/next pattern from the user's demonstrated click/key trajectory "
             "and autonomously execute the remaining items or next steps until complete)."

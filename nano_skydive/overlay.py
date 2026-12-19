@@ -103,6 +103,7 @@ class SkydiveCommandBar(QWidget):
         self._active_mode = initial_mode
         self._recording_demo = False
         self._proactive_ready = False
+        self._collab_waiting = False
         self._drag_offset: Optional[QPoint] = None
         self._last_external_hwnd: int = 0
         self._player = None
@@ -182,6 +183,20 @@ class SkydiveCommandBar(QWidget):
             b.clicked.connect(lambda _, mode=m: self._select_mode(mode))
             self._mode_btns[m] = b
             row.addWidget(b)
+
+        # Collab Turn-Gated Handoff "Continue Next Step" Button (shown only when waiting for human partner)
+        self.continue_btn = QPushButton("⏭ 继续")
+        self.continue_btn.setToolTip("协作模式：鼠标当前完全归你；点此（或按 F8）让 AI 推进下一步")
+        self.continue_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.continue_btn.setFixedHeight(32)
+        self.continue_btn.setStyleSheet(
+            "QPushButton { background: #0d9488; color: #ffffff; border: 1px solid #5eead4; "
+            "border-radius: 9px; padding: 0 11px; font-size: 12px; font-weight: bold; }"
+            "QPushButton:hover { background: #0f766e; border-color: #ffffff; }"
+        )
+        self.continue_btn.clicked.connect(self._click_continue)
+        self.continue_btn.hide()
+        row.addWidget(self.continue_btn)
 
         # Trajectory Imitation & Proactive Takeover Button ("先点这里、后点那里 -> AI接力")
         self.imitate_btn = QPushButton("👣 示范")
@@ -306,7 +321,30 @@ class SkydiveCommandBar(QWidget):
     def _select_mode(self, mode: CollabMode) -> None:
         self._active_mode = mode
         self._refresh_mode_ui()
+        if mode != CollabMode.COLLAB and self._collab_waiting:
+            self.set_collab_waiting(False)
         self._on_submit(f"/mode {mode.value}")
+
+    def sync_mode_pill(self, mode: CollabMode) -> None:
+        self._active_mode = mode
+        self._refresh_mode_ui()
+
+    def set_collab_waiting(self, waiting: bool) -> None:
+        self._collab_waiting = waiting
+        if waiting:
+            self.continue_btn.show()
+            self.input.setPlaceholderText("🤝 鼠标已归你自由点选！可随时输入新指令，或点右侧【⏭ 继续】(F8) 推进下一步…")
+        else:
+            self.continue_btn.hide()
+            if not self._recording_demo and not self._proactive_ready:
+                self.input.setPlaceholderText("输入指令回车执行，或点左侧 🎙️ 直接开口说话…")
+
+    def _click_continue(self) -> None:
+        self.set_collab_waiting(False)
+        self.input.clearFocus()
+        self._restore_external_focus()
+        self.stop_speech()
+        self._on_submit("/continue")
 
     def _refresh_imitate_ui(self) -> None:
         if self._recording_demo:
@@ -362,11 +400,15 @@ class SkydiveCommandBar(QWidget):
     def _submit_input(self) -> None:
         text = self.input.text().strip()
         if not text:
+            if self._collab_waiting:
+                self._click_continue()
             return
         self.input.clear()
         self.input.clearFocus()
         self._restore_external_focus()
         self.stop_speech()
+        if self._collab_waiting:
+            self.set_collab_waiting(False)
         if self._recording_demo:
             self._recording_demo = False
             self._proactive_ready = False
@@ -578,6 +620,22 @@ class SkydiveOverlay(QWidget):
             self._coach_until = now + 14.0
             if self.command_bar is not None:
                 self.command_bar.notify_proactive_pattern(summary)
+        elif ev.kind == "collab_handoff":
+            msg = str(p.get("text", "本步已完成。")).strip()
+            self._coach_title = str(p.get("title", "🤝 协作交棒 · 鼠标完全归你"))
+            self._coach_text = f"{msg}\n👉 你可以自由移动鼠标点选，在下方输入新指令，或点【⏭ 继续 / F8】下一步。"
+            self._coach_rgb = (14, 165, 233)
+            self._coach_until = now + 45.0
+            if self.command_bar is not None:
+                self.command_bar.set_collab_waiting(True)
+        elif ev.kind == "collab_resumed":
+            self._coach_until = 0.0
+            if self.command_bar is not None:
+                self.command_bar.set_collab_waiting(False)
+        elif ev.kind == "mode_sync" and self.command_bar is not None:
+            m = p.get("mode")
+            if isinstance(m, CollabMode):
+                self.command_bar.sync_mode_pill(m)
         elif ev.kind == "speak_file" and self.command_bar is not None:
             self.command_bar.play_speech_file(str(p.get("path", "")))
         elif ev.kind == "stop_speech" and self.command_bar is not None:

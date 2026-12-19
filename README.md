@@ -24,7 +24,7 @@ Most open-source GUI agents still operate like batch scripts: **type a prompt �
 | :--- | :--- | :--- |
 | **1. Act for me** | `--mode act` *(or auto)* | Streams FIFO `ACT:` directives **before generation finishes**, executing clicks, `long_press` (长按三连), `draw_path` multi-stroke drawing, `hold_key` game controls, CJK typing (`clear_first`), and dual-grounded `drag` with red-`✕` anti-stagnation self-correction. |
 | **2. Teach me (Live Coach)** | `--mode teach` *(or `Teach` pill)* | Interactive newcomer coach: draws emerald `highlight_box` + bouncing `point_at` + readable top-right **Step Coach Card**, **watches you perform each step**, gently corrects misclicks, and advances automatically without ever hijacking your mouse. |
-| **3. Work with me** | `--mode collab` | Runs co-pilot steps and hands off key decisions via `checkpoint_user` (`"Your turn: Confirm export folder"`). |
+| **3. Work with me (`Collab`)** | `--mode collab` *(or "一步步来")* | **Human-first mouse courtesy + Turn-gated stages**: executes **1 atomic stage**, restores your cursor position, and **auto-parks (`🤝 鼠标完全归你`)** until you click **`⏭ 继续` (`F8`)** or add instructions—yielding in `<15ms` if your hand moves the mouse. |
 | **4. Imitate me (Proactive)** | `👣 示范 → ⚡ AI接力` *(or `/record`)* | Click *"here, then there, then there"* with **zero verbal explanation**: renders a numbered `[1]→[2]→[3]` visual trajectory map, infers your repetitive intent (or **proactively offers** takeover via `ProactivePatternDetector`), and automates all remaining items. |
 | **5. Listen to me** | *Always-on Full-Duplex* | Speak or redirect mid-action: flushes audio in `<5ms`, aborts in-flight drags/holds mid-step, **merges your live override with ongoing mission memory (`compose_redirected_goal`)**, and adapts seamlessly. |
 
@@ -154,7 +154,7 @@ flowchart LR
 | **Mid-Action Emergency Stop (`Esc×2`)** | **`< 25 ms`** (single interpolation slice) | Per-step epoch/latch check inside `drag`, `wait`, and `type_text` |
 | **Barge-In During 350ms+ Tool Call** | **`< 50 ms`** WebSocket event handling | 3-way async decoupling (`_recv_loop` never blocks on OS tool execution) |
 | **High-DPI Frame Capture + JPEG** | **`~125 ms`** (`2560×1600` → `1280×800`) | Thread-local `mss` handle reuse + `64×36` frame-diff deduplication |
-| **Automated Regression & E2E Suite** | **`37 / 37 Passed`** (`0` warnings) | Covers P0/P1 safety latches, `crop_zoom`, `long_press`/`draw_path`/`hold_key`, `Teach`/`Imitate`, secret scan |
+| **Automated Regression & E2E Suite** | **`41 / 41 Passed`** (`0` warnings) | Covers P0/P1 safety latches, `Collab` mouse courtesy/restore, `crop_zoom`, `Teach`/`Imitate`, secret scan |
 
 ### Provider Trade-Off Reference
 

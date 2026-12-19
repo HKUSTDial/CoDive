@@ -163,6 +163,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         on_state_change=on_state_change,
         on_interrupt=on_interrupt,
     )
+    guard.on_collab_continue = lambda: ui_cmd_queue.put("/continue")
     guard.start_listeners()
 
     provider = cfg.provider.lower().strip()

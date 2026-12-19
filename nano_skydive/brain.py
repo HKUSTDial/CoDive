@@ -205,6 +205,25 @@ def _extract_primary_xy(action_entry: dict[str, Any]) -> Optional[tuple[float, f
     return None
 
 
+_COLLAB_PHRASES = (
+    "一步步", "一步一步", "分步", "和我一起", "一起挑", "每步问我",
+    "我自己点", "我自己选", "step by step", "work with me",
+)
+_TEACH_PHRASES = ("手把手教我", "教我怎么", "别替我点", "实时指引", "teach me how")
+
+
+def infer_effective_collab_mode(task_text: str, configured_mode: CollabMode) -> CollabMode:
+    """In AUTO mode, automatically promote '一步步来/和我一起' to COLLAB and '手把手教我' to TEACH."""
+    if configured_mode != CollabMode.AUTO:
+        return configured_mode
+    low = task_text.lower()
+    if any(p in low for p in _COLLAB_PHRASES):
+        return CollabMode.COLLAB
+    if any(p in low for p in _TEACH_PHRASES):
+        return CollabMode.TEACH
+    return CollabMode.AUTO
+
+
 def _handle_runtime_command(text: str, actor: DesktopActor, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None]) -> bool:
     """Handle live slash commands (/mode act|teach|collab|auto, /pause, /resume) without restarting."""
     low = text.strip().lower()
@@ -611,21 +630,43 @@ class OpenAICompatBrain:
         self.last_trace: list[dict[str, Any]] = []
         self._unfinished_goal: str = ""
         self._completed_steps: list[str] = []
+        self._collab_session_active: bool = False
 
-    def compose_redirected_goal(self, new_instruction: str, was_in_flight: bool) -> str:
-        """Merge a mid-task human intervention/redirect with the in-progress mission so context isn't lost."""
+    def _collect_partner_clicks_norm(self) -> list[tuple[float, float]]:
+        raw = self.guard.drain_human_clicks()
+        if not raw:
+            return []
+        ignore = self.recorder.ignore_rect_fn() if (self.recorder and self.recorder.ignore_rect_fn) else None
+        out: list[tuple[float, float]] = []
+        mapper = self.dispatcher.actor.mapper
+        for sx, sy in raw:
+            if ignore and ignore[0] <= sx <= ignore[2] and ignore[1] <= sy <= ignore[3]:
+                continue
+            out.append(mapper.to_norm(sx, sy))
+        return out[-6:]
+
+    def compose_redirected_goal(
+        self, new_instruction: str, was_in_flight: bool, partner_clicks: Optional[list[tuple[float, float]]] = None
+    ) -> str:
+        """Merge a mid-task human intervention/redirect (plus user's own mouse clicks!) with ongoing mission."""
         clean_new = new_instruction.strip()
         if not (was_in_flight or self._unfinished_goal):
             return clean_new
         prev_goal = self._unfinished_goal or clean_new
         done_so_far = ", ".join(self._completed_steps[-10:]) if self._completed_steps else "none yet"
+        clicks_line = (
+            f"Human partner clicked on screen during handoff at normalized (0..1000) coords: {partner_clicks}\n"
+            if partner_clicks
+            else ""
+        )
         return (
-            f"[MID-TASK HUMAN INTERVENTION]\n"
+            f"[MID-TASK HUMAN INTERVENTION / CO-PILOT TURN]\n"
             f"Original overarching mission: {prev_goal}\n"
-            f"Actions already completed before human intervened: [{done_so_far}]\n"
-            f"LATEST HUMAN OVERRIDE / NEW REQUIREMENT (HIGHEST PRIORITY): {clean_new}\n"
-            "Adapt immediately to the human's latest override and the current live screen state, "
-            "while still completing any remaining parts of the mission that were not cancelled."
+            f"Actions already completed so far: [{done_so_far}]\n"
+            f"{clicks_line}"
+            f"LATEST HUMAN INSTRUCTION (HIGHEST PRIORITY): {clean_new}\n"
+            "Adapt immediately to the human's latest instruction and the current live screen state, "
+            "while still preserving any remaining parts of the mission that were not cancelled."
         )
 
     async def run(self, stop_event: asyncio.Event) -> None:
@@ -655,6 +696,28 @@ class OpenAICompatBrain:
                 if low == "/clear_context":
                     self._unfinished_goal = ""
                     self._completed_steps.clear()
+                    self._collab_session_active = False
+                    self.emit_overlay(OverlayEvent("collab_resumed", {}))
+                    continue
+                if low in ("/continue", "继续", "下一步", "接着做", "continue", "next"):
+                    if not self._unfinished_goal:
+                        self.emit_overlay(OverlayEvent("toast", {"text": "当前没有待继续的协作步骤"}))
+                        continue
+                    if self.guard.state == AgentState.PAUSED:
+                        self.guard.resume("Resumed via Collab continue")
+                    self.guard.interrupt("Collab continue next stage")
+                    if active_task and not active_task.done():
+                        active_task.cancel()
+                    p_clicks = self._collect_partner_clicks_norm()
+                    self.emit_overlay(OverlayEvent("collab_resumed", {}))
+                    cont_prompt = self.compose_redirected_goal(
+                        "用户点击了【继续下一步】：请观察当前最新画面（以及用户刚才自己点击的位置），仅推进【下一小步】操作，完成后再次交棒给用户（若全部目标已达成则输出 DONE:）。",
+                        was_in_flight=True,
+                        partner_clicks=p_clicks,
+                    )
+                    active_task = asyncio.create_task(
+                        self.run_task(cont_prompt, base_url, headers, stop_event, force_collab_stage=self._collab_session_active)
+                    )
                     continue
                 if low == "/record":
                     if self.recorder is not None:
@@ -683,6 +746,9 @@ class OpenAICompatBrain:
                     continue
 
                 if _handle_runtime_command(task_str, self.dispatcher.actor, self.guard, self.emit_overlay):
+                    if task_str.strip().lower().startswith("/mode ") and self.dispatcher.actor.collab_mode != CollabMode.COLLAB:
+                        self._collab_session_active = False
+                        self.emit_overlay(OverlayEvent("collab_resumed", {}))
                     continue
                 was_running = bool(active_task and not active_task.done())
                 if self.guard.state == AgentState.PAUSED:
@@ -690,8 +756,23 @@ class OpenAICompatBrain:
                 self.guard.interrupt("New user instruction")
                 if was_running and active_task is not None:
                     active_task.cancel()
-                merged_goal = self.compose_redirected_goal(task_str, was_in_flight=was_running)
-                active_task = asyncio.create_task(self.run_task(merged_goal, base_url, headers, stop_event, raw_goal=task_str))
+                p_clicks = self._collect_partner_clicks_norm() if (self._collab_session_active or self._unfinished_goal) else []
+                self.emit_overlay(OverlayEvent("collab_resumed", {}))
+                inferred = infer_effective_collab_mode(task_str, self.dispatcher.actor.collab_mode)
+                use_collab_stage = (inferred == CollabMode.COLLAB) or (
+                    self._collab_session_active and self.dispatcher.actor.collab_mode in (CollabMode.COLLAB, CollabMode.AUTO)
+                )
+                merged_goal = self.compose_redirected_goal(task_str, was_in_flight=was_running, partner_clicks=p_clicks)
+                active_task = asyncio.create_task(
+                    self.run_task(
+                        merged_goal,
+                        base_url,
+                        headers,
+                        stop_event,
+                        raw_goal=task_str,
+                        force_collab_stage=use_collab_stage,
+                    )
+                )
         finally:
             if active_task and not active_task.done():
                 active_task.cancel()
@@ -747,6 +828,7 @@ class OpenAICompatBrain:
         stop_event: asyncio.Event,
         raw_goal: Optional[str] = None,
         demo_map_jpeg: Optional[bytes] = None,
+        force_collab_stage: bool = False,
     ) -> None:
         epoch = self.guard.current_epoch
         self.last_trace = []
@@ -755,10 +837,23 @@ class OpenAICompatBrain:
         elif raw_goal:
             self._unfinished_goal = f"{self._unfinished_goal} -> Override: {raw_goal}"
 
+        saved_actor_mode = self.dispatcher.actor.collab_mode
+        effective_mode = (
+            CollabMode.COLLAB
+            if force_collab_stage
+            else infer_effective_collab_mode(raw_goal or task, saved_actor_mode)
+        )
+        if demo_map_jpeg is not None and saved_actor_mode != CollabMode.TEACH:
+            effective_mode = CollabMode.IMITATE
+        if effective_mode != saved_actor_mode:
+            self.dispatcher.actor.collab_mode = effective_mode
+
         use_stream_act = self.config.stream_actions
-        is_teach_mode = self.dispatcher.actor.collab_mode == CollabMode.TEACH
+        is_teach_mode = effective_mode == CollabMode.TEACH
+        is_collab_mode = effective_mode == CollabMode.COLLAB
+        self._collab_session_active = is_collab_mode
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": build_system_prompt(self.dispatcher.actor.collab_mode, streaming_protocol=use_stream_act)}
+            {"role": "system", "content": build_system_prompt(effective_mode, streaming_protocol=use_stream_act)}
         ]
         tools = [{"type": "function", "function": s} for s in TOOL_SCHEMAS]
         last_action_logs: list[dict[str, Any]] = []
@@ -841,8 +936,28 @@ class OpenAICompatBrain:
                         if saw_done:
                             self._unfinished_goal = ""
                             self._completed_steps.clear()
+                            self._collab_session_active = False
+                            self.emit_overlay(OverlayEvent("collab_resumed", {}))
                             if is_teach_mode:
                                 self.emit_overlay(OverlayEvent("clear", {}))
+                            return
+                        if is_collab_mode:
+                            # Stage-by-stage Co-Pilot Handoff: yield mouse 100% back to the human after 1 stage!
+                            if action_logs:
+                                await self._wait_for_ui_settle(epoch, min_sec=0.35, max_sec=1.1)
+                            yielded_mid = any(al.get("result", {}).get("status") == "yielded_to_human" for al in action_logs)
+                            say_lines = [e["text"] for e in self.last_trace if e.get("kind") == "say"]
+                            handoff_msg = (
+                                "检测到你正在移动鼠标，AI 已主动停手避让！"
+                                if yielded_mid
+                                else (say_lines[-1] if say_lines else "本步操作已完成，现在交给你浏览或点选。")
+                            )
+                            self.guard.drain_human_clicks()  # Start fresh click tracking during human's turn
+                            self.guard.set_state(AgentState.GUIDING, "协作交棒：鼠标归你")
+                            self.emit_overlay(OverlayEvent("collab_handoff", {
+                                "title": "🤝 协作交棒 · 鼠标完全归你",
+                                "text": handoff_msg,
+                            }))
                             return
                         if is_teach_mode and action_logs:
                             # Wait interactively for the newcomer to perform the guided step!
@@ -901,6 +1016,9 @@ class OpenAICompatBrain:
                 err_msg = f"API Error: {str(exc)[:68]}"
                 print(f"[Nano-Skydive] {err_msg}", file=sys.stderr)
                 self.emit_overlay(OverlayEvent("toast", {"text": err_msg, "duration": 5.0}))
+            finally:
+                if self.dispatcher.actor.collab_mode != saved_actor_mode:
+                    self.dispatcher.actor.collab_mode = saved_actor_mode
 
     async def _stream_sse_step(
         self,
@@ -948,6 +1066,14 @@ class OpenAICompatBrain:
                     entry = {"tool": t_name, "args": t_args, "target": t_args.get("target") or t_args.get("url") or t_args.get("app", ""), "result": res}
                     action_logs.append({"tool": entry["tool"], "args": entry["args"], "target": entry["target"], "result": res})
                     self.last_trace.append({"kind": "act", "ts": time.monotonic(), **entry})
+                    # In COLLAB mode, stop remaining queued actions immediately on checkpoint_user or human mouse yield!
+                    if t_name == "checkpoint_user" or res.get("status") == "yielded_to_human":
+                        while not act_q.empty():
+                            try:
+                                act_q.get_nowait()
+                            except asyncio.QueueEmpty:
+                                break
+                        return
 
             worker = asyncio.create_task(fifo_executor())
 

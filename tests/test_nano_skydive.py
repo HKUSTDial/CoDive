@@ -835,4 +835,161 @@ def test_command_bar_imitate_and_proactive_offer_flow() -> None:
     assert app is not None
 
 
+def test_collab_pre_action_yields_when_human_mouse_moving() -> None:
+    """In COLLAB mode, if the human is actively moving the mouse, AI MUST NOT touch mouse.position!"""
+    moved_positions: list[tuple[int, int]] = []
+
+    class FakeMouse:
+        @property
+        def position(self) -> tuple[int, int]:
+            return (800, 600)
+
+        @position.setter
+        def position(self, xy: tuple[int, int]) -> None:
+            moved_positions.append(xy)
+
+        def click(self, btn: Any, cnt: int = 1) -> None:
+            pass
+
+    mapper = CoordinateMapper(MonitorRect(0, 0, 1920, 1080))
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING)
+    actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=lambda _: None, dry_run=False, collab_mode=CollabMode.COLLAB)
+    actor._mouse = FakeMouse()  # type: ignore[assignment]
+
+    # Simulate human gliding mouse continuously right before & during courtesy check
+    stop_glide = threading.Event()
+
+    def _human_glide() -> None:
+        x = 500.0
+        while not stop_glide.is_set():
+            x += 18.0
+            guard._on_mouse_move(x, 400.0)
+            time.sleep(0.05)
+
+    glider = threading.Thread(target=_human_glide, daemon=True)
+    glider.start()
+    time.sleep(0.12)
+    try:
+        res = actor.execute("click", {"x": 200, "y": 200, "target": "Some button"})
+    finally:
+        stop_glide.set()
+        glider.join(timeout=0.5)
+
+    assert res["status"] == "yielded_to_human"
+    assert moved_positions == [], "AI must NEVER move cursor when human is actively moving mouse in Collab mode!"
+    assert guard.state != AgentState.PAUSED, "Collab courtesy yield must NOT deadlock in F9 PAUSED!"
+
+
+def test_collab_restores_human_cursor_position_after_ai_click() -> None:
+    """When human mouse is idle in COLLAB mode, AI performs quick click and immediately parks cursor back."""
+    history: list[tuple[int, int]] = []
+
+    class FakeMouse:
+        def __init__(self) -> None:
+            self._pos = (920, 640)
+
+        @property
+        def position(self) -> tuple[int, int]:
+            return self._pos
+
+        @position.setter
+        def position(self, xy: tuple[int, int]) -> None:
+            self._pos = xy
+            history.append(xy)
+
+        def click(self, btn: Any, cnt: int = 1) -> None:
+            pass
+
+    mapper = CoordinateMapper(MonitorRect(0, 0, 1000, 1000))
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING)
+    actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=lambda _: None, dry_run=False, collab_mode=CollabMode.COLLAB)
+    actor._mouse = FakeMouse()  # type: ignore[assignment]
+
+    res = actor.execute("click", {"x": 300, "y": 150, "target": "Search button"})
+    assert res["status"] == "ok"
+    assert len(history) >= 2
+    # Final cursor position MUST be restored back to human's original (920, 640)!
+    assert actor._mouse.position == (920, 640)
+
+
+def test_collab_gentle_60px_mid_drag_yield_without_pause_deadlock() -> None:
+    """Nudging mouse >60px mid-drag in COLLAB mode aborts immediately without locking F9 PAUSED."""
+    released: list[bool] = []
+
+    class FakeMouse:
+        position = (100, 100)
+
+        def press(self, btn: Any) -> None:
+            pass
+
+        def release(self, btn: Any) -> None:
+            released.append(True)
+
+    mapper = CoordinateMapper(MonitorRect(0, 0, 1920, 1080))
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING)
+    actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=lambda _: None, dry_run=False, collab_mode=CollabMode.COLLAB)
+    actor._mouse = FakeMouse()  # type: ignore[assignment]
+
+    out: list[dict[str, Any]] = []
+    th = threading.Thread(target=lambda: out.append(actor.execute("drag", {"x1": 100, "y1": 100, "x2": 900, "y2": 900, "duration_ms": 1500})))
+    th.start()
+    time.sleep(0.06)
+    # Simulate human tugging mouse >60px after AI grace window
+    with guard._lock:
+        guard._ai_grace_until = 0.0
+        exp = guard._expected_pos or (200, 200)
+    guard._on_mouse_move(exp[0] + 85.0, exp[1])
+    th.join(timeout=0.5)
+
+    assert out and out[0]["status"] == "interrupted"
+    assert released == [True]
+    assert guard.state == AgentState.GUIDING  # Gentle yield, NOT locked in PAUSED!
+
+
+@pytest.mark.asyncio
+async def test_collab_turn_gated_whale_meme_step_by_step_handoff() -> None:
+    """Verify '一步步来' auto-promotes to COLLAB, runs ONLY 1 stage, hands off mouse, and tracks user clicks."""
+    from nano_skydive.brain import OpenAICompatBrain, infer_effective_collab_mode
+
+    assert infer_effective_collab_mode("帮我搜个小鲸鱼的表情包，我想一步步来", CollabMode.AUTO) == CollabMode.COLLAB
+
+    events: list[OverlayEvent] = []
+    mapper = CoordinateMapper(MonitorRect(0, 0, 1000, 1000))
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING)
+    actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=events.append, dry_run=True, collab_mode=CollabMode.AUTO)
+    cfg = Config(provider="openai_compat", openai_api_key="sk-dummy", voice_enabled=False, dry_run=True)
+    disp = ToolDispatcher(actor=actor, grounder=VisualGrounder(cfg, ScreenStreamer()), emit_overlay=events.append)
+    brain = OpenAICompatBrain(cfg, ScreenStreamer(), disp, guard, events.append)
+
+    call_count = [0]
+
+    async def fake_sse_step(client, base_url, headers, messages, epoch, step_num=1, teach_coach=False):
+        call_count[0] += 1
+        await disp.dispatch("open_url", {"url": "https://cn.bing.com/images/search?q=小鲸鱼+表情包"}, epoch)
+        entry = {"kind": "say", "ts": time.monotonic(), "text": "已打开小鲸鱼表情包搜索页，请自由点选喜欢的图片！"}
+        brain.last_trace.append(entry)
+        return ([{"tool": "open_url", "args": {}, "target": "bing", "result": {"status": "ok"}}], "SAY: 已打开", False)
+
+    brain._stream_sse_step = fake_sse_step  # type: ignore[method-assign]
+    stop_ev = asyncio.Event()
+    await brain.run_task("帮我搜个小鲸鱼的表情包，我想一步步来", "http://test", {}, stop_ev)
+
+    # MUST stop after Stage 1 (call_count == 1) instead of running runaway Stage 2..15!
+    assert call_count[0] == 1
+    assert any(e.kind == "collab_handoff" for e in events)
+    assert brain._collab_session_active is True
+
+    # Simulate user freely clicking a cute whale meme at physical (620, 440) during handoff
+    guard._on_mouse_click(620, 440, None, pressed=False)
+    p_clicks = brain._collect_partner_clicks_norm()
+    assert len(p_clicks) == 1 and abs(p_clicks[0][0] - 620.6) < 1.5
+    merged = brain.compose_redirected_goal("我喜欢刚点的这只，再加个词搜戴墨镜的小鲸鱼", was_in_flight=False, partner_clicks=p_clicks)
+    assert "620" in merged and "戴墨镜的小鲸鱼" in merged
+
+
+
 
