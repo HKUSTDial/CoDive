@@ -16,15 +16,17 @@ from PyQt6.QtGui import (
     QColor,
     QFont,
     QGuiApplication,
+    QImage,
     QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
     QPolygonF,
 )
-from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from .protocol import AgentState, CollabMode, MonitorRect, OverlayEvent
+from .qr_mini import encode_qr_matrix
 
 STATE_COLORS: dict[AgentState, tuple[int, int, int]] = {
     AgentState.IDLE: (120, 130, 145),
@@ -87,6 +89,7 @@ class SkydiveCommandBar(QWidget):
         on_toggle_tts: Callable[[bool], None],
         on_toggle_pause: Callable[[], None],
         on_quit: Callable[[], None],
+        on_toggle_mesh: Optional[Callable[[], None]] = None,
         exclude_from_capture: bool = True,
         mic_active: bool = False,
         tts_active: bool = True,
@@ -98,6 +101,7 @@ class SkydiveCommandBar(QWidget):
         self._on_toggle_tts = on_toggle_tts
         self._on_toggle_pause = on_toggle_pause
         self._on_quit = on_quit
+        self._on_toggle_mesh = on_toggle_mesh
         self._mic_active = mic_active
         self._tts_active = tts_active
         self._active_mode = initial_mode
@@ -115,7 +119,7 @@ class SkydiveCommandBar(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        bar_w = min(980, max(720, monitor_geo.width() - 40))
+        bar_w = min(1040, max(760, monitor_geo.width() - 36))
         self.setFixedSize(bar_w, 58)
         cx = monitor_geo.x() + (monitor_geo.width() - bar_w) // 2
         cy = monitor_geo.y() + monitor_geo.height() - 106
@@ -205,6 +209,22 @@ class SkydiveCommandBar(QWidget):
         self.imitate_btn.setFixedHeight(32)
         self.imitate_btn.clicked.connect(self._click_imitate)
         row.addWidget(self.imitate_btn)
+
+        # Multi-Device Synergy (SDP/1.0 Android <-> PC) Drawer Toggle
+        self.mesh_btn = QPushButton("📱 多端")
+        self.mesh_btn.setToolTip("打开多端协同舱：手机扫码接入、双端共享信息舱、在电脑直接操控安卓屏幕")
+        self.mesh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mesh_btn.setFixedHeight(32)
+        self.mesh_btn.setStyleSheet(
+            "QPushButton { background: rgba(30, 41, 59, 195); color: #7dd3fc; border: 1px solid rgba(56,189,248,110); "
+            "border-radius: 9px; padding: 0 10px; font-size: 12px; font-weight: bold; }"
+            "QPushButton:hover { border-color: #ffffff; color: #ffffff; }"
+        )
+        if self._on_toggle_mesh is not None:
+            self.mesh_btn.clicked.connect(self._on_toggle_mesh)
+        else:
+            self.mesh_btn.hide()
+        row.addWidget(self.mesh_btn)
 
         # Pause / Resume & Quit
         self.pause_btn = QPushButton("⏸")
@@ -429,6 +449,20 @@ class SkydiveCommandBar(QWidget):
             self.pause_btn.setText("⏸")
             self.pause_btn.setStyleSheet(self._icon_btn_css("#334155", "#f8fafc"))
 
+    def update_mesh_badge(self, connected_count: int, phone_online: bool) -> None:
+        if connected_count > 0 or phone_online:
+            self.mesh_btn.setText(f"📱 协同({max(1, connected_count)})")
+            self.mesh_btn.setStyleSheet(
+                "QPushButton { background: rgba(5, 150, 105, 215); color: #ffffff; border: 1px solid #6ee7b7; "
+                "border-radius: 9px; padding: 0 10px; font-size: 12px; font-weight: bold; }"
+            )
+        else:
+            self.mesh_btn.setText("📱 多端")
+            self.mesh_btn.setStyleSheet(
+                "QPushButton { background: rgba(30, 41, 59, 195); color: #7dd3fc; border: 1px solid rgba(56,189,248,110); "
+                "border-radius: 9px; padding: 0 10px; font-size: 12px; font-weight: bold; }"
+            )
+
     def show_voice_status(self, status_text: str, speaking_now: bool = False) -> None:
         self._refresh_mic_ui(listening_speech=speaking_now)
         if status_text:
@@ -493,6 +527,7 @@ class SkydiveOverlay(QWidget):
         self._boxes: list[_HighlightBox] = []
         self._t0 = time.monotonic()
         self.command_bar: Optional[SkydiveCommandBar] = None
+        self.mesh_panel: Optional[SkydiveMeshPanel] = None
 
         flags = (
             Qt.WindowType.FramelessWindowHint
@@ -514,7 +549,15 @@ class SkydiveOverlay(QWidget):
     def attach_command_bar(self, bar: SkydiveCommandBar) -> None:
         self.command_bar = bar
 
+    def attach_mesh_panel(self, panel: "SkydiveMeshPanel") -> None:
+        self.mesh_panel = panel
+
     def close(self) -> bool:  # type: ignore[override]
+        if self.mesh_panel is not None:
+            try:
+                self.mesh_panel.close()
+            except RuntimeError:
+                pass
         if self.command_bar is not None:
             try:
                 self.command_bar.stop_speech()
@@ -642,6 +685,8 @@ class SkydiveOverlay(QWidget):
             self.command_bar.stop_speech()
         elif ev.kind == "voice_status" and self.command_bar is not None:
             self.command_bar.show_voice_status(str(p.get("text", "")), bool(p.get("speaking", False)))
+        elif ev.kind == "mesh_badge" and self.command_bar is not None:
+            self.command_bar.update_mesh_badge(int(p.get("count", 0)), bool(p.get("phone_online", False)))
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
         now = time.monotonic()
@@ -780,3 +825,301 @@ class SkydiveOverlay(QWidget):
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
             fm.elidedText(text, Qt.TextElideMode.ElideRight, int(rect.width() - 20)),
         )
+
+
+class _QRWidget(QWidget):
+    """Pure-QPainter crisp vector QR widget for offline LAN Android pairing."""
+
+    def __init__(self, url: str, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(124, 124)
+        try:
+            self._matrix = encode_qr_matrix(url)
+        except Exception:
+            self._matrix = []
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(255, 255, 255))
+        if not self._matrix:
+            p.end()
+            return
+        n = len(self._matrix)
+        quiet = 2
+        cell = self.width() / float(n + quiet * 2)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(15, 23, 42))
+        for r, row in enumerate(self._matrix):
+            for c, dark in enumerate(row):
+                if dark:
+                    p.drawRect(QRectF((c + quiet) * cell, (r + quiet) * cell, cell + 0.35, cell + 0.35))
+        p.end()
+
+
+class _PhoneMirrorCanvas(QWidget):
+    """Live Android Phone mirror canvas allowing direct PC mouse click, drag/swipe, right-hold, and wheel scroll."""
+
+    def __init__(self, on_remote_input: Callable[[dict], None], parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._on_remote = on_remote_input
+        self._qimg: Optional[QImage] = None
+        self._view_rect = QRectF(0, 0, 1, 1)
+        self._press_pos: Optional[QPointF] = None
+        self._press_norm: Optional[tuple[float, float]] = None
+        self.setMinimumHeight(250)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def set_jpeg_frame(self, jpeg_bytes: bytes) -> None:
+        img = QImage.fromData(jpeg_bytes, "JPEG")
+        if not img.isNull():
+            self._qimg = img
+            self.update()
+
+    def _to_norm(self, pt: QPointF) -> tuple[float, float]:
+        vr = self._view_rect
+        nx = max(0.0, min(1000.0, ((pt.x() - vr.x()) / max(1.0, vr.width())) * 1000.0))
+        ny = max(0.0, min(1000.0, ((pt.y() - vr.y()) / max(1.0, vr.height())) * 1000.0))
+        return round(nx, 1), round(ny, 1)
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        p.fillRect(self.rect(), QColor(2, 6, 23))
+        if self._qimg is None:
+            p.setPen(QColor(148, 163, 184))
+            p.setFont(QFont("Segoe UI", 9))
+            p.drawText(
+                self.rect().adjusted(16, 16, -16, -16),
+                int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
+                "等待安卓画面流 (插上 USB 手机或上方输入无线调试 IP:端口连接)\n\n手机浏览器扫码上方二维码，即可随时在手机语音/触控指挥 PC！",
+            )
+            p.end()
+            return
+        iw, ih = float(self._qimg.width()), float(self._qimg.height())
+        cw, ch = float(self.width()), float(self.height())
+        scale = min(cw / max(1.0, iw), ch / max(1.0, ih))
+        dw, dh = iw * scale, ih * scale
+        self._view_rect = QRectF((cw - dw) / 2.0, (ch - dh) / 2.0, dw, dh)
+        p.drawImage(self._view_rect, self._qimg)
+        p.end()
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        if self._qimg is None:
+            return
+        pt = event.position()
+        self._press_pos = pt
+        self._press_norm = self._to_norm(pt)
+
+    def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
+        if self._qimg is None or self._press_pos is None or self._press_norm is None:
+            return
+        end_pt = event.position()
+        end_norm = self._to_norm(end_pt)
+        moved = math.hypot(end_pt.x() - self._press_pos.x(), end_pt.y() - self._press_pos.y()) > 10.0
+        if event.button() == Qt.MouseButton.RightButton:
+            self._on_remote({"target": "phone", "op": "long_press", "x": end_norm[0], "y": end_norm[1], "duration_ms": 1100})
+        elif moved:
+            self._on_remote({
+                "target": "phone", "op": "drag",
+                "x1": self._press_norm[0], "y1": self._press_norm[1],
+                "x2": end_norm[0], "y2": end_norm[1], "duration_ms": 280,
+            })
+        else:
+            self._on_remote({"target": "phone", "op": "click", "x": end_norm[0], "y": end_norm[1]})
+        self._press_pos = None
+        self._press_norm = None
+
+    def wheelEvent(self, event) -> None:  # type: ignore[override]
+        if self._qimg is None:
+            return
+        nx, ny = self._to_norm(event.position())
+        dy = 5 if event.angleDelta().y() > 0 else -5
+        self._on_remote({"target": "phone", "op": "scroll", "x": nx, "y": ny, "dy": dy})
+
+
+class SkydiveMeshPanel(QWidget):
+    """Floating PC Multi-Device Synergy Drawer: QR Pairing + Live Android Mirror + Shared Vault."""
+
+    def __init__(self, hub, monitor_geo, exclude_from_capture: bool = True) -> None:
+        super().__init__(None)
+        self.hub = hub
+        self._exclude_from_capture = exclude_from_capture
+        self._ui_q: queue.Queue[tuple[str, object]] = queue.Queue()
+        self._drag_offset: Optional[QPoint] = None
+
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFixedSize(376, 560)
+        self.move(monitor_geo.x() + monitor_geo.width() - 398, max(50, monitor_geo.y() + monitor_geo.height() - 680))
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        card = QFrame(self)
+        card.setStyleSheet(
+            "QFrame { background: rgba(15, 23, 42, 244); border: 1.5px solid rgba(56, 189, 248, 200); border-radius: 18px; }"
+        )
+        outer.addWidget(card)
+
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(13, 11, 13, 12)
+        lay.setSpacing(8)
+
+        # Header
+        hdr = QHBoxLayout()
+        title = QLabel("📱 SDP/1.0 多端协同舱 (Android ↔ PC)")
+        title.setStyleSheet("color: #38bdf8; font-size: 13px; font-weight: bold; border: none; background: transparent;")
+        hdr.addWidget(title)
+        close_b = QPushButton("✕")
+        close_b.setFixedSize(26, 26)
+        close_b.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_b.setStyleSheet("QPushButton { background: #1e293b; color: #cbd5e1; border-radius: 7px; border: none; font-weight: bold; }")
+        close_b.clicked.connect(self.hide)
+        hdr.addWidget(close_b)
+        lay.addLayout(hdr)
+
+        # QR + URL row
+        qr_row = QHBoxLayout()
+        qr_row.setSpacing(10)
+        self.qr_widget = _QRWidget(self.hub.pairing_url, self)
+        qr_row.addWidget(self.qr_widget)
+
+        info_col = QVBoxLayout()
+        info_col.setSpacing(5)
+        lbl = QLabel("安卓相机/微信/Chrome 扫码即连：\n语音/打字指挥 · 触控电脑 · 双端同步")
+        lbl.setWordWrap(True)
+        lbl.setStyleSheet("color: #cbd5e1; font-size: 11px; border: none; background: transparent;")
+        info_col.addWidget(lbl)
+
+        self.url_lbl = QLabel(self.hub.pairing_url)
+        self.url_lbl.setWordWrap(True)
+        self.url_lbl.setStyleSheet("color: #7dd3fc; font-size: 11px; font-weight: bold; border: none; background: transparent;")
+        info_col.addWidget(self.url_lbl)
+
+        copy_btn = QPushButton("📋 复制手机接入链接")
+        copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        copy_btn.setFixedHeight(28)
+        copy_btn.setStyleSheet("QPushButton { background: #0284c7; color: #fff; border-radius: 7px; font-size: 11px; font-weight: bold; border: none; }")
+        copy_btn.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.hub.pairing_url))
+        info_col.addWidget(copy_btn)
+        qr_row.addLayout(info_col, stretch=1)
+        lay.addLayout(qr_row)
+
+        # Wireless ADB connect row
+        adb_row = QHBoxLayout()
+        self.adb_inp = QLineEdit()
+        self.adb_inp.setPlaceholderText("安卓无线调试 IP:端口 (如 192.168.0.108:5555)")
+        self.adb_inp.setFixedHeight(28)
+        self.adb_inp.setStyleSheet("QLineEdit { background: #020617; color: #f8fafc; border: 1px solid #334155; border-radius: 7px; padding: 0 8px; font-size: 11px; }")
+        adb_btn = QPushButton("无线连安卓")
+        adb_btn.setFixedHeight(28)
+        adb_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        adb_btn.setStyleSheet("QPushButton { background: #059669; color: #fff; border-radius: 7px; padding: 0 9px; font-size: 11px; font-weight: bold; border: none; }")
+        adb_btn.clicked.connect(self._connect_adb)
+        adb_row.addWidget(self.adb_inp, stretch=1)
+        adb_row.addWidget(adb_btn)
+        lay.addLayout(adb_row)
+
+        # Live Android Mirror Canvas
+        self.mirror = _PhoneMirrorCanvas(self._dispatch_phone_input, self)
+        lay.addWidget(self.mirror, stretch=1)
+
+        # Android Nav buttons
+        nav_row = QHBoxLayout()
+        for label, nav_op in (("◀ 返回", "back"), ("● 桌面", "home"), ("■ 最近任务", "recents")):
+            nb = QPushButton(label)
+            nb.setFixedHeight(27)
+            nb.setCursor(Qt.CursorShape.PointingHandCursor)
+            nb.setStyleSheet("QPushButton { background: #1e293b; color: #e2e8f0; border-radius: 7px; font-size: 11px; font-weight: bold; border: 1px solid #334155; }")
+            nb.clicked.connect(lambda _, op=nav_op: self._dispatch_phone_input({"target": "phone", "op": "mobile_nav", "button": op}))
+            nav_row.addWidget(nb)
+        lay.addLayout(nav_row)
+
+        # Shared Vault Quick Push
+        v_row = QHBoxLayout()
+        self.vault_inp = QLineEdit()
+        self.vault_inp.setPlaceholderText("同步文字/链接到手机共享舱…")
+        self.vault_inp.setFixedHeight(28)
+        self.vault_inp.setStyleSheet("QLineEdit { background: #020617; color: #f8fafc; border: 1px solid #334155; border-radius: 7px; padding: 0 8px; font-size: 11px; }")
+        self.vault_inp.returnPressed.connect(self._push_vault)
+        v_btn = QPushButton("⚡ 同步双端")
+        v_btn.setFixedHeight(28)
+        v_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        v_btn.setStyleSheet("QPushButton { background: #4f46e5; color: #fff; border-radius: 7px; padding: 0 9px; font-size: 11px; font-weight: bold; border: none; }")
+        v_btn.clicked.connect(self._push_vault)
+        v_row.addWidget(self.vault_inp, stretch=1)
+        v_row.addWidget(v_btn)
+        lay.addLayout(v_row)
+
+        self.hub.on_phone_frame_Listeners.append(lambda jpg, _w, _h: self._ui_q.put(("frame", jpg)))
+        self.hub.on_hub_state_listeners.append(lambda snap: self._ui_q.put(("state", snap)))
+
+        self._poll_timer = QTimer(self)
+        self._poll_timer.timeout.connect(self._drain_ui_q)
+        self._poll_timer.start(45)
+
+    def _drain_ui_q(self) -> None:
+        latest_frame: Optional[bytes] = None
+        latest_state: Optional[dict] = None
+        while True:
+            try:
+                kind, payload = self._ui_q.get_nowait()
+                if kind == "frame":
+                    latest_frame = payload  # type: ignore[assignment]
+                elif kind == "state":
+                    latest_state = payload  # type: ignore[assignment]
+            except queue.Empty:
+                break
+        if latest_frame is not None:
+            self.mirror.set_jpeg_frame(latest_frame)
+        if latest_state is not None:
+            self.url_lbl.setText(str(latest_state.get("pairing_url", self.hub.pairing_url)))
+
+    def _connect_adb(self) -> None:
+        hp = self.adb_inp.text().strip()
+        if not hp:
+            return
+        from .mobile_adb import connect_wireless_adb
+
+        ok, msg = connect_wireless_adb(hp)
+        if ok:
+            self.hub._try_discover_adb_once()
+        self.adb_inp.setText("")
+        self.adb_inp.setPlaceholderText(msg[:48])
+
+    def _dispatch_phone_input(self, payload: dict) -> None:
+        loop = getattr(self.hub, "_loop", None)
+        if loop is not None and not loop.is_closed():
+            import asyncio
+
+            asyncio.run_coroutine_threadsafe(self.hub.execute_human_remote_input(payload, source="pc"), loop)
+
+    def _push_vault(self) -> None:
+        val = self.vault_inp.text().strip()
+        if not val:
+            return
+        self.vault_inp.clear()
+        self.hub.vault.put("PC共享内容", val, source="pc")
+        self.hub.record_feed("cmd", "🔗 PC共享", val[:72])
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        if sys.platform == "win32" and self._exclude_from_capture:
+            try:
+                ctypes.windll.user32.SetWindowDisplayAffinity(int(self.winId()), 0x00000011)
+            except Exception:
+                pass
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() < 42:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, event) -> None:  # type: ignore[override]
+        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+
+    def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
+        self._drag_offset = None

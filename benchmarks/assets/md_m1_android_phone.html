@@ -1,0 +1,39 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"/>
+<style>
+  * { box-sizing: border-box; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+  body { margin: 0; background: #0b1120; color: #f8fafc; padding: 18px 16px; user-select: none; }
+  .statusbar { display: flex; justify-content: space-between; font-size: 13px; color: #94a3b8; margin-bottom: 16px; }
+  .app-hdr { font-size: 21px; font-weight: 800; color: #38bdf8; margin-bottom: 16px; }
+  .card {
+    background: #1e293b; border: 2px solid #38bdf8; border-radius: 18px;
+    padding: 20px 18px; cursor: pointer; margin-bottom: 18px;
+  }
+  .card-title { font-size: 18px; font-weight: 800; color: #ffffff; margin-bottom: 8px; }
+  .card-sub { font-size: 14px; color: #7dd3fc; }
+  .detail-box {
+    display: none; background: #064e3b; border: 2px solid #10b981;
+    border-radius: 18px; padding: 20px 18px;
+  }
+  .kv { font-size: 22px; font-weight: 900; color: #fef08a; margin: 12px 0; letter-spacing: 1px; }
+  .lbl { font-size: 14px; color: #a7f3d0; }
+</style></head><body>
+  <div class="statusbar"><span>5G · Android 15</span><span>100% 🔋</span></div>
+  <div class="app-hdr">📱 闪信差旅助手 (Android)</div>
+  <div id="msgCard" class="card" onclick="openCard()">
+    <div class="card-title">✈️ 差旅秘书：今日出差行程通知</div>
+    <div class="card-sub">👉 点击此处展开航班号与动态核验码</div>
+  </div>
+  <div id="detailBox" class="detail-box">
+    <div class="lbl">今日出差航班号 (Flight No)：</div>
+    <div class="kv" id="flightVal">MU5186</div>
+    <div class="lbl">企业报销动态核验码 (Passcode)：</div>
+    <div class="kv" id="codeVal">739204</div>
+  </div>
+<script>
+  window.__phoneState = { expanded: false };
+  function openCard() {
+    window.__phoneState.expanded = true;
+    document.getElementById("detailBox").style.display = "block";
+    document.getElementById("msgCard").style.borderColor = "#10b981";
+  }
+</script></body></html>

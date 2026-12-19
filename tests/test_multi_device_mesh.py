@@ -1,0 +1,389 @@
+"""Comprehensive unit & integration tests for `SDP/1.0` Multi-Device Synergy (Android Phone <-> PC)."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import queue
+import struct
+from typing import Any
+
+import httpx
+import numpy as np
+import pytest
+import websockets
+from PIL import Image, ImageDraw
+
+from nano_skydive.actor import DesktopActor, SafetyGuard
+from nano_skydive.grounder import VisualGrounder
+from nano_skydive.mesh import (
+    SDP_FRAME_AUDIO_PCM16,
+    SDP_FRAME_SCREEN_JPEG,
+    SDP_FRAME_TOUCH_FAST,
+    MultiDeviceDispatcher,
+    RemoteSDPNodeClient,
+    SharedContextVault,
+    SkydiveMeshHub,
+    detect_lan_ipv4,
+    pack_sdp_binary,
+    score_lan_ipv4,
+    unpack_sdp_binary,
+)
+from nano_skydive.mobile_adb import (
+    ADBAndroidActor,
+    ADBAndroidStreamer,
+    format_adb_ascii_text,
+    parse_adb_devices_output,
+)
+from nano_skydive.protocol import AgentState, CollabMode, Config, MonitorRect, OverlayEvent, ScreenFrame
+from nano_skydive.qr_mini import encode_qr_matrix, encode_qr_svg
+from nano_skydive.screen import CoordinateMapper
+
+
+class _FakeEndpointStreamer:
+    def __init__(self, width: int, height: int, color: tuple[int, int, int]) -> None:
+        self.rect = MonitorRect(0, 0, width, height)
+        self.color = color
+        self.ticks = 0
+
+    @property
+    def monitor_rect(self) -> MonitorRect:
+        return self.rect
+
+    def _make_img(self) -> Image.Image:
+        self.ticks += 1
+        img = Image.new("RGB", (self.rect.width, self.rect.height), self.color)
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((40, 60, 180, 140), fill=(255, 255, (self.ticks * 23) % 255))
+        return img
+
+    def capture_stream_frame(self, force: bool = False) -> ScreenFrame:
+        img = self._make_img()
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=80)
+        return ScreenFrame(buf.getvalue(), img.width, img.height, self.rect, 1.0, 42.0)
+
+    def quick_thumb(self) -> np.ndarray:
+        img = self._make_img()
+        return np.asarray(img.resize((36, 64)), dtype=np.float32)
+
+    def capture_high_res(self, max_dim: int = 1920, quality: int = 88) -> ScreenFrame:
+        return self.capture_stream_frame(force=True)
+
+    def capture_crop_zoom(
+        self, center_x: float, center_y: float, half_span: float = 180.0, quality: int = 92
+    ) -> tuple[bytes, float, float, float, float]:
+        frame = self.capture_stream_frame(force=True)
+        return frame.jpeg_bytes, max(0.0, center_x - 150.0), max(0.0, center_y - 150.0), min(1000.0, center_x + 150.0), min(1000.0, center_y + 150.0)
+
+
+class _RecordingPhoneActor:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.collab_mode = CollabMode.AUTO
+
+    def execute(self, name: str, args: dict[str, Any], epoch: Any = None) -> dict[str, Any]:
+        self.calls.append((name, dict(args)))
+        return {"status": "ok", "executed_on": "remote_phone_node", "tool": name, "args": dict(args)}
+
+
+def test_sdp_binary_codec_roundtrip_and_malformed_safety() -> None:
+    jpg = b"\xff\xd8\xff\xe0FAKE_JPEG_PAYLOAD\xff\xd9"
+    pkt = pack_sdp_binary(SDP_FRAME_SCREEN_JPEG, "phone", 1080, 2400, 77, jpg)
+    unpacked = unpack_sdp_binary(pkt)
+    assert unpacked is not None
+    assert unpacked.frame_type == SDP_FRAME_SCREEN_JPEG
+    assert unpacked.device_id == "phone"
+    assert unpacked.arg1 == 1080
+    assert unpacked.arg2 == 2400
+    assert unpacked.seq == 77
+    assert unpacked.payload == jpg
+
+    pcm = b"\x00\x01" * 160
+    pkt_audio = pack_sdp_binary(SDP_FRAME_AUDIO_PCM16, "android-mic", 16000, 1, 9, pcm)
+    up_a = unpack_sdp_binary(pkt_audio)
+    assert up_a is not None and up_a.frame_type == SDP_FRAME_AUDIO_PCM16 and up_a.arg1 == 16000
+
+    assert unpack_sdp_binary(b"") is None
+    assert unpack_sdp_binary(b"BADHEADER12345") is None
+    assert unpack_sdp_binary(b"SD\x11\x40\x00\x10\x00\x10\x00\x00\x00\x01short") is None
+
+
+def test_lan_ipv4_detection_filters_clash_tun_and_loopback() -> None:
+    assert score_lan_ipv4("127.0.0.1") < 0
+    assert score_lan_ipv4("198.18.0.1") < 0
+    assert score_lan_ipv4("198.19.255.4") < 0
+    assert score_lan_ipv4("169.254.8.9") < 0
+    assert score_lan_ipv4("192.168.0.106") > score_lan_ipv4("172.24.16.1")
+
+    chosen = detect_lan_ipv4(["127.0.0.1", "198.18.0.1", "169.254.1.2", "172.24.16.1", "192.168.0.106"])
+    assert chosen == "192.168.0.106"
+
+
+def test_qr_mini_matrix_and_svg_generation() -> None:
+    url = "http://192.168.0.106:8765/?token=a1b2c3"
+    mat = encode_qr_matrix(url)
+    n = len(mat)
+    assert n in (29, 33, 37)
+    # Verify 7x7 finder outer borders & inner 3x3 centers at top-left, top-right, bottom-left
+    for top, left in ((0, 0), (0, n - 7), (n - 7, 0)):
+        assert all(mat[top][left + i] for i in range(7))
+        assert all(mat[top + 6][left + i] for i in range(7))
+        assert mat[top + 3][left + 3] is True
+    svg = encode_qr_svg(url)
+    assert svg.startswith("<svg ") and "</svg>" in svg and "<rect " in svg
+
+
+def test_shared_context_vault_sync_and_prompt_formatting() -> None:
+    changes = [0]
+    vault = SharedContextVault(on_change=lambda: changes.__setitem__(0, changes[0] + 1))
+    vault.put("flight_no", "MU5108", source="phone")
+    vault.put("passcode", "884219", source="dive")
+    vault.put("flight_no", "MU5108-UPDATED", source="phone")  # Upsert moves to top
+
+    snap = vault.snapshot()
+    assert len(snap) == 2
+    assert snap[0]["key"] == "flight_no" and snap[0]["value"] == "MU5108-UPDATED"
+    assert vault.get("passcode") == "884219"
+    assert changes[0] == 3
+    prompt_txt = vault.format_for_prompt()
+    assert "SHARED CROSS-DEVICE VAULT" in prompt_txt
+    assert "MU5108-UPDATED" in prompt_txt and "884219" in prompt_txt
+
+
+def test_adb_android_streamer_and_actor_commands() -> None:
+    sample_out = (
+        "List of devices attached\n"
+        "R5CW12345AB    device product:dm1q model:SM_S9110 device:dm1q transport_id:2\n"
+        "emulator-5554  offline\n"
+    )
+    devs = parse_adb_devices_output(sample_out)
+    assert len(devs) == 1
+    assert devs[0].serial == "R5CW12345AB" and devs[0].model == "SM S9110"
+    assert format_adb_ascii_text("hello world!") == "hello%sworld\\!"
+
+    img = Image.new("RGB", (1080, 2400), (20, 40, 80))
+    png_buf = io.BytesIO()
+    img.save(png_buf, format="PNG")
+    png_bytes = png_buf.getvalue()
+
+    streamer = ADBAndroidStreamer(
+        serial="R5CW12345AB",
+        adb_bin="adb",
+        runner=lambda _cmd, _t: png_bytes,
+    )
+    sf = streamer.capture_stream_frame(force=True)
+    assert sf is not None and streamer.monitor_rect.width == 1080 and streamer.monitor_rect.height == 2400
+    patch_jpg, x0, y0, x1, y1 = streamer.capture_crop_zoom(500, 500)
+    assert len(patch_jpg) > 200 and x0 < 500 < x1 and y0 < 500 < y1
+
+    shell_cmds: list[str] = []
+    guard = SafetyGuard()
+    actor = ADBAndroidActor(
+        serial="R5CW12345AB",
+        streamer=streamer,
+        guard=guard,
+        emit_overlay=lambda _ev: None,
+        verify_execution=False,
+        shell_runner=lambda cmd, _t: (shell_cmds.append(cmd) or 0, "ok"),
+    )
+
+    r1 = actor.execute("click", {"x": 500, "y": 500, "clicks": 1})
+    assert r1["status"] == "ok" and "input tap 540 1200" in shell_cmds[-1]
+
+    r2 = actor.execute("long_press", {"x": 500, "y": 500, "duration_ms": 1400})
+    assert r2["status"] == "ok" and "input swipe 540 1200 540 1200 1400" in shell_cmds[-1]
+
+    r3 = actor.execute("scroll", {"x": 500, "y": 500, "dy": -5})
+    assert r3["status"] == "ok"
+    # Negative dy scrolls down page -> finger swipes UP (y1 > y2)
+    assert r3["swipe"][0][1] > r3["swipe"][1][1]
+
+    r4 = actor.execute("type_text", {"text": "数据智能体2026", "clear_first": True, "press_enter": True})
+    assert r4["status"] == "ok"
+    assert any("cmd clipboard set-text" in c and "279" in c for c in shell_cmds)
+    assert shell_cmds[-1] == "input keyevent 66"
+
+    r5 = actor.execute("mobile_nav", {"button": "back"})
+    assert r5["status"] == "ok" and shell_cmds[-1] == "input keyevent 4"
+
+    r6 = actor.execute("launch_app", {"app": "微信"})
+    assert r6["status"] == "ok" and "com.tencent.mm" in shell_cmds[-1]
+
+
+@pytest.mark.asyncio
+async def test_sdp_mesh_hub_auth_binary_stream_and_bidirectional_routing() -> None:
+    cfg = Config(provider="mock", dry_run=True, grounder="none")
+    pc_streamer = _FakeEndpointStreamer(1600, 1000, (12, 24, 48))
+    phone_streamer = _FakeEndpointStreamer(430, 932, (20, 60, 45))
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING, "Mesh Test")
+    pc_actor = DesktopActor(
+        mapper=CoordinateMapper(pc_streamer.monitor_rect),
+        guard=guard,
+        emit_overlay=lambda _e: None,
+        dry_run=True,
+    )
+    ui_q: queue.Queue[str] = queue.Queue()
+
+    hub = SkydiveMeshHub(
+        config=cfg,
+        pc_streamer=pc_streamer,  # type: ignore[arg-type]
+        pc_actor=pc_actor,
+        guard=guard,
+        ui_cmd_queue=ui_q,
+        emit_overlay=lambda _e: None,
+        host="127.0.0.1",
+        port=0,
+        token="secret99",
+        stream_fps=15.0,
+        auto_adb=False,
+    )
+    await hub.start()
+    stop_ev = asyncio.Event()
+    phone_actor = _RecordingPhoneActor()
+    node_client = RemoteSDPNodeClient(
+        hub_ws_url=f"ws://127.0.0.1:{hub.port}/sdp",
+        token="secret99",
+        streamer=phone_streamer,
+        actor=phone_actor,
+        device_id="phone",
+        label="Pixel 9 Pro",
+        fps=15.0,
+    )
+    node_task = asyncio.create_task(node_client.run(stop_ev))
+
+    try:
+        await asyncio.wait_for(node_client.connected_event.wait(), timeout=4.0)
+        for _ in range(20):
+            if hub.has_device("phone"):
+                break
+            await asyncio.sleep(0.05)
+        assert hub.has_device("phone")
+
+        # 1. HTTP endpoints & token guard
+        async with httpx.AsyncClient() as http:
+            r_bad = await http.get(f"http://127.0.0.1:{hub.port}/?token=wrong")
+            assert r_bad.status_code == 401
+            r_ok = await http.get(f"http://127.0.0.1:{hub.port}/?token=secret99")
+            assert r_ok.status_code == 200 and "Nano-Skydive" in r_ok.text
+            r_qr = await http.get(f"http://127.0.0.1:{hub.port}/qr.svg")
+            assert r_qr.status_code == 200 and "<svg" in r_qr.text
+
+        # 2. Unauthorized WebSocket rejected with 4401
+        async with websockets.connect(f"ws://127.0.0.1:{hub.port}/sdp?token=bad", compression=None) as bad_ws:
+            await bad_ws.send(json.dumps({"type": "PING"}))
+            with pytest.raises(websockets.ConnectionClosed) as exc_info:
+                await bad_ws.recv()
+            assert exc_info.value.rcvd is not None and exc_info.value.rcvd.code == 4401
+
+        # 3. Authenticated Android Mobile Cockpit receives WELCOME, binary 0x11 PC & Phone streams, and controls both!
+        async with websockets.connect(f"ws://127.0.0.1:{hub.port}/sdp?token=secret99", compression=None) as mobile_ws:
+            first_raw = await asyncio.wait_for(mobile_ws.recv(), timeout=3.0)
+            welcome = json.loads(str(first_raw))
+            assert welcome["type"] == "WELCOME"
+            assert any(d["id"] == "phone" and d["online"] for d in welcome["devices"])
+
+            # Wait for at least one binary 0x11 PC JPEG frame
+            got_pc_binary = False
+            for _ in range(15):
+                msg = await asyncio.wait_for(mobile_ws.recv(), timeout=2.0)
+                if isinstance(msg, (bytes, bytearray)):
+                    bf = unpack_sdp_binary(bytes(msg))
+                    if bf and bf.frame_type == SDP_FRAME_SCREEN_JPEG and bf.device_id == "pc":
+                        got_pc_binary = True
+                        break
+            assert got_pc_binary
+
+            # Command from Android Phone -> PC queue
+            await mobile_ws.send(json.dumps({"type": "USER_CMD", "source": "phone", "text": "打开手机备忘录查航班号"}))
+            await asyncio.sleep(0.08)
+            assert ui_q.get_nowait() == "打开手机备忘录查航班号"
+
+            # Mode sync from Android Phone -> PC & Phone actors
+            await mobile_ws.send(json.dumps({"type": "MODE_SET", "mode": "collab", "source": "phone"}))
+            await asyncio.sleep(0.08)
+            assert pc_actor.collab_mode == CollabMode.COLLAB
+            assert phone_actor.collab_mode == CollabMode.COLLAB
+
+            # Binary fast-touch packet (`0x13`) from Android Phone -> PC
+            touch_payload = struct.pack(">BHHhh", 1, 420, 610, 0, 0)
+            await mobile_ws.send(pack_sdp_binary(SDP_FRAME_TOUCH_FAST, "pc", 0, 0, 1, touch_payload))
+            await asyncio.sleep(0.08)
+            rem_clicks = hub.drain_remote_partner_clicks()
+            assert (420.0, 610.0) in rem_clicks["pc"]
+
+            # Direct human remote input onto Phone
+            await mobile_ws.send(json.dumps({"type": "REMOTE_INPUT", "target": "phone", "op": "click", "x": 310, "y": 740}))
+            await asyncio.sleep(0.12)
+            assert any(name == "click" and args["x"] == 310.0 and args["y"] == 740.0 for name, args in phone_actor.calls)
+
+        # 4. MultiDeviceDispatcher routes PC vs Phone + share_context cleanly
+        pc_actor.collab_mode = CollabMode.ACT
+        phone_actor.collab_mode = CollabMode.ACT
+        disp = MultiDeviceDispatcher(
+            actor=pc_actor,
+            grounder=VisualGrounder(cfg, pc_streamer),  # type: ignore[arg-type]
+            emit_overlay=hub.emit_overlay,
+            hub=hub,
+        )
+        res_ph = await disp.dispatch("click", {"device": "phone", "x": 220, "y": 480, "target": "确认按钮"})
+        assert res_ph["status"] == "ok" and res_ph["device"] == "phone"
+        assert phone_actor.calls[-1][0] == "click" and phone_actor.calls[-1][1]["x"] == 220
+
+        res_sh = await disp.dispatch("share_context", {"key": "order_code", "value": "SD-2026-9981"})
+        assert res_sh["status"] == "ok" and hub.vault.get("order_code") == "SD-2026-9981"
+
+        res_pc = await disp.dispatch("click", {"device": "pc", "x": 640, "y": 520, "target": "PC提交框"})
+        assert res_pc["status"] == "ok" and res_pc["device"] == "pc"
+    finally:
+        stop_ev.set()
+        node_task.cancel()
+        await hub.stop()
+
+
+def test_pyqt6_mesh_panel_and_command_bar_badge() -> None:
+    import sys
+    from PyQt6.QtCore import QRect
+    from PyQt6.QtWidgets import QApplication
+    from nano_skydive.overlay import SkydiveCommandBar, SkydiveMeshPanel
+
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    assert app is not None
+    cfg = Config(provider="mock", dry_run=True)
+    pc_streamer = _FakeEndpointStreamer(1600, 1000, (12, 24, 48))
+    guard = SafetyGuard()
+    pc_actor = DesktopActor(
+        mapper=CoordinateMapper(pc_streamer.monitor_rect),
+        guard=guard,
+        emit_overlay=lambda _e: None,
+        dry_run=True,
+    )
+    hub = SkydiveMeshHub(
+        config=cfg,
+        pc_streamer=pc_streamer,  # type: ignore[arg-type]
+        pc_actor=pc_actor,
+        guard=guard,
+        ui_cmd_queue=queue.Queue(),
+        emit_overlay=lambda _e: None,
+        auto_adb=False,
+    )
+    panel = SkydiveMeshPanel(hub=hub, monitor_geo=QRect(0, 0, 1600, 1000), exclude_from_capture=False)
+    bar = SkydiveCommandBar(
+        monitor_geo=QRect(0, 0, 1600, 1000),
+        initial_mode=CollabMode.AUTO,
+        on_submit_command=lambda _c: None,
+        on_toggle_mic=lambda _m: None,
+        on_toggle_tts=lambda _t: None,
+        on_toggle_pause=lambda: None,
+        on_quit=lambda: None,
+        on_toggle_mesh=lambda: None,
+        exclude_from_capture=False,
+    )
+    bar.update_mesh_badge(connected_count=1, phone_online=True)
+    assert "协同(1)" in bar.mesh_btn.text()
+    frame = pc_streamer.capture_stream_frame(force=True)
+    panel.mirror.set_jpeg_frame(frame.jpeg_bytes)
+    panel.close()
+    bar.close()

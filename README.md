@@ -107,7 +107,26 @@ nano-skydive --provider gemini \
 
 > Add `--grounder-strict` to abort clicks cleanly (`status="grounding_failed"`) rather than falling back to System-1 coordinates when an element is off-screen.
 
-### 5. Standardized Long-Horizon Real-Desktop Benchmark (`Bilibili + PowerPoint`)
+### 5. Multi-Device Cross-Endpoint Synergy (`SDP/1.0`: Android Phone ↔ Desktop PC)
+
+Unify your **Android Phone** and **Desktop PC** over **`SDP/1.0` (Skydive Duplex Protocol)**—a private, zero-Base64 binary + JSON LAN duplex protocol on a single port:
+
+- **Command from Anywhere & Lockstep Sync**: Speak or type instructions, switch modes (`Auto / Act / Teach / Collab`), tap `⏭ 继续`, pause (`⏸`), or emergency-stop (`🛑`) from **either your Android Phone or PC**; state and live timelines synchronize across both screens in `< 5 ms`.
+- **Binocular Dual-Device AI (`device="pc"` & `device="phone"`)**: `Dive` inspects both screens simultaneously with per-device `VisualGrounder(crop_zoom)`, operates Android apps (`USB / Wireless ADB` or `SDP/1.0` node) to fetch codes/notes, syncs them via `share_context` (`SharedContextVault`), and finishes work on PC in one continuous loop.
+- **Human Controls Either Device from Either Side**: Touch-control your PC desktop live from the zero-install Android PWA Cockpit (`http://<LAN-IP>:8765/?token=...`), or mouse-control your Android Phone live inside the PC `📱 多端协同舱` mirror drawer!
+
+```bash
+# Double-click `start-mesh.bat` on Windows, or launch from CLI:
+nano-skydive --mesh
+
+# Optional: auto-connect to an Android phone over Wi-Fi Wireless Debugging on startup:
+nano-skydive --mesh --adb-connect 192.168.0.108:5555
+
+# Run the 3-scenario live Android <-> PC SDP/1.0 Multi-Device Synergy Benchmark:
+python -m benchmarks.multi_device_synergy_bench
+```
+
+### 6. Standardized Long-Horizon Real-Desktop Benchmark (`Bilibili + PowerPoint`)
 
 Measure repeatable multi-app task success rate across **8 objective OS / Win32 / PowerPoint-COM ground-truth checkpoints** (Browser → Bilibili weather video search → open video → scrub timeline → click Like → spoken video summary → scroll & summarize comments → launch Microsoft PowerPoint → author `>= 2` architecture report slides):
 

@@ -18,6 +18,7 @@ from .screen import ScreenStreamer
 
 GROUNDING_PROMPT_TEMPLATE = (
     "Locate the exact center of this UI element on the screenshot: {target!r}.\n"
+    "For text inputs or search boxes, return a point INSIDE the editable box interior (not the text label outside/above it).\n"
     "If found, return ONLY valid JSON: "
     '{{"found": true, "x": <number 0..1000>, "y": <number 0..1000>}}.\n'
     'If not visible, return {{"found": false}}.'
