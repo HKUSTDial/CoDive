@@ -50,20 +50,16 @@ def _win32_send_unicode(text: str) -> bool:
         class INPUT(ctypes.Structure):
             _fields_ = [("type", ctypes.c_ulong), ("u", INPUT_UNION)]
 
-        events: list[tuple[int, int]] = []
-        for ch in text:
-            b = ch.encode("utf-16-le")
-            units = [int.from_bytes(b[i : i + 2], "little") for i in range(0, len(b), 2)]
-            for u in units:
-                events.append((u, 0x0004))
-            for u in reversed(units):
-                events.append((u, 0x0004 | 0x0002))
-        arr = (INPUT * len(events))()
-        for idx, (code, flags) in enumerate(events):
-            arr[idx].type = 1
-            arr[idx].u.ki = KEYBDINPUT(0, code, flags, 0, 0)
-        sent = ctypes.windll.user32.SendInput(len(arr), ctypes.byref(arr), ctypes.sizeof(INPUT))
-        return sent == len(arr)
+        utf16 = text.encode("utf-16-le")
+        for i in range(0, len(utf16), 2):
+            code = int.from_bytes(utf16[i : i + 2], "little")
+            pair = (INPUT * 2)()
+            pair[0].type = pair[1].type = 1
+            pair[0].u.ki = KEYBDINPUT(0, code, 0x0004, 0, 0)
+            pair[1].u.ki = KEYBDINPUT(0, code, 0x0004 | 0x0002, 0, 0)
+            if ctypes.windll.user32.SendInput(2, ctypes.byref(pair), ctypes.sizeof(INPUT)) != 2:
+                return False
+        return True
     except Exception:
         return False
 
