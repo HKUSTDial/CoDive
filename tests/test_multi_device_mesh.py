@@ -428,3 +428,72 @@ def test_wireless_adb_self_loop_guard_qr_payload_and_mdns_parser() -> None:
     assert parsed[0].kind == "pairing"
     assert parsed[0].ip == "192.168.0.103"
     assert parsed[0].port == 37421
+
+
+def test_xiaomi_inject_events_permission_detection_and_dynamic_mapper_sync() -> None:
+    events: list[OverlayEvent] = []
+    calls: list[str] = []
+
+    class _DynamicStreamer:
+        def __init__(self, width: int, height: int) -> None:
+            self.adb_bin = "adb"
+            self.monitor_rect = MonitorRect(left=0, top=0, width=width, height=height)
+
+        def quick_thumb(self) -> Any:
+            import numpy as np
+            return np.zeros((32, 32), dtype=np.float32)
+
+    # 1. Non-default phone resolution (Redmi 1156x2510) synced even on fast direct `_dispatch()` mirror clicks
+    streamer = _DynamicStreamer(1156, 2510)
+    guard = SafetyGuard()
+
+    def _ok_shell(cmd: str, _timeout: float) -> tuple[int, str]:
+        calls.append(cmd)
+        return 0, ""
+
+    actor = ADBAndroidActor(
+        serial="192.168.0.103:46227",
+        streamer=streamer,  # type: ignore[arg-type]
+        guard=guard,
+        emit_overlay=events.append,
+        dry_run=False,
+        verify_execution=False,
+        shell_runner=_ok_shell,
+    )
+    res_click = actor._dispatch("click", {"x": 500, "y": 500}, guard.current_epoch)
+    assert res_click["status"] == "ok"
+    assert res_click["screen_xy"] == [578, 1254]
+    assert calls[-1] == "input tap 578 1254"
+
+    # 2. Xiaomi/Redmi `SecurityException: INJECT_EVENTS` returns explicit `permission_denied` + emits warning
+    def _miui_blocked_shell(cmd: str, _timeout: float) -> tuple[int, str]:
+        calls.append(cmd)
+        if cmd.startswith("input "):
+            return (
+                255,
+                "Exception occurred while executing 'tap':\n"
+                "java.lang.SecurityException: Injecting input events requires the caller to have the INJECT_EVENTS permission.",
+            )
+        if "com.miui.gallery" in cmd:
+            return 0, "Events injected: 1"
+        return 1, "No activities found"
+
+    blocked_actor = ADBAndroidActor(
+        serial="192.168.0.103:46227",
+        streamer=streamer,  # type: ignore[arg-type]
+        guard=guard,
+        emit_overlay=events.append,
+        dry_run=False,
+        verify_execution=False,
+        shell_runner=_miui_blocked_shell,
+    )
+    res_denied = blocked_actor.execute("click", {"x": 500, "y": 500})
+    assert res_denied["status"] == "permission_denied"
+    assert res_denied["permission"] == "INJECT_EVENTS"
+    assert any(ev.kind == "phone_permission_error" for ev in events)
+
+    # 3. Xiaomi OEM Gallery (`com.miui.gallery`) launched cleanly via `launch_app("相册")`
+    res_app = blocked_actor.execute("launch_app", {"app": "相册"})
+    assert res_app["status"] == "ok"
+    assert res_app["package"] == "com.miui.gallery"
+

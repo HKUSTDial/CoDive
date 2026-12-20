@@ -106,6 +106,44 @@ ANDROID_APP_PACKAGES: dict[str, str] = {
     "闹钟": "com.android.deskclock",
 }
 
+ANDROID_OEM_APP_CANDIDATES: dict[str, list[str]] = {
+    "gallery": [
+        "com.miui.gallery",
+        "com.coloros.gallery3d",
+        "com.vivo.gallery",
+        "com.huawei.photos",
+        "com.google.android.apps.photos",
+        "com.sec.android.gallery3d",
+        "com.android.gallery3d",
+    ],
+    "相册": [
+        "com.miui.gallery",
+        "com.coloros.gallery3d",
+        "com.vivo.gallery",
+        "com.huawei.photos",
+        "com.google.android.apps.photos",
+        "com.sec.android.gallery3d",
+        "com.android.gallery3d",
+    ],
+    "camera": [
+        "com.android.camera",
+        "com.oplus.camera",
+        "com.huawei.camera",
+        "com.sec.android.app.camera",
+    ],
+    "相机": [
+        "com.android.camera",
+        "com.oplus.camera",
+        "com.huawei.camera",
+        "com.sec.android.app.camera",
+    ],
+    "notes": ["com.miui.notes", "com.coloros.note", "com.vivo.notes"],
+    "笔记": ["com.miui.notes", "com.coloros.note", "com.vivo.notes"],
+    "备忘录": ["com.miui.notes", "com.coloros.note", "com.vivo.notes"],
+    "files": ["com.android.fileexplorer", "com.coloros.filemanager", "com.vivo.filemanager", "com.google.android.documentsui"],
+    "文件管理": ["com.android.fileexplorer", "com.coloros.filemanager", "com.vivo.filemanager", "com.google.android.documentsui"],
+}
+
 ANDROID_KEYEVENTS: dict[str, int] = {
     "home": 3,
     "back": 4,
@@ -781,6 +819,8 @@ def diagnose_wireless_environment(
         tips.append(f"🔍 已嗅探到安卓无线调试广播: {s_desc}")
     if adb_devs:
         tips.append(f"📱 当前已连安卓 ADB 设备: {', '.join(d.serial for d in adb_devs)}")
+        ok_inj, inj_msg = check_adb_inject_permission(adb_devs[0].serial, adb)
+        tips.append(inj_msg)
 
     return {
         "local_ip": local_ip,
@@ -797,6 +837,47 @@ def diagnose_wireless_environment(
         "summary": " | ".join(tips),
         "tips": tips,
     }
+
+
+def check_adb_inject_permission(serial: str, adb_bin: Optional[str] = None) -> tuple[bool, str]:
+    """Probe harmless `input keyevent 0` to detect Xiaomi/Redmi/OPPO/vivo `INJECT_EVENTS` restriction."""
+    adb = adb_bin or find_adb_binary()
+    if not adb or not serial:
+        return False, "未找到已连接的安卓 ADB 设备。"
+    rc, out = _run_cmd_text([adb, "-s", serial, "shell", "input keyevent 0"], timeout=3.5)
+    if rc == 0 and "securityexception" not in out.lower() and "inject_events" not in out.lower():
+        return True, "✅ 安卓触控注入权限 (INJECT_EVENTS) 正常，电脑可直接操控手机！"
+    _b_rc, brand_out = _run_cmd_text([adb, "-s", serial, "shell", "getprop ro.product.brand"], timeout=2.5)
+    brand = brand_out.strip().lower()
+    if any(k in brand for k in ("redmi", "xiaomi", "poco")):
+        return (
+            False,
+            "⚠️ 检测到小米/Redmi 手机拦截了电脑控屏！请在手机【设置 → 更多设置 → 开发者选项】往下滑开启【USB 调试（安全设置）】（允许通过调试模拟点击，点【📲 跳开发者选项】可一键直达）！",
+        )
+    return (
+        False,
+        "⚠️ 手机系统拦截了电脑模拟点击 (INJECT_EVENTS)！请在手机【开发者选项】中开启【USB 调试（安全设置）】或【禁止权限监控 / 允许模拟点击】！",
+    )
+
+
+def open_adb_developer_options(serial: Optional[str] = None, adb_bin: Optional[str] = None) -> tuple[bool, str]:
+    """Jump the connected Android phone straight to the Developer Options settings screen."""
+    adb = adb_bin or find_adb_binary()
+    if not adb:
+        return False, "未找到 adb.exe。"
+    target_serial = serial
+    if not target_serial:
+        devs = list_adb_devices(adb)
+        if not devs:
+            return False, "当前没有已连接的安卓设备。"
+        target_serial = devs[0].serial
+    rc, out = _run_cmd_text(
+        [adb, "-s", target_serial, "shell", "am start -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS"],
+        timeout=4.0,
+    )
+    if rc == 0 and "error" not in out.lower():
+        return True, "📲 已在手机上自动打开【开发者选项】！请往下滑找到并开启【USB 调试（安全设置）】即可立即在电脑控屏！"
+    return False, f"打开开发者选项失败：{out[:80]}"
 
 
 def format_adb_ascii_text(text: str) -> str:
@@ -987,6 +1068,22 @@ class ADBAndroidActor:
             return self._shell_runner(shell_cmd, timeout)
         return _run_cmd_text([self.adb_bin, "-s", self.serial, "shell", shell_cmd], timeout=timeout)
 
+    def _shell_input_checked(self, shell_cmd: str, timeout: float = 5.0) -> Optional[dict[str, Any]]:
+        """Run an `input ...` shell command and surface Xiaomi/OEM `INJECT_EVENTS` blocks immediately."""
+        rc, out = self._shell(shell_cmd, timeout=timeout)
+        low = out.lower()
+        if "inject_events" in low or "securityexception" in low:
+            hint = (
+                "⚠️ 小米/Redmi 等手机需在【开发者选项】开启【USB 调试（安全设置）】（允许模拟点击）后，电脑才能点击手机屏幕！"
+                "可点协同舱【📲 跳开发者选项】一键在手机打开该页面。"
+            )
+            self.emit_overlay(OverlayEvent("toast", {"text": "⚠️ 请在手机开发者选项开启【USB调试(安全设置)】", "duration": 5.5}))
+            self.emit_overlay(OverlayEvent("phone_permission_error", {"message": hint}))
+            return {"status": "permission_denied", "permission": "INJECT_EVENTS", "error": hint}
+        if rc != 0 and out:
+            return {"status": "error", "error": out[:160]}
+        return None
+
     def set_clipboard(self, text: str) -> bool:
         code, _ = self._shell(f"cmd clipboard set-text {shlex.quote(text)}")
         return code == 0
@@ -1045,16 +1142,18 @@ class ADBAndroidActor:
             return {"status": "error", "device": "phone", "error": str(exc)}
 
     def _dispatch(self, name: str, args: dict[str, Any], epoch: int) -> dict[str, Any]:
+        # Always synchronize CoordinateMapper to live phone screen resolution (e.g. 1156x2510) on EVERY path!
+        self._sync_mapper()
+
         if name == "click":
             px, py = self.mapper.to_screen(args["x"], args["y"])
             clicks = max(1, min(3, int(args.get("clicks", 1))))
             self.emit_overlay(OverlayEvent("phone_ripple", {"x": float(args["x"]), "y": float(args["y"]), "label": str(args.get("target", "tap"))}))
             if not self.dry_run:
-                if clicks == 1:
-                    self._shell(f"input tap {px} {py}")
-                else:
-                    taps = " && sleep 0.05 && ".join(f"input tap {px} {py}" for _ in range(clicks))
-                    self._shell(taps)
+                cmd_s = f"input tap {px} {py}" if clicks == 1 else " && sleep 0.05 && ".join(f"input tap {px} {py}" for _ in range(clicks))
+                err = self._shell_input_checked(cmd_s)
+                if err is not None:
+                    return err
             return {"status": "ok", "dry_run": self.dry_run, "screen_xy": [px, py], "clicks": clicks}
 
         if name == "long_press":
@@ -1062,7 +1161,9 @@ class ADBAndroidActor:
             dur_ms = max(250, min(8000, int(args.get("duration_ms", 1200))))
             self.emit_overlay(OverlayEvent("phone_ripple", {"x": float(args["x"]), "y": float(args["y"]), "label": f"hold {dur_ms}ms"}))
             if not self.dry_run:
-                self._shell(f"input swipe {px} {py} {px} {py} {dur_ms}", timeout=max(5.0, dur_ms / 1000.0 + 3.0))
+                err = self._shell_input_checked(f"input swipe {px} {py} {px} {py} {dur_ms}", timeout=max(5.0, dur_ms / 1000.0 + 3.0))
+                if err is not None:
+                    return err
             return {"status": "ok", "dry_run": self.dry_run, "screen_xy": [px, py], "held_ms": dur_ms}
 
         if name == "drag":
@@ -1077,7 +1178,9 @@ class ADBAndroidActor:
             dur_ms = max(120, min(4000, int(args.get("duration_ms", 340))))
             self.emit_overlay(OverlayEvent("phone_ripple", {"x": float(x2), "y": float(y2), "label": "swipe"}))
             if not self.dry_run:
-                self._shell(f"input swipe {px1} {py1} {px2} {py2} {dur_ms}", timeout=max(5.0, dur_ms / 1000.0 + 2.5))
+                err = self._shell_input_checked(f"input swipe {px1} {py1} {px2} {py2} {dur_ms}", timeout=max(5.0, dur_ms / 1000.0 + 2.5))
+                if err is not None:
+                    return err
             return {"status": "ok", "dry_run": self.dry_run, "from": [px1, py1], "to": [px2, py2]}
 
         if name == "draw_path":
@@ -1129,7 +1232,9 @@ class ADBAndroidActor:
             px1, py1 = self.mapper.to_screen(x_start, y_start)
             px2, py2 = self.mapper.to_screen(x_end, y_end)
             if not self.dry_run:
-                self._shell(f"input swipe {px1} {py1} {px2} {py2} 260")
+                err = self._shell_input_checked(f"input swipe {px1} {py1} {px2} {py2} 260")
+                if err is not None:
+                    return err
             return {"status": "ok", "dry_run": self.dry_run, "swipe": [[px1, py1], [px2, py2]]}
 
         if name == "type_text":
@@ -1137,7 +1242,9 @@ class ADBAndroidActor:
                 px, py = self.mapper.to_screen(float(args["x"]), float(args["y"]))
                 self.emit_overlay(OverlayEvent("phone_ripple", {"x": float(args["x"]), "y": float(args["y"]), "label": "focus & type"}))
                 if not self.dry_run:
-                    self._shell(f"input tap {px} {py}")
+                    err = self._shell_input_checked(f"input tap {px} {py}")
+                    if err is not None:
+                        return err
                     time.sleep(0.14)
             text = str(args.get("text", ""))
             clear_first = bool(args.get("clear_first", False))
@@ -1150,15 +1257,23 @@ class ADBAndroidActor:
                 is_pure_ascii = all(32 <= ord(c) <= 126 for c in text)
                 if text:
                     if is_pure_ascii:
-                        self._shell(f"input text {format_adb_ascii_text(text)}")
+                        err = self._shell_input_checked(f"input text {format_adb_ascii_text(text)}")
+                        if err is not None:
+                            return err
                     else:
                         # Unicode / Chinese CJK input via Android Clipboard Paste + ADBKeyboard fallback
-                        rc, _ = self._shell(f"cmd clipboard set-text {shlex.quote(text)} && input keyevent 279")
+                        rc, out = self._shell(f"cmd clipboard set-text {shlex.quote(text)} && input keyevent 279")
+                        if "securityexception" in out.lower() or "inject_events" in out.lower():
+                            err = self._shell_input_checked("input keyevent 0")
+                            if err is not None:
+                                return err
                         if rc != 0:
                             b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
                             self._shell(f"am broadcast -a ADB_INPUT_B64 --es msg {shlex.quote(b64)}")
                 if press_enter:
-                    self._shell("input keyevent 66")
+                    err = self._shell_input_checked("input keyevent 66")
+                    if err is not None:
+                        return err
             return {"status": "ok", "dry_run": self.dry_run, "typed_chars": len(text)}
 
         if name in ("mobile_nav", "hotkey", "hold_key"):
@@ -1178,7 +1293,9 @@ class ADBAndroidActor:
                     self._shell("input keycombination 113 29")
                 else:
                     kc = ANDROID_KEYEVENTS.get(btn, ANDROID_KEYEVENTS.get(btn.split("+")[-1], 66))
-                    self._shell(f"input keyevent {kc}")
+                    err = self._shell_input_checked(f"input keyevent {kc}")
+                    if err is not None:
+                        return err
             return {"status": "ok", "dry_run": self.dry_run, "button": btn}
 
         if name == "open_url":
@@ -1205,15 +1322,20 @@ class ADBAndroidActor:
                 if not self.dry_run:
                     self._shell("am start -a android.intent.action.VIEW -d https://www.bing.com")
                 return {"status": "ok", "dry_run": self.dry_run, "app": raw_app, "launched": "browser"}
-            pkg = ANDROID_APP_PACKAGES.get(key, raw_app if "." in raw_app else "")
-            if not pkg:
+            candidates: list[str] = list(ANDROID_OEM_APP_CANDIDATES.get(key, []))
+            single_pkg = ANDROID_APP_PACKAGES.get(key, raw_app if "." in raw_app else "")
+            if single_pkg and single_pkg not in candidates:
+                candidates.append(single_pkg)
+            if not candidates:
                 return {"status": "error", "error": f"Unknown Android app alias {raw_app!r}; pass package name or tap icon on phone."}
-            if not self.dry_run:
+            if self.dry_run:
+                return {"status": "ok", "dry_run": True, "app": raw_app, "package": candidates[0]}
+            for pkg in candidates:
                 rc, out = self._shell(f"monkey -p {shlex.quote(pkg)} -c android.intent.category.LAUNCHER 1")
-                if rc != 0 or "no activities found" in out.lower():
-                    return {"status": "error", "error": f"Package {pkg} not installed on Android phone."}
-                time.sleep(0.6)
-            return {"status": "ok", "dry_run": self.dry_run, "app": raw_app, "package": pkg}
+                if rc == 0 and "no activities found" not in out.lower():
+                    time.sleep(0.55)
+                    return {"status": "ok", "dry_run": False, "app": raw_app, "package": pkg}
+            return {"status": "error", "error": f"None of candidate packages {candidates} installed on Android phone."}
 
         if name == "wait":
             ms = max(50, min(5000, int(args.get("ms", 800))))

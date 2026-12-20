@@ -42,6 +42,7 @@ from .mobile_adb import (
     ADBAndroidActor,
     ADBAndroidStreamer,
     WirelessADBQRPairer,
+    check_adb_inject_permission,
     connect_wireless_adb,
     diagnose_wireless_environment,
     enable_usb_to_wireless_adb,
@@ -537,6 +538,7 @@ class SkydiveMeshHub:
         self._recent_feed: list[dict[str, Any]] = []
         self._remote_partner_clicks: dict[str, list[tuple[float, float]]] = {"pc": [], "phone": []}
         self._last_mobile_client_ip: str = ""
+        self._phone_permission_warning: str = ""
         self.adb_qr_pairer: Optional[WirelessADBQRPairer] = None
         self.on_phone_frame_Listeners: list[Callable[[bytes, int, int], None]] = []
         self.on_hub_state_listeners: list[Callable[[dict[str, Any]], None]] = []
@@ -606,6 +608,15 @@ class SkydiveMeshHub:
             grounder=grounder,
         )
         self.record_feed("cmd", "📱 PHONE", f"已接入安卓设备: {label} ({serial})")
+
+        def _probe_perm() -> None:
+            ok_inj, inj_msg = check_adb_inject_permission(serial, adb_bin)
+            self._phone_permission_warning = "" if ok_inj else inj_msg
+            if not ok_inj:
+                self.record_feed("cmd", "⚠️ 权限", inj_msg)
+            self._schedule_state_broadcast()
+
+        threading.Thread(target=_probe_perm, daemon=True).start()
         self._schedule_state_broadcast()
 
     def record_feed(self, kind: str, badge: str, text: str) -> None:
@@ -660,6 +671,7 @@ class SkydiveMeshHub:
             "pairing_url": self.pairing_url,
             "adb_qr_payload": self.adb_qr_payload,
             "detected_phone_ip": hint_ip,
+            "phone_permission_warning": self._phone_permission_warning,
             "agent_state": self._agent_state.value,
             "status_reason": self._status_reason,
             "collab_mode": self.pc_actor.collab_mode.value,
@@ -731,6 +743,9 @@ class SkydiveMeshHub:
                     "type": "HUD_EVENT", "device": "phone", "kind": "pointer",
                     "x": ga.get("x", 500), "y": ga.get("y", 500),
                 })
+        elif event.kind == "phone_permission_error":
+            self._phone_permission_warning = str(p.get("message", ""))
+            self._schedule_state_broadcast()
         elif event.kind == "clear":
             self._schedule_json_broadcast({"type": "HUD_EVENT", "device": "pc", "kind": "clear"})
 
@@ -814,7 +829,9 @@ class SkydiveMeshHub:
             return
         devs = list_adb_devices(adb_bin)
         if devs:
-            d0 = devs[0]
+            # Prefer explicit IP:port serial over verbose mDNS `_adb-tls-connect._tcp` duplicate
+            devs_sorted = sorted(devs, key=lambda d: (0 if (":" in d.serial and "_adb" not in d.serial) else 1))
+            d0 = devs_sorted[0]
             self.attach_adb_phone(serial=d0.serial, label=d0.model or "Android", adb_bin=adb_bin)
 
     async def _adb_hotplug_loop(self) -> None:
@@ -826,7 +843,8 @@ class SkydiveMeshHub:
             try:
                 devs = await asyncio.to_thread(list_adb_devices, adb_bin)
                 if devs and self._phone_endpoint is None:
-                    d0 = devs[0]
+                    devs_sorted = sorted(devs, key=lambda d: (0 if (":" in d.serial and "_adb" not in d.serial) else 1))
+                    d0 = devs_sorted[0]
                     self.attach_adb_phone(serial=d0.serial, label=d0.model or "Android", adb_bin=adb_bin)
                 elif not devs and self._phone_endpoint is not None and self._phone_endpoint.kind == "adb":
                     self._phone_endpoint = None
@@ -1194,8 +1212,13 @@ class SkydiveMeshHub:
             if isinstance(ph_actor, RemoteSDPActor) and self._phone_endpoint.conn is not None:
                 return await self._send_node_rpc(self._phone_endpoint.conn, tool_name, args, 8.0, fast_human=True)
             if hasattr(ph_actor, "_dispatch"):
-                return await asyncio.to_thread(ph_actor._dispatch, tool_name, args, self.guard.current_epoch)
-            return await asyncio.to_thread(ph_actor.execute, tool_name, args, self.guard.current_epoch)
+                res = await asyncio.to_thread(ph_actor._dispatch, tool_name, args, self.guard.current_epoch)
+            else:
+                res = await asyncio.to_thread(ph_actor.execute, tool_name, args, self.guard.current_epoch)
+            if res.get("status") == "ok" and self._phone_permission_warning:
+                self._phone_permission_warning = ""
+                self._schedule_state_broadcast()
+            return res
 
         # Direct human touch on PC: invoke _dispatch_input/_dispatch directly so human works even while AI is PAUSED/GUIDING!
         if hasattr(self.pc_actor, "_dispatch_input"):

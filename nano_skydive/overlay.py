@@ -1081,9 +1081,10 @@ class SkydiveMeshPanel(QWidget):
         tools_row.setSpacing(5)
         tool_css = "QPushButton { background: #1e293b; color: #cbd5e1; border-radius: 7px; font-size: 11px; font-weight: bold; border: 1px solid #334155; }"
         for b_txt, cb in (
+            ("📲 跳开发者选项", self._open_dev_opts),
             ("🔌 USB转无线", self._usb_to_wifi),
             ("🩺 网络自检", self._diagnose_net),
-            ("🛡️ 放行防火墙", self._allow_firewall),
+            ("🛡️ 防火墙", self._allow_firewall),
         ):
             tb = QPushButton(b_txt)
             tb.setFixedHeight(25)
@@ -1206,12 +1207,28 @@ class SkydiveMeshPanel(QWidget):
                     self.pair_host_inp.setText(f"{det_ip}:")
                 if not self.adb_inp.text():
                     self.adb_inp.setText(f"{det_ip}:")
+            perm_warn = str(latest_state.get("phone_permission_warning", "")).strip()
+            if perm_warn:
+                self.status_lbl.setStyleSheet(
+                    "color: #fde047; font-size: 11px; font-weight: bold; border: 1px solid #f59e0b; "
+                    "background: rgba(120, 53, 15, 210); border-radius: 6px; padding: 5px 7px;"
+                )
+                self.status_lbl.setText(perm_warn)
         if latest_ip_fill:
             cur = self.adb_inp.text().strip()
             if not cur or cur.endswith(":"):
                 self.adb_inp.setText(f"{latest_ip_fill}:")
                 self.adb_inp.setFocus()
         if latest_msg is not None:
+            is_warn = "⚠️" in latest_msg or "❌" in latest_msg
+            self.status_lbl.setStyleSheet(
+                (
+                    "color: #fde047; font-size: 11px; font-weight: bold; border: 1px solid #f59e0b; "
+                    "background: rgba(120, 53, 15, 210); border-radius: 6px; padding: 5px 7px;"
+                )
+                if is_warn
+                else "color: #38bdf8; font-size: 11px; border: none; background: rgba(2,6,23,160); border-radius: 6px; padding: 4px 7px;"
+            )
             self.status_lbl.setText(latest_msg)
 
     def _run_bg(self, label: str, fn: Callable[[], None]) -> None:
@@ -1274,6 +1291,18 @@ class SkydiveMeshPanel(QWidget):
 
         self._run_bg("🩺 正在自检局域网 IP、路由器 AP 隔离、mDNS 与 ADB 状态…", _work)
 
+    def _open_dev_opts(self) -> None:
+        from .mobile_adb import open_adb_developer_options
+
+        ep = self.hub.get_phone_endpoint()
+        serial = getattr(getattr(ep, "actor", None), "serial", None) if ep else None
+
+        def _work() -> None:
+            _ok, msg = open_adb_developer_options(serial=serial)
+            self._ui_q.put(("msg", msg))
+
+        self._run_bg("📲 正在让手机直接跳转到【开发者选项】页面…", _work)
+
     def _allow_firewall(self) -> None:
         from .mobile_adb import ensure_windows_firewall_rule
 
@@ -1285,7 +1314,12 @@ class SkydiveMeshPanel(QWidget):
         if loop is not None and not loop.is_closed():
             import asyncio
 
-            asyncio.run_coroutine_threadsafe(self.hub.execute_human_remote_input(payload, source="pc"), loop)
+            fut = asyncio.run_coroutine_threadsafe(self.hub.execute_human_remote_input(payload, source="pc"), loop)
+            fut.add_done_callback(
+                lambda f: self._ui_q.put(("msg", str(f.result().get("error", ""))))
+                if (not f.cancelled() and not f.exception() and isinstance(f.result(), dict) and f.result().get("status") == "permission_denied")
+                else None
+            )
 
     def _push_vault(self) -> None:
         val = self.vault_inp.text().strip()
