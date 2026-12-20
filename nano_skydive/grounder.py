@@ -80,6 +80,13 @@ class VisualGrounder:
         self.api_key = config.grounder_api_key or config.openai_api_key or config.gemini_api_key
         self.gemini_key = config.gemini_api_key
         self.streamer = streamer
+        self._client: Optional[httpx.AsyncClient] = None
+
+    async def aclose(self) -> None:
+        """Release the HTTP pool on the session's event loop after its last lookup."""
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
 
     @property
     def enabled(self) -> bool:
@@ -135,11 +142,12 @@ class VisualGrounder:
         }
         if "deepseek" in self.model.lower():
             payload["thinking"] = {"type": "disabled"}
-        async with httpx.AsyncClient(timeout=5.5) as client:
-            resp = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=payload)
-            resp.raise_for_status()
-            content = resp.json()["choices"][0]["message"]["content"]
-            return parse_grounded_xy(str(content))
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=5.5)
+        resp = await self._client.post(f"{self.base_url}/chat/completions", headers=headers, json=payload)
+        resp.raise_for_status()
+        content = resp.json()["choices"][0]["message"]["content"]
+        return parse_grounded_xy(str(content))
 
     async def _query_gemini(self, jpeg_bytes: bytes, target: str) -> Optional[tuple[float, float]]:
         client = genai.Client(api_key=self.gemini_key or self.api_key)

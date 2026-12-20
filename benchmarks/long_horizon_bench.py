@@ -531,9 +531,12 @@ def _run_live_trial(
                 t.cancel()
             if pending:
                 loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-            loop.run_until_complete(loop.shutdown_asyncgens())
-            loop.close()
-            worker_done.set()
+            try:
+                loop.run_until_complete(grounder.aclose())
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            finally:
+                loop.close()
+                worker_done.set()
 
     t0 = time.monotonic()
     th = threading.Thread(target=worker_fn, name=f"real-bench-{trial_idx}", daemon=True)

@@ -256,6 +256,13 @@ def main(argv: Optional[list[str]] = None) -> int:
             worker_err.append(exc)
         finally:
             try:
+                # Let in-flight tool calls finish cancellation before closing their pool.
+                pending = asyncio.all_tasks(loop)
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                loop.run_until_complete(grounder.aclose())
                 loop.run_until_complete(loop.shutdown_asyncgens())
             except Exception:
                 pass
