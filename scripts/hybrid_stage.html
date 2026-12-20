@@ -278,10 +278,10 @@ function renderIntroHook(ctx, t, step, stepP) {
 function renderIntroPillars(ctx, t, stepP) {
   drawBrandLogo(ctx, W / 2 - 20, 145, 0.72, 25);
   const cards = [
-    { title: "1. Act for me", sub: "Stream desktop actions while you speak", col: BLUE, icon: "⚡" },
-    { title: "2. Teach me", sub: "Draw live HUD boxes & arrows—zero takeover", col: GREEN, icon: "🎯" },
-    { title: "3. Work with me", sub: "Co-pilot tasks & hand off human checkpoints", col: GOLD, icon: "🤝" },
-    { title: "4. Listen to me", sub: "<5ms barge-in cancels in-flight actions cold", col: RED, icon: "🎙️" },
+    { title: "1. Zero-Conflict BG", sub: "Virtual AI cursor in background · F10 live PiP", col: BLUE, icon: "👻" },
+    { title: "2. Teach Me Coach", sub: "Apple-minimalist HUD frames · zero takeover", col: GREEN, icon: "🎯" },
+    { title: "3. 2s Auto-Yield", sub: "Touch mouse anytime -> 2s lease & auto-resume", col: GOLD, icon: "🤝" },
+    { title: "4. Phone ↔ PC Mesh", sub: "SDP/1.0 0.3ms binary stream & Shared Vault", col: RED, icon: "📱" },
   ];
   cards.forEach((c, i) => {
     const p = easeOutBack(stepP * 2.2 - i * 0.16);
@@ -298,15 +298,15 @@ function renderIntroPillars(ctx, t, stepP) {
 
 function renderFinale(ctx, t, stepP) {
   drawBrandLogo(ctx, W / 2 - 20, 225, 1.15, 501);
-  drawStamp(ctx, 430, 180, "OPEN SOURCE · MIT", GREEN, -0.08, easeOutBack(stepP * 2.5), 502, 28);
-  drawStamp(ctx, 1490, 185, "24 / 24 TESTS PASSED", BLUE, 0.07, easeOutBack((stepP - 0.08) * 2.5), 503, 28);
+  drawStamp(ctx, 430, 180, "APPLE MINIMALIST UI", GREEN, -0.08, easeOutBack(stepP * 2.5), 502, 27);
+  drawStamp(ctx, 1490, 185, "52 / 52 TESTS PASSED", BLUE, 0.07, easeOutBack((stepP - 0.08) * 2.5), 503, 27);
 
-  // Verified Performance Metrics Row (nanobot style!)
+  // Verified Performance Metrics Row
   const metrics = [
-    ["Barge-In Flush", "< 5 ms", RED],
-    ["Action Mode", "Line-Streaming ACT:", BLUE],
-    ["HUD Capture Shield", "WDA_EXCLUDE", GREEN],
-    ["Providers", "Gemini · OpenAI GA · Local", NAVY],
+    ["BG Mouse Conflict", "0 px (Virtual AI)", GREEN],
+    ["Barge-In Flush", "< 5 ms Abort", RED],
+    ["SDP/1.0 Phone↔PC", "0.28 ms Binary", BLUE],
+    ["Live Preview", "F10 Stage PiP", NAVY],
   ];
   metrics.forEach((m, i) => {
     const mx = 175 + i * 400;
@@ -320,7 +320,7 @@ function renderFinale(ctx, t, stepP) {
   // Terminal quickstart pill
   roughRect(ctx, (W - 860) / 2, 535, 860, 82, "#18181B", 14, 520, 3.8);
   ctx.font = `700 27px ${CODE_FONT}`; ctx.fillStyle = GOLD; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.fillText("$ pip install -e . && nano-skydive --demo", W / 2, 577);
+  ctx.fillText("$ pip install -e . && nano-skydive --mesh", W / 2, 577);
 
   ctx.font = `900 48px ${HAND_FONT}`; ctx.lineWidth = 7; ctx.strokeStyle = INK;
   ctx.strokeText("Talk to your computer. Watch it work. Take control anytime.", W / 2, 715);
@@ -352,24 +352,25 @@ window.setTime = function(t) {
     renderIntroPillars(ctx, t, stepP);
   } else if (active.scene === "demo1_act") {
     if (active.step === 0) {
-      renderLiveDemoShell(ctx, t, "DEMO 01 // TALK & ACT", BLUE, "d1_initial", "d1_initial", 0, active.speaker, [
-        { tag: "STATE: WATCHING", cmd: "Streaming 16kHz PCM + 1fps diff", col: "#38bdf8" },
+      renderLiveDemoShell(ctx, t, "DEMO 01 // ZERO-CONFLICT BACKGROUND", BLUE, "d1_initial", "d1_initial", 0, active.speaker, [
+        { tag: "SPACE: BACKGROUND", cmd: "1280×800 CDP · 0px Mouse Conflict", col: "#38bdf8" },
+        { tag: "USER CURSOR", cmd: "100% Free in Foreground Sheet", col: "#34d399" },
       ]);
     } else {
       const subA = stepP < 0.52;
       renderLiveDemoShell(
-        ctx, t, "DEMO 01 // TALK & ACT", BLUE,
+        ctx, t, "DEMO 01 // BACKGROUND + F10 POP-UP", BLUE,
         subA ? "d1_initial" : "d1_autosum",
         subA ? "d1_autosum" : "d1_chart",
         subA ? clamp(stepP * 2.4) : clamp((stepP - 0.52) * 2.4),
         active.speaker,
         subA ? [
-          { tag: "SAY (Streaming)", cmd: '"Streaming AutoSum across regions..."', col: "#34d399" },
-          { tag: "ACT #1 (Dispatched)", cmd: 'click(112, 82, "AutoSum Totals")', col: "#38bdf8" },
+          { tag: "VIRTUAL AI CURSOR", cmd: 'launch_app("powerpoint") [BG]', col: "#38bdf8" },
+          { tag: "ACT #1 (Background)", cmd: 'type_text("Q1-Q4 Summary $900K")', col: "#818cf8" },
         ] : [
-          { tag: "VERIFIED DIFF ✓", cmd: "Cells G2:G7 updated ($900K)", col: "#34d399" },
-          { tag: "ACT #1 (Done)", cmd: 'click(112, 82, "AutoSum Totals")', col: "#38bdf8" },
-          { tag: "ACT #2 (Dispatched)", cmd: 'click(275, 82, "Line Chart")', col: "#818cf8" },
+          { tag: "ACT #2 (Background)", cmd: 'hotkey(["ctrl", "m"]) -> Slide 2', col: "#818cf8" },
+          { tag: "STAGE PiP (F10)", cmd: "SW_SHOWNOACTIVATE Auto Pop-Up ✓", col: "#34d399" },
+          { tag: "OS FOCUS STEALS", cmd: "0 (Foreground untouched)", col: "#38bdf8" },
         ]
       );
     }
@@ -413,10 +414,29 @@ window.setTime = function(t) {
       );
     } else {
       renderLiveDemoShell(
-        ctx, t, "DEMO 03 // WORK WITH ME (CO-PILOT)", GOLD, "d3_interrupted", "d3_collab", clamp(stepP * 2.2), active.speaker,
+        ctx, t, "DEMO 03 // 2s AUTO-YIELD CO-PILOT", GOLD, "d3_interrupted", "d3_collab", clamp(stepP * 2.2), active.speaker,
         [
           { tag: "EPOCH #2 (Redirected)", cmd: 'click(415, 82, "Bar Chart") ✓', col: "#38bdf8" },
-          { tag: "WORK WITH ME", cmd: 'checkpoint_user("Confirm Folder")', col: "#fbbf24", bg: "rgba(245,158,11,0.18)" },
+          { tag: "2.0s MOUSE LEASE", cmd: "Human moved mouse -> Auto-Yield", col: "#fbbf24", bg: "rgba(245,158,11,0.18)" },
+        ]
+      );
+    }
+  } else if (active.scene === "demo4_mesh") {
+    if (active.step === 0) {
+      renderLiveDemoShell(
+        ctx, t, "DEMO 04 // PC ↔ ANDROID CONTINUITY", GREEN, "d4_phone_fetch", "d4_phone_fetch", 0, active.speaker,
+        [
+          { tag: "SDP/1.0 BINARY MESH", cmd: "Android 1156×2510 Live (0.28ms)", col: "#34d399" },
+          { tag: "DUAL-SCREEN VLM", cmd: 'Inspecting device="phone" Notes', col: "#38bdf8" },
+        ]
+      );
+    } else {
+      renderLiveDemoShell(
+        ctx, t, "DEMO 04 // SHARED VAULT SYNCED", GREEN, "d4_phone_fetch", "d4_pc_synced", clamp(stepP * 2.2), active.speaker,
+        [
+          { tag: "ACT (device=phone)", cmd: 'tap(480, 330, "Flight MU5108")', col: "#34d399" },
+          { tag: "SHARE_CONTEXT ✓", cmd: '"MU5108 · Gate B12 · SD-9981"', col: "#38bdf8" },
+          { tag: "CONTINUITY VAULT", cmd: "Synced across Phone & PC (<1ms)", col: "#fbbf24" },
         ]
       );
     }

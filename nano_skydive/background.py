@@ -221,28 +221,31 @@ function ev(){try{d.value=String(Function('return ('+d.value+')')());}catch(e){d
 d.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();ev();}});
 </script></body></html>"""
     else:
-        html = """<!doctype html><html><head><meta charset="utf-8"><title>Dive Background Workspace</title>
+        html = """<!doctype html><html><head><meta charset="utf-8"><title>Dive Workspace</title>
 <style>
-  *{box-sizing:border-box} body{margin:0;background:radial-gradient(circle at 50% 22%,#172554,#090d16 70%);color:#f8fafc;font-family:system-ui,sans-serif;height:800px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px}
-  h1{margin:0;font-size:36px;letter-spacing:.5px}
-  p{margin:0;color:#94a3b8;font-size:16px}
-  form{display:flex;gap:10px;width:680px}
-  input{flex:1;height:52px;border-radius:14px;border:1px solid #38bdf8;background:rgba(15,23,42,.9);color:#fff;padding:0 18px;font-size:18px;outline:none}
-  button{height:52px;padding:0 24px;border-radius:14px;border:none;background:#0284c7;color:#fff;font-size:17px;font-weight:700;cursor:pointer}
-  .cards{display:flex;gap:14px;margin-top:8px}
-  a.c{padding:14px 20px;border-radius:14px;background:rgba(30,41,59,.85);border:1px solid #334155;color:#e2e8f0;text-decoration:none;font-weight:600}
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(circle at 50% 18%,#1C1C22,#0A0A0D 72%);color:#F5F5F7;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Inter','PingFang SC','Segoe UI',sans-serif;height:800px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;-webkit-font-smoothing:antialiased}
+  .pill{padding:5px 14px;border-radius:99px;background:rgba(255,255,255,.07);border:.5px solid rgba(255,255,255,.16);color:#AEAEB2;font-size:12.5px;font-weight:500;letter-spacing:.2px}
+  h1{margin:0;font-size:40px;font-weight:600;letter-spacing:-.8px;color:#F5F5F7}
+  p{margin:0;color:#8E8E93;font-size:15px;font-weight:400}
+  form{display:flex;gap:10px;width:640px;margin-top:6px}
+  input{flex:1;height:48px;border-radius:14px;border:1px solid rgba(255,255,255,.15);background:rgba(28,28,32,.88);color:#F5F5F7;padding:0 18px;font-size:16px;outline:none}
+  input:focus{border-color:#0A84FF}
+  button{height:48px;padding:0 22px;border-radius:14px;border:none;background:#F5F5F7;color:#111114;font-size:15px;font-weight:600;cursor:pointer}
+  .cards{display:flex;gap:12px;margin-top:10px}
+  a.c{padding:11px 20px;border-radius:12px;background:rgba(255,255,255,.06);border:.5px solid rgba(255,255,255,.13);color:#D1D1D6;text-decoration:none;font-size:13.5px;font-weight:500}
 </style></head><body>
-  <div style="padding:5px 14px;border-radius:99px;background:rgba(124,58,237,.25);border:1px solid #a78bfa;color:#ddd6fe;font-size:13px;font-weight:700">👻 零干扰后台工作台 · 独立虚拟光标已就绪 (1280×800)</div>
-  <h1>Dive Background Workspace</h1>
-  <p>AI 在此独立沙盒内点击、搜索、看视频、画图与写文档，完全不占用你的前台物理鼠标与焦点</p>
+  <div class="pill">● 独立后台沙盒 · 虚拟光标已就绪</div>
+  <h1>Dive Workspace</h1>
+  <p>AI 在此独立空间中浏览、点击与创作，完全不干扰你的前台鼠标与窗口焦点</p>
   <form onsubmit="event.preventDefault();if(q.value.trim())location.href='https://www.bing.com/search?q='+encodeURIComponent(q.value.trim())">
-    <input id="q" placeholder="输入关键词搜索网页，或等待 Dive 自动打开网站/应用…"/>
-    <button type="submit">🔍 搜索</button>
+    <input id="q" placeholder="搜索网页，或下达指令由 Dive 自动操作…"/>
+    <button type="submit">前往</button>
   </form>
   <div class="cards">
-    <a class="c" href="https://www.bing.com">🌐 必应搜索</a>
-    <a class="c" href="https://www.bilibili.com">📺 Bilibili</a>
-    <a class="c" href="https://github.com">🐙 GitHub</a>
+    <a class="c" href="https://www.bing.com">Bing</a>
+    <a class="c" href="https://www.bilibili.com">Bilibili</a>
+    <a class="c" href="https://github.com">GitHub</a>
   </div>
 </body></html>"""
     return "data:text/html;charset=utf-8," + urllib.parse.quote(html)

@@ -16,8 +16,8 @@ def build_pwa_manifest_json() -> bytes:
         "short_name": "Skydive",
         "start_url": "/",
         "display": "standalone",
-        "background_color": "#060b16",
-        "theme_color": "#060b16",
+        "background_color": "#0A0A0C",
+        "theme_color": "#0A0A0C",
         "orientation": "portrait",
     }
     return json.dumps(manifest, ensure_ascii=False).encode("utf-8")
@@ -36,23 +36,23 @@ def render_mobile_cockpit_html(default_token: str = "", host_label: str = "Windo
 <title>Nano-Skydive · 多端协同驾驶舱</title>
 <style>
   :root {
-    --bg: #060b16;
-    --card: rgba(15, 23, 42, 0.92);
-    --border: rgba(148, 163, 184, 0.22);
-    --cyan: #38bdf8;
-    --indigo: #6366f1;
-    --emerald: #10b981;
-    --amber: #f59e0b;
-    --rose: #ef4444;
-    --text: #f8fafc;
-    --muted: #94a3b8;
+    --bg: #0A0A0C;
+    --card: rgba(28, 28, 30, 0.88);
+    --border: rgba(255, 255, 255, 0.14);
+    --cyan: #0A84FF;
+    --indigo: #5E5CE6;
+    --emerald: #30D158;
+    --amber: #FF9F0A;
+    --rose: #FF453A;
+    --text: #F5F5F7;
+    --muted: #8E8E93;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%;
     background: var(--bg); color: var(--text);
-    font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-    overflow: hidden; overscroll-behavior: none;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+    overflow: hidden; overscroll-behavior: none; -webkit-font-smoothing: antialiased;
   }
   .app {
     display: flex; flex-direction: column; height: 100dvh;
@@ -84,17 +84,17 @@ def render_mobile_cockpit_html(default_token: str = "", host_label: str = "Windo
   .btn-mini.paused { background: #d97706; color: #fff; }
   /* Device & Vault Tabs */
   .tabs {
-    display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px;
-    padding: 7px 10px; background: rgba(11, 17, 32, 0.9); flex-shrink: 0;
+    display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px;
+    padding: 5px; margin: 6px 10px 4px; background: rgba(255, 255, 255, 0.08);
+    border-radius: 12px; flex-shrink: 0;
   }
   .tab {
-    border: 1px solid var(--border); background: rgba(30, 41, 59, 0.65);
-    color: var(--muted); border-radius: 10px; padding: 7px 6px;
-    font-size: 12px; font-weight: 700; text-align: center; cursor: pointer;
+    border: none; background: transparent;
+    color: var(--muted); border-radius: 9px; padding: 7px 6px;
+    font-size: 12px; font-weight: 600; text-align: center; cursor: pointer;
   }
   .tab.active {
-    background: rgba(2, 132, 199, 0.28); color: #fff;
-    border-color: var(--cyan); box-shadow: inset 0 0 10px rgba(56, 189, 248, 0.18);
+    background: rgba(245, 245, 247, 0.95); color: #111114;
   }
   /* Viewport Stage */
   .stage {
