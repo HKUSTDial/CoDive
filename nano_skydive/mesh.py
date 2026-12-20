@@ -1374,8 +1374,9 @@ def _build_multi_device_dispatcher_cls() -> Any:
             grounder: VisualGrounder,
             emit_overlay: Callable[[OverlayEvent], None],
             hub: SkydiveMeshHub,
+            coord_profile: str = "norm_1000",
         ) -> None:
-            super().__init__(actor=actor, grounder=grounder, emit_overlay=emit_overlay)
+            super().__init__(actor=actor, grounder=grounder, emit_overlay=emit_overlay, coord_profile=coord_profile)
             self.hub = hub
             self.last_target_device: str = "pc"
 
@@ -1417,6 +1418,7 @@ def _build_multi_device_dispatcher_cls() -> Any:
                         "device": "phone",
                         "error": "Android phone screen node is offline. Connect USB/Wireless ADB or SDP phone node, or operate on device='pc'.",
                     }
+                args = self.coord_harness.normalize_tool_args(name, args, device="phone")
                 grounding_meta: dict[str, Any] = {}
                 pg = ep.grounder
                 if pg.enabled and name in ("click", "long_press", "type_text") and args.get("target") and args.get("x") is not None and args.get("y") is not None:

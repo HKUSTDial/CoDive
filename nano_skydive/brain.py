@@ -22,6 +22,7 @@ from google.genai import types
 
 from .actor import DesktopActor, SafetyGuard
 from .audio import AudioDuplex, synthesize_tts_mp3
+from .coords import CoordinateHarness, infer_coord_profile
 from .grounder import VisualGrounder
 from .imitate import DemoStep, LearnerStepWatcher, TrajectoryRecorder, build_imitation_prompt
 from .protocol import (
@@ -88,10 +89,17 @@ class ActionStreamParser:
 
 
 class ToolDispatcher:
-    """Bridges tool/streamed actions -> honest System-2 VisualGrounder -> interruptible DesktopActor."""
+    """Bridges tool/streamed actions -> Multi-Model CoordinateHarness -> System-2 Grounder -> Actor."""
 
-    def __init__(self, actor: DesktopActor, grounder: VisualGrounder, emit_overlay: Callable[[OverlayEvent], None]) -> None:
+    def __init__(
+        self,
+        actor: DesktopActor,
+        grounder: VisualGrounder,
+        emit_overlay: Callable[[OverlayEvent], None],
+        coord_profile: str = "norm_1000",
+    ) -> None:
         self.actor, self.grounder, self.emit_overlay = actor, grounder, emit_overlay
+        self.coord_harness = CoordinateHarness(profile=coord_profile)
 
     async def dispatch(self, name: str, raw_args: Optional[dict[str, Any]], epoch: Optional[int] = None) -> dict[str, Any]:
         act_epoch = self.actor.guard.current_epoch if epoch is None else epoch
@@ -99,7 +107,7 @@ class ToolDispatcher:
         if aborted:
             return {"status": "interrupted", "reason": why}
 
-        args = dict(raw_args or {})
+        args = self.coord_harness.normalize_tool_args(name, dict(raw_args or {}), device="pc")
         grounding_meta: dict[str, Any] = {}
         if self.grounder.enabled and name in ("click", "long_press", "type_text") and args.get("target") and args.get("x") is not None and args.get("y") is not None:
             gres = await self.grounder.refine(str(args["target"]), float(args["x"]), float(args["y"]))
@@ -227,6 +235,79 @@ _COLLAB_PHRASES = (
     "我自己点", "我自己选", "step by step", "work with me",
 )
 _TEACH_PHRASES = ("手把手教我", "教我怎么", "别替我点", "实时指引", "teach me how")
+
+
+_PURE_STOP_PHRASES = {
+    "停", "停下", "停止", "停一下", "等等", "等一下", "别动", "别点了", "算了", "取消",
+    "stop", "wait", "hold on", "cancel", "abort", "pause",
+}
+_OVERRIDE_TOKENS = (
+    "别", "不要", "不对", "不是", "改成", "换成", "改搜", "换一", "重新", "错了", "停", "等等", "取消", "算了",
+    "stop", "wait", "hold on", "cancel", "instead", "change to", "switch to", "no,", "not that", "wrong",
+)
+_APPEND_PREFIXES = (
+    "然后", "接着", "顺便", "再", "还有", "另外", "同时", "并且", "之后",
+    "then ", "and ", "also ", "after that", "next ",
+)
+
+
+def classify_followup_intent(text: str, was_running: bool) -> str:
+    """Classify incoming user utterance while a task is active: 'abort' | 'append' | 'redirect' | 'new'."""
+    clean = text.strip()
+    low = clean.lower().rstrip("。.!！?？,，")
+    if low in _PURE_STOP_PHRASES:
+        return "abort"
+    if not was_running:
+        return "new"
+    if any(tok in low for tok in _OVERRIDE_TOKENS):
+        return "redirect"
+    if any(low.startswith(p) for p in _APPEND_PREFIXES) or len(clean) <= 36:
+        return "append"
+    return "redirect"
+
+
+class ContinuousPerceptionBuffer:
+    """Rolling ~5 FPS background video buffer providing <1ms latest-frame access & fast settle detection."""
+
+    def __init__(self, streamer: ScreenStreamer, fps: float = 5.0) -> None:
+        self.streamer = streamer
+        self.interval = 1.0 / max(1.0, float(fps))
+        self._latest_frame: Optional[ Any ] = None
+        self._latest_ts: float = 0.0
+        self._last_diff: float = 100.0
+        self._task: Optional[asyncio.Task[None]] = None
+
+    def start(self, stop_event: asyncio.Event) -> None:
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._loop(stop_event), name="skydive-rolling-video")
+
+    def stop(self) -> None:
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+        self._task = None
+
+    async def _loop(self, stop_event: asyncio.Event) -> None:
+        while not stop_event.is_set():
+            try:
+                f = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
+                if f is not None:
+                    self._latest_frame = f
+                    self._latest_ts = time.monotonic()
+                    self._last_diff = f.diff_score
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                pass
+            await asyncio.sleep(self.interval)
+
+    async def grab_fresh(self, max_age_sec: float = 0.22) -> Any:
+        if self._latest_frame is not None and (time.monotonic() - self._latest_ts) <= max_age_sec:
+            return self._latest_frame
+        f = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
+        if f is not None:
+            self._latest_frame = f
+            self._latest_ts = time.monotonic()
+        return f
 
 
 def infer_effective_collab_mode(task_text: str, configured_mode: CollabMode) -> CollabMode:
@@ -687,6 +768,12 @@ class OpenAICompatBrain:
         self._unfinished_goal: str = ""
         self._completed_steps: list[str] = []
         self._collab_session_active: bool = False
+        self._followup_queue: list[str] = []
+        self._task_lock = asyncio.Lock()
+        self.perception = ContinuousPerceptionBuffer(streamer, fps=5.0)
+        resolved_profile = infer_coord_profile(config.openai_model, config.provider, config.coord_space)
+        if hasattr(self.dispatcher, "coord_harness"):
+            self.dispatcher.coord_harness.profile = resolved_profile
 
     def _collect_partner_clicks_norm(self) -> list[Any]:
         out: list[Any] = []
@@ -734,6 +821,17 @@ class OpenAICompatBrain:
             "while still preserving any remaining parts of the mission that were not cancelled."
         )
 
+    @staticmethod
+    async def _cancel_and_await(task: Optional[asyncio.Task[Any]]) -> None:
+        """Strictly serialize cancellation so old task actions & finally-blocks NEVER interleave with a new turn."""
+        if task is None or task.done():
+            return
+        task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=1.5)
+        except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            pass
+
     async def run(self, stop_event: asyncio.Event) -> None:
         base_url = self.config.openai_base_url.rstrip("/")
         headers = {"Content-Type": "application/json"}
@@ -741,12 +839,14 @@ class OpenAICompatBrain:
             headers["Authorization"] = f"Bearer {self.config.openai_api_key}"
         if self.mesh_hub is not None:
             await self.mesh_hub.start()
+        self.perception.start(stop_event)
         self.guard.set_state(AgentState.WATCHING, f"Ready ({self.config.openai_model})")
 
         if self.config.initial_task:
             try:
                 await self.run_task(self.config.initial_task, base_url, headers, stop_event)
             finally:
+                self.perception.stop()
                 if self.mesh_hub is not None:
                     await self.mesh_hub.stop()
                 stop_event.set()
@@ -767,6 +867,7 @@ class OpenAICompatBrain:
                 if low == "/clear_context":
                     self._unfinished_goal = ""
                     self._completed_steps.clear()
+                    self._followup_queue.clear()
                     self._collab_session_active = False
                     self.emit_overlay(OverlayEvent("collab_resumed", {}))
                     continue
@@ -777,8 +878,7 @@ class OpenAICompatBrain:
                     if self.guard.state == AgentState.PAUSED:
                         self.guard.resume("Resumed via Collab continue")
                     self.guard.interrupt("Collab continue next stage")
-                    if active_task and not active_task.done():
-                        active_task.cancel()
+                    await self._cancel_and_await(active_task)
                     p_clicks = self._collect_partner_clicks_norm()
                     self.emit_overlay(OverlayEvent("collab_resumed", {}))
                     cont_prompt = self.compose_redirected_goal(
@@ -794,8 +894,8 @@ class OpenAICompatBrain:
                     if self.recorder is not None:
                         self.recorder.start_recording()
                         self.emit_overlay(OverlayEvent("coach", {
-                            "title": "👣 轨迹示范录制中",
-                            "text": "请直接去操作软件（先点这里、后点那里…），完成后点下方【⚡ AI接力】！",
+                            "title": "示范录制中",
+                            "text": "请直接点击操作，完成后点下方【● 接力】",
                             "accent": "magenta",
                             "duration": 60.0,
                         }))
@@ -806,11 +906,10 @@ class OpenAICompatBrain:
                     if self.guard.state == AgentState.PAUSED:
                         self.guard.resume("Resumed for trajectory imitation")
                     self.guard.interrupt("Start trajectory imitation")
-                    if active_task and not active_task.done():
-                        active_task.cancel()
+                    await self._cancel_and_await(active_task)
                     steps = self.recorder.stop_recording() if (self.recorder and self.recorder.recording) else (self.recorder.get_steps() if self.recorder else [])
                     if not steps:
-                        self.emit_overlay(OverlayEvent("toast", {"text": "未录到操作轨迹，请先点【👣 示范】操作几步"}))
+                        self.emit_overlay(OverlayEvent("toast", {"text": "未录到操作轨迹，请先点【示范】操作几步"}))
                         continue
                     traj_jpg = self.recorder.render_annotated_trajectory_jpeg(steps) if self.recorder else None
                     active_task = asyncio.create_task(self.run_imitation(steps, traj_jpg, hint, base_url, headers, stop_event))
@@ -821,12 +920,28 @@ class OpenAICompatBrain:
                         self._collab_session_active = False
                         self.emit_overlay(OverlayEvent("collab_resumed", {}))
                     continue
+
                 was_running = bool(active_task and not active_task.done())
+                intent = classify_followup_intent(task_str, was_running=was_running)
+
+                if intent == "abort":
+                    self._followup_queue.clear()
+                    self.guard.interrupt("User requested stop")
+                    await self._cancel_and_await(active_task)
+                    self.guard.set_state(AgentState.WATCHING, "已停止当前动作")
+                    self.emit_overlay(OverlayEvent("toast", {"text": "已立即停止当前任务"}))
+                    continue
+
+                if intent == "append" and was_running:
+                    self._followup_queue.append(task_str.strip())
+                    self.emit_overlay(OverlayEvent("toast", {"text": f"已追加连续指令: {task_str.strip()[:28]}"}))
+                    continue
+
                 if self.guard.state == AgentState.PAUSED:
                     self.guard.resume("Resumed by new user instruction")
                 self.guard.interrupt("New user instruction")
-                if was_running and active_task is not None:
-                    active_task.cancel()
+                await self._cancel_and_await(active_task)
+                self._followup_queue.clear()
                 p_clicks = self._collect_partner_clicks_norm() if (self._collab_session_active or self._unfinished_goal) else []
                 self.emit_overlay(OverlayEvent("collab_resumed", {}))
                 inferred = infer_effective_collab_mode(task_str, self.dispatcher.actor.collab_mode)
@@ -845,8 +960,8 @@ class OpenAICompatBrain:
                     )
                 )
         finally:
-            if active_task and not active_task.done():
-                active_task.cancel()
+            self.perception.stop()
+            await self._cancel_and_await(active_task)
             reader.cancel()
             ui_reader.cancel()
             if self.mesh_hub is not None:
@@ -889,9 +1004,9 @@ class OpenAICompatBrain:
         return True, human_intervened
 
     async def _wait_for_ui_settle(
-        self, epoch: int, min_sec: float = 0.40, max_sec: float = 1.45, target_device: str = "pc"
+        self, epoch: int, min_sec: float = 0.14, max_sec: float = 0.65, target_device: str = "pc"
     ) -> None:
-        """Wait for newly opened windows, browser omniboxes, or mobile views to visually stabilize."""
+        """Fast adaptive UI settle (~140ms-650ms) backed by quick thumbnails."""
         t0 = time.monotonic()
         await asyncio.sleep(min_sec)
         if self.guard.should_abort(epoch)[0]:
@@ -908,10 +1023,10 @@ class OpenAICompatBrain:
         while (time.monotonic() - t0) < max_sec:
             if self.guard.should_abort(epoch)[0]:
                 return
-            await asyncio.sleep(0.22)
+            await asyncio.sleep(0.11)
             try:
                 cur = await asyncio.to_thread(active_streamer.quick_thumb)
-                if float(np.mean(np.abs(cur - prev))) < 1.1:
+                if float(np.mean(np.abs(cur - prev))) < 1.2:
                     return
                 prev = cur
             except Exception:
@@ -937,6 +1052,27 @@ class OpenAICompatBrain:
             self.dispatcher.actor.collab_mode = prev_mode
 
     async def run_task(
+        self,
+        task: str,
+        base_url: str,
+        headers: dict[str, str],
+        stop_event: asyncio.Event,
+        raw_goal: Optional[str] = None,
+        demo_map_jpeg: Optional[bytes] = None,
+        force_collab_stage: bool = False,
+    ) -> None:
+        async with self._task_lock:
+            await self._run_task_locked(
+                task=task,
+                base_url=base_url,
+                headers=headers,
+                stop_event=stop_event,
+                raw_goal=raw_goal,
+                demo_map_jpeg=demo_map_jpeg,
+                force_collab_stage=force_collab_stage,
+            )
+
+    async def _run_task_locked(
         self,
         task: str,
         base_url: str,
@@ -1010,24 +1146,39 @@ class OpenAICompatBrain:
                         )
                     has_phone = bool(self.mesh_hub is not None and self.mesh_hub.has_device("phone"))
                     bg_active_now = bool(getattr(self.dispatcher.actor, "effective_background_active", False))
-                    messages[0]["content"] = build_system_prompt(
-                        effective_mode,
-                        streaming_protocol=use_stream_act,
-                        multi_device=has_phone,
-                        background_mode=bg_active_now,
-                    )
+
+                    # Fold any streaming additive follow-up clauses spoken/typed while previous action ran!
+                    if self._followup_queue:
+                        appended = "；".join(self._followup_queue)
+                        self._followup_queue.clear()
+                        task = f"{task}\n[LIVE APPENDED USER FOLLOW-UP]: {appended}"
+                        self._unfinished_goal = f"{self._unfinished_goal} + {appended}"
+
                     for m in messages:
                         if m.get("role") == "user" and isinstance(m.get("content"), list):
                             m["content"] = [
                                 c for c in m["content"]
                                 if c.get("type") != "image_url" and not str(c.get("text", "")).startswith("[LIVE SCREEN ")
                             ]
-                    frame = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
+                    frame = await (self.perception.grab_fresh(0.18) if step == 0 else asyncio.to_thread(self.streamer.capture_stream_frame, True))
+                    c_harness = getattr(self.dispatcher, "coord_harness", None)
+                    if frame is not None and c_harness is not None:
+                        c_harness.update_sent_image_size("pc", frame.width, frame.height)
                     raw_jpg = frame.jpeg_bytes if frame else b""
                     raw_phone_jpg = b""
                     if has_phone and self.mesh_hub is not None:
                         p_frame = await asyncio.to_thread(self.mesh_hub.get_streamer("phone").capture_stream_frame, True)
+                        if p_frame is not None and c_harness is not None:
+                            c_harness.update_sent_image_size("phone", p_frame.width, p_frame.height)
                         raw_phone_jpg = p_frame.jpeg_bytes if p_frame else b""
+
+                    messages[0]["content"] = build_system_prompt(
+                        effective_mode,
+                        streaming_protocol=use_stream_act,
+                        multi_device=has_phone,
+                        background_mode=bg_active_now,
+                        coord_hint=c_harness.prompt_hint(has_phone=has_phone) if c_harness is not None else "",
+                    )
 
                     stagnation_note = ""
                     if last_action_logs:

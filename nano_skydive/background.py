@@ -986,7 +986,17 @@ class BackgroundWorkspace:
             time.sleep(0.08)
             return {"status": "ok", "dry_run": False, "dx": dx, "dy": dy}
 
-        if name == "type_text":
+        if name == "mouse_move":
+            lbl = str(args.get("target") or "hover")
+            px, py = self._set_cursor_and_emit(args["x"], args["y"], f"悬停: {lbl}", ripple=False)
+            if not use_virtual_only:
+                self._run_coro(
+                    self._cdp_call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": px, "y": py}),
+                    timeout=4.0,
+                )
+            return {"status": "ok", "dry_run": self.dry_run, "screen_xy": [px, py], "hovered": True}
+
+        if name in ("type_text", "paste_text"):
             text = str(args.get("text", "")).replace("\r\n", "\n").replace("\r", "\n")
             clear_first = bool(args.get("clear_first", False))
             press_enter = bool(args.get("press_enter", False))
@@ -1368,6 +1378,9 @@ class WorkspaceRoutedActor:
         return self.fg_actor._dispatch_input(name, args, epoch)
 
     def execute(self, name: str, args: dict[str, Any], epoch: Optional[int] = None) -> dict[str, Any]:
+        # Native OS `window_control` (e.g. "最小化微信") never touches the physical mouse — execute directly on Win32!
+        if name == "window_control":
+            return self.fg_actor.execute(name, args, epoch)
         if self.effective_background_active:
             if self.fg_actor._is_sensitive(name, args) and self.fg_actor.confirm_sensitive:
                 approved = self.fg_actor.confirm_callback(f"{name}({args})") if self.fg_actor.confirm_callback else False

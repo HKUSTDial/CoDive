@@ -71,16 +71,17 @@ nano-skydive --demo
 Copy `.env.example` to `.env`, configure your API key, and launch:
 
 ```bash
-# Windows console-free desktop launch (Apple Spotlight floating dock + Background Workspace + Multi-Device Continuity):
-# Double-click `start-mesh.bat` (recommended all-in-one), `start.bat`, or `start-voice.bat`!
+# Windows console-free desktop launch (Pure Single-Dialog Apple Spotlight Capsule + Zero-Conflict Background Workspace):
+# Double-click `start.bat` (or `start-voice.bat` for auto-mic).
+# Multi-Device PC <-> Android Continuity is modular and OFF by default; double-click `start-mesh.bat` (or pass `--mesh`) when needed!
 
-# Option A: OpenAI-Compatible Vision LLM (DeepSeek V4.1 Flash `deepseek-flash`, Qwen2.5-VL, OpenRouter, vLLM, Ollama)
-# Runs in Zero-Interference Background Mode by default with `crop_zoom` ROI precision & hands-free voice (`--mic`):
+# Option A: OpenAI-Compatible Vision LLM (Qwen2.5/3.8-Omni, GPT-6.1-Terra, Claude, DeepSeek, Kimi, OpenRouter, vLLM, Ollama)
+# Coordinate space (`norm_1000`, `image_px` 1080p, `claude_px` 720p, `norm_1`, `gemini_yx`) is auto-adapted per model (`--coord-space auto`):
 nano-skydive --provider openai_compat \
   --base-url https://api.deepseek.com/v1 \
   --model deepseek-flash \
   --grounder crop_zoom \
-  --mesh --mic
+  --mic
 
 # Prefer direct foreground desktop control from startup? Pass `--foreground` (or click the `后台 / 前台` pill live):
 nano-skydive --provider openai_compat --foreground
@@ -145,7 +146,10 @@ flowchart LR
 | **`SDP/1.0` Multi-Device LAN Round-Trip** | **`0.22 – 0.35 ms`** | Raw binary WebSocket frames (`0x11` JPEG, `0x13` fast touch) with zero Base64 bloat |
 | **Audio Barge-In & Mid-Action Emergency Stop** | **`< 5 ms` audio / `< 25 ms` action** | Ring-buffer purge + per-interpolation-slice epoch check (`Esc×2` / voice override) |
 | **Foreground Human Mouse Courtesy Lease** | **`2.0 s` auto-yield + `15 ms` snap-back** | `SafetyGuard.human_active_remaining()` + `phantom_cursor` instant restoration |
-| **Automated Unit, UI & Security Test Suite** | **`52 / 52 Passed`** (`0` leaked keys) | Covers Background Dual-Cursor, `F10` PiP, `SDP/1.0` Mesh, Xiaomi `INJECT_EVENTS`, P0/P1 safety |
+| **Multi-Model Coordinate Harness** | **`0` Harness Tax** | Auto-adapts `norm_1000` (Qwen/UI-TARS), `image_px` 1080p (GPT/Terra/DeepSeek), `claude_px` 720p, `norm_1` (Kimi), `gemini_yx` |
+| **OS-Native Window Control (`window_control`)** | **`~2 ms`** (`0 px` mouse) | Direct Win32 `ShowWindow` / process matching (e.g. minimize/focus WeChat, Chrome, Office without clicking 12px buttons) |
+| **Continuous Rolling Video + Utterance Queue** | **`5 FPS` / `< 1 ms` read** | Rolling frame buffer + serialized `abort / append / redirect` intent arbiter prevents rapid-command tangling |
+| **Automated Unit, UI & Security Test Suite** | **`56 / 56 Passed`** (`0` leaked keys) | Covers Multi-Model Coords, `window_control`, Utterance Arbiter, Animated Single-Dialog Bar, `SDP/1.0` Mesh, P0/P1 safety |
 
 ---
 
@@ -165,6 +169,7 @@ flowchart LR
 
 | Module | Role |
 | :--- | :--- |
+| `nano_skydive/coords.py` | Multi-model coordinate harness (`norm_1000`, `image_px` 1080p, `claude_px` 720p, `norm_1`, `gemini_yx`) |
 | `nano_skydive/background.py` | Zero-interference `1280×800` headless CDP workspace, Paint/Slides/Notepad/Calc studio, Dual-Cursor router |
 | `nano_skydive/overlay.py` | Apple-minimalist Dynamic Island HUD, Spotlight floating dock, `F10` Stage Pop-Up PiP, Continuity Phone Mirror |
 | `nano_skydive/mesh.py` | Private `SDP/1.0` binary+JSON LAN hub, `SharedContextVault`, `MultiDeviceDispatcher` (`pc` ↔ `phone`) |

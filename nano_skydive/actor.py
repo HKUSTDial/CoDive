@@ -495,10 +495,10 @@ class DesktopActor:
 
         # Teach Me mode converts physical input into safe visual guidance pointers (zero OS takeover!)
         if self.collab_mode == CollabMode.TEACH and name in (
-            "click", "long_press", "type_text", "drag", "draw_path", "hotkey", "hold_key", "open_url", "launch_app"
+            "click", "mouse_move", "long_press", "type_text", "paste_text", "drag", "draw_path", "hotkey", "hold_key", "open_url", "launch_app", "window_control"
         ):
-            if name in ("open_url", "launch_app", "hotkey", "hold_key"):
-                detail = args.get("url") or args.get("app") or "+".join(str(k) for k in args.get("keys", []))
+            if name in ("open_url", "launch_app", "hotkey", "hold_key", "window_control"):
+                detail = args.get("url") or args.get("app") or args.get("title") or args.get("action") or "+".join(str(k) for k in args.get("keys", []))
                 lbl = f"Teach Mode: {name} ({detail})"
                 self.emit_overlay(OverlayEvent("toast", {"text": lbl, "duration": 4.0}))
                 return {"status": "guided_only", "mode": "teach", "label": lbl}
@@ -517,8 +517,8 @@ class DesktopActor:
                 self.emit_overlay(OverlayEvent("toast", {"text": f"Safety hold: confirm {name}"}))
                 return {"status": "confirmation_required", "reason": f"Sensitive action '{name}' held for approval."}
 
-        touches_mouse = name in ("click", "long_press", "drag", "draw_path") or (
-            name in ("scroll", "type_text") and args.get("x") is not None and args.get("y") is not None
+        touches_mouse = name in ("click", "mouse_move", "long_press", "drag", "draw_path") or (
+            name in ("scroll", "type_text", "paste_text") and args.get("x") is not None and args.get("y") is not None
         )
         saved_human_pos: Optional[tuple[int, int]] = None
         if not self.dry_run and touches_mouse:
@@ -902,6 +902,50 @@ class DesktopActor:
                     return wait_res
             return {"status": "ok", "dry_run": self.dry_run, "url": final_url}
 
+        if name == "mouse_move":
+            sx, sy, lx, ly = self._move_cursor(args["x"], args["y"])
+            self.guard.clear_ai_cursor()
+            return {"status": "ok", "dry_run": self.dry_run, "screen_xy": [sx, sy], "hovered": True}
+
+        if name == "paste_text":
+            if args.get("x") is not None and args.get("y") is not None:
+                _, _, lx, ly = self._move_cursor(args["x"], args["y"])
+                self.emit_overlay(OverlayEvent("ripple", {"x": lx, "y": ly, "label": "focus & paste"}))
+                if not self.dry_run:
+                    self._mouse.click(mouse.Button.left, 1)
+                    time.sleep(0.03)
+                    self.guard.clear_ai_cursor()
+            text = str(args.get("text", ""))
+            if not self.dry_run:
+                if bool(args.get("clear_first", False)):
+                    mod_k = keyboard.Key.cmd if sys.platform == "darwin" else keyboard.Key.ctrl
+                    self._kb.press(mod_k); self._kb.tap("a"); self._kb.release(mod_k)
+                    time.sleep(0.02)
+                    self._kb.tap(keyboard.Key.backspace)
+                    time.sleep(0.02)
+                if text:
+                    if _win32_set_clipboard_unicode(text):
+                        mod_k = keyboard.Key.cmd if sys.platform == "darwin" else keyboard.Key.ctrl
+                        self._kb.press(mod_k); time.sleep(0.015); self._kb.tap("v"); time.sleep(0.015); self._kb.release(mod_k)
+                    else:
+                        for ch in text:
+                            _type_char_cross_platform(self._kb, ch)
+                if bool(args.get("press_enter", False)):
+                    time.sleep(0.05)
+                    self._kb.tap(keyboard.Key.enter)
+            return {"status": "ok", "dry_run": self.dry_run, "pasted_chars": len(text)}
+
+        if name == "window_control":
+            self.guard.clear_ai_cursor()
+            action = str(args.get("action", "focus")).lower().strip()
+            title_q = str(args.get("title", "")).strip()
+            if self.dry_run:
+                return {"status": "ok", "dry_run": True, "action": action, "title": title_q}
+            ok_w, msg_w = _win32_control_window(action, title_q, self.mapper.monitor)
+            if not ok_w:
+                return {"status": "error", "action": action, "title": title_q, "error": msg_w}
+            return {"status": "ok", "dry_run": False, "action": action, "matched_window": msg_w}
+
         if name == "launch_app":
             self.guard.clear_ai_cursor()
             app_raw = str(args.get("app", "")).strip()
@@ -928,6 +972,146 @@ class DesktopActor:
                 return {"status": "interrupted", "reason": why}
             time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
         return {"status": "ok", "waited_ms": ms}
+
+
+def _win32_set_clipboard_unicode(text: str) -> bool:
+    if sys.platform != "win32":
+        return False
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    if not user32.OpenClipboard(0):
+        return False
+    try:
+        user32.EmptyClipboard()
+        raw = (text + "\0").encode("utf-16-le")
+        h_mem = kernel32.GlobalAlloc(0x0002, len(raw))
+        if not h_mem:
+            return False
+        ptr = kernel32.GlobalLock(h_mem)
+        if not ptr:
+            return False
+        ctypes.memmove(ptr, raw, len(raw))
+        kernel32.GlobalUnlock(h_mem)
+        return bool(user32.SetClipboardData(13, h_mem))  # CF_UNICODETEXT = 13
+    finally:
+        user32.CloseClipboard()
+
+
+_WINDOW_APP_ALIASES: dict[str, tuple[str, ...]] = {
+    "微信": ("微信", "wechat", "weixin"),
+    "wechat": ("微信", "wechat", "weixin"),
+    "qq": ("qq",),
+    "飞书": ("飞书", "feishu", "lark"),
+    "钉钉": ("钉钉", "dingtalk"),
+    "浏览器": ("chrome", "edge", "firefox", "brave"),
+    "chrome": ("chrome",),
+    "edge": ("edge", "msedge"),
+    "vscode": ("visual studio code", "code.exe"),
+    "code": ("visual studio code", "code.exe"),
+    "记事本": ("记事本", "notepad"),
+    "notepad": ("记事本", "notepad"),
+    "画图": ("画图", "paint", "mspaint"),
+    "paint": ("画图", "paint", "mspaint"),
+    "ppt": ("powerpoint", "演示文稿", "powerpnt", "wpp"),
+    "powerpoint": ("powerpoint", "演示文稿", "powerpnt", "wpp"),
+    "excel": ("excel", "工作簿"),
+    "word": ("word", "文档", "winword"),
+    "文件管理器": ("文件资源管理器", "资源管理器", "explorer"),
+    "explorer": ("文件资源管理器", "explorer"),
+}
+
+
+def _win32_control_window(action: str, title_query: str, monitor: Any = None) -> tuple[bool, str]:
+    """Execute OS-native window operations (minimize/maximize/restore/focus/close/snap/show_desktop) in ~2ms."""
+    if sys.platform != "win32":
+        return False, "Native window_control currently requires Windows Win32."
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+
+    act = action.lower().strip()
+    if act == "show_desktop":
+        # VK_LWIN (0x5B) + 'D' (0x44)
+        user32.keybd_event(0x5B, 0, 0, 0)
+        user32.keybd_event(0x44, 0, 0, 0)
+        user32.keybd_event(0x44, 0, 2, 0)
+        user32.keybd_event(0x5B, 0, 2, 0)
+        return True, "desktop"
+
+    q = title_query.lower().strip()
+    if not q or q in ("active", "current", "当前", "当前窗口", "foreground"):
+        hwnd = int(user32.GetForegroundWindow())
+        if not hwnd:
+            return False, "No active foreground window found."
+        matched_label = "foreground_window"
+    else:
+        kws = _WINDOW_APP_ALIASES.get(q, (q,))
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        candidates: list[tuple[int, str]] = []
+
+        def _cb(h: int, _lp: int) -> bool:
+            if not user32.IsWindowVisible(h) and act != "restore":
+                return True
+            ln = user32.GetWindowTextLengthW(h)
+            title_val = ""
+            if ln > 0:
+                buf = ctypes.create_unicode_buffer(ln + 1)
+                user32.GetWindowTextW(h, buf, ln + 1)
+                title_val = buf.value
+            proc_name = ""
+            pid = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+            if pid.value:
+                h_proc = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+                if h_proc:
+                    try:
+                        pbuf = ctypes.create_unicode_buffer(512)
+                        plen = ctypes.c_ulong(512)
+                        if kernel32.QueryFullProcessImageNameW(h_proc, 0, pbuf, ctypes.byref(plen)):
+                            proc_name = os.path.basename(pbuf.value).lower()
+                    finally:
+                        kernel32.CloseHandle(h_proc)
+            hay = f"{title_val.lower()} {proc_name}"
+            if (title_val or proc_name) and any(k in hay for k in kws):
+                candidates.append((int(h), title_val or proc_name))
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(_cb), 0)
+        if not candidates:
+            return False, f"No open window matching {title_query!r} found."
+        hwnd, matched_label = candidates[0]
+
+    if act == "minimize":
+        user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+    elif act == "maximize":
+        user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+    elif act == "restore":
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    elif act == "focus":
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)
+        user32.keybd_event(0x12, 0, 0, 0)
+        user32.SetForegroundWindow(hwnd)
+        user32.keybd_event(0x12, 0, 2, 0)
+    elif act == "close":
+        user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+    elif act in ("snap_left", "snap_right"):
+        user32.ShowWindow(hwnd, 9)
+        ml = getattr(monitor, "left", 0)
+        mt = getattr(monitor, "top", 0)
+        mw = getattr(monitor, "width", 1920)
+        mh = getattr(monitor, "height", 1080)
+        x = ml if act == "snap_left" else ml + mw // 2
+        user32.SetWindowPos(hwnd, 0, x, mt, mw // 2, mh - 48, 0x0040)
+    else:
+        return False, f"Unsupported window_control action: {action!r}"
+    return True, matched_label
 
 
 def _win32_lookup_app_path(exe_name: str) -> Optional[str]:

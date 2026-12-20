@@ -17,6 +17,7 @@ from .actor import DesktopActor, SafetyGuard
 from .audio import VoiceListener
 from .background import BackgroundWorkspace, WorkspaceRoutedActor, WorkspaceRoutedStreamer
 from .brain import DemoBrain, GeminiLiveBrain, OpenAICompatBrain, OpenAIRealtimeBrain, ToolDispatcher
+from .coords import VALID_COORD_PROFILES, infer_coord_profile, recommended_max_frame_dim
 from .grounder import VisualGrounder
 from .imitate import TrajectoryRecorder
 from .mesh import MultiDeviceDispatcher, SkydiveMeshHub
@@ -73,6 +74,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--background", action="store_true", help="Run PC tasks in zero-interference Background Workspace (default).")
     p.add_argument("--foreground", action="store_true", help="Operate directly on foreground Windows desktop instead of Background Workspace.")
     p.add_argument("--no-auto-popup", action="store_true", help="Do not automatically pop up Background Workspace preview on completion.")
+    p.add_argument(
+        "--coord-space",
+        choices=list(VALID_COORD_PROFILES),
+        help="Coordinate harness space: auto (default), norm_1000 (Qwen), image_px (GPT/Terra/DeepSeek), claude_px (720p/WXGA), norm_1 (Kimi), vp_1080p, vp_720p, gemini_yx.",
+    )
     return p
 
 
@@ -144,8 +150,13 @@ def load_config(argv: Optional[list[str]] = None) -> tuple[Config, argparse.Name
         cfg.background_mode = False
     if args.no_auto_popup:
         cfg.auto_popup_on_done = False
+    if args.coord_space:
+        cfg.coord_space = args.coord_space
 
     cfg.__post_init__()
+    active_model = cfg.gemini_model if cfg.provider == "gemini" else cfg.openai_model
+    resolved_coord = infer_coord_profile(active_model, cfg.provider, cfg.coord_space)
+    cfg.max_frame_dim = recommended_max_frame_dim(resolved_coord, cfg.max_frame_dim)
     return cfg, args
 
 
@@ -280,9 +291,28 @@ def main(argv: Optional[list[str]] = None) -> int:
                 )
             )
         )
-        dispatcher: ToolDispatcher = MultiDeviceDispatcher(actor=actor, grounder=grounder, emit_overlay=emit_overlay, hub=mesh_hub)
+        dispatcher: ToolDispatcher = MultiDeviceDispatcher(
+            actor=actor,
+            grounder=grounder,
+            emit_overlay=emit_overlay,
+            hub=mesh_hub,
+            coord_profile=infer_coord_profile(
+                cfg.gemini_model if cfg.provider == "gemini" else cfg.openai_model,
+                cfg.provider,
+                cfg.coord_space,
+            ),
+        )
     else:
-        dispatcher = ToolDispatcher(actor=actor, grounder=grounder, emit_overlay=emit_overlay)
+        dispatcher = ToolDispatcher(
+            actor=actor,
+            grounder=grounder,
+            emit_overlay=emit_overlay,
+            coord_profile=infer_coord_profile(
+                cfg.gemini_model if cfg.provider == "gemini" else cfg.openai_model,
+                cfg.provider,
+                cfg.coord_space,
+            ),
+        )
 
     provider = cfg.provider.lower().strip()
     uses_vad_listener = provider in ("openai_compat", "mock") or not cfg.voice_enabled
@@ -302,7 +332,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         if uses_vad_listener:
             voice_listener = VoiceListener(
                 on_transcript=lambda txt: ui_cmd_queue.put(txt),
-                on_barge_in=lambda: guard.interrupt("Voice barge-in"),
+                on_barge_in=lambda: emit_overlay(OverlayEvent("stop_speech", {})),
                 on_status=lambda txt, spk: emit_overlay(OverlayEvent("voice_status", {"text": txt, "speaking": spk})),
                 is_tts_playing=lambda: bool(overlay.command_bar and overlay.command_bar.is_speaking()),
             )
@@ -344,7 +374,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         overlay.attach_command_bar(bar)
         bar.show()
-        if mesh_panel is not None:
+        # Keep Multi-Device Continuity panel tucked away until explicitly opened or `--adb-connect`/`--adb-pair` passed
+        if mesh_panel is not None and (cfg.adb_connect or getattr(args, "adb_pair", None)):
             mesh_panel.show()
         if voice_listener and auto_mic:
             voice_listener.start()

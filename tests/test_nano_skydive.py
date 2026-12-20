@@ -439,11 +439,11 @@ async def test_demo_brain_end_to_end_headless() -> None:
 
 def test_tool_schemas_well_formed() -> None:
     names = {s["name"] for s in TOOL_SCHEMAS}
-    assert len(names) == 17
+    assert len(names) == 20
     assert {
-        "click", "long_press", "type_text", "hotkey", "hold_key", "scroll", "drag", "draw_path",
+        "click", "mouse_move", "long_press", "type_text", "paste_text", "hotkey", "hold_key", "scroll", "drag", "draw_path",
         "point_at", "highlight_box", "checkpoint_user", "clear_annotations",
-        "wait", "open_url", "launch_app", "mobile_nav", "share_context",
+        "wait", "open_url", "launch_app", "window_control", "mobile_nav", "share_context",
     } == names
 
 

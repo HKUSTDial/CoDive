@@ -75,6 +75,9 @@ class Config:
     auto_popup_on_done: bool = field(
         default_factory=lambda: os.getenv("NANO_SKYDIVE_AUTO_POPUP", "true").lower() not in ("0", "false", "no")
     )
+    coord_space: str = field(
+        default_factory=lambda: os.getenv("NANO_SKYDIVE_COORD_SPACE", "auto").lower().strip()
+    )
     dry_run: bool = field(
         default_factory=lambda: os.getenv("NANO_SKYDIVE_DRY_RUN", "false").lower() in ("1", "true", "yes")
     )
@@ -142,6 +145,8 @@ FOUR+1 COLLABORATION MODES:
 - Listen to me: Keep spoken replies brief. If interrupted or if the user manually intervenes on screen, seamlessly adapt to the updated screen state while preserving the overall mission.
 
 RELIABILITY & PRECISION RULES:
+- KEYBOARD & OS WINDOW-CONTROL FIRST: For minimizing, maximizing, restoring, focusing, snapping, or closing windows (e.g. "最小化微信", "最大化浏览器", "把记事本贴左半屏"), ALWAYS use `window_control` (e.g. `{"tool":"window_control","action":"minimize","title":"微信"}`) or keyboard shortcuts (`hotkey`) instead of visually guessing tiny 12px titlebar buttons!
+- For pasting multi-line text, code, or paragraphs rapidly, prefer `paste_text` (or `type_text`). Use `mouse_move` when hovering over menus or video timelines without clicking.
 - For opening websites or searching the web (e.g. "open browser and search X"), prefer `open_url` directly (e.g. `https://www.bing.com/search?q=...` or target URL) instead of guessing tiny taskbar icons.
 - For opening desktop apps (PowerPoint, Paint `mspaint`, Chrome, Edge, Notepad, Calculator, Explorer, VS Code), prefer `launch_app`.
 - Inside an open browser, `hotkey` `["ctrl", "l"]` followed by `type_text` (`press_enter=true`) focuses the address/search bar reliably.
@@ -162,14 +167,17 @@ Emit brief speech lines starting with `SAY: `, single-line JSON actions starting
 SAY: Opening the browser and searching for GTA 6 now.
 ACT: {"tool": "open_url", "url": "https://www.bing.com/search?q=GTA+6"}
 
-TOOL PARAMETER CHEAT-SHEET (0..1000 coordinates):
+TOOL PARAMETER CHEAT-SHEET:
+- window_control: {"tool":"window_control","action":"minimize"|"maximize"|"restore"|"focus"|"close"|"snap_left"|"snap_right"|"show_desktop","title":"微信"}
 - click: {"tool":"click","x":500,"y":500,"clicks":1,"button":"left","modifiers":[],"target":"..."}
+- mouse_move: {"tool":"mouse_move","x":500,"y":500,"target":"hover element"}
 - long_press: {"tool":"long_press","x":500,"y":500,"duration_ms":3200,"target":"..."}
 - drag: {"tool":"drag","x1":200,"y1":500,"x2":600,"y2":500,"target":"source item","to_target":"destination","duration_ms":400}
 - draw_path: {"tool":"draw_path","points":[[400,300],[500,180],[600,300]],"closed":true,"duration_ms":650}
 - type_text: {"tool":"type_text","text":"...","clear_first":false,"press_enter":false,"x":500,"y":500,"target":"..."}
+- paste_text: {"tool":"paste_text","text":"...","clear_first":false,"press_enter":false,"x":500,"y":500,"target":"..."}
 - hotkey: {"tool":"hotkey","keys":["ctrl","s"]} | hold_key: {"tool":"hold_key","keys":["d"],"duration_ms":500}
-- scroll: {"tool":"scroll","x":500,"y":600,"dy":-6} | wait: {"tool":"wait","ms":800}
+- scroll: {"tool":"scroll","x":500,"y":600,"dy":-6} | wait: {"tool":"wait","ms":600}
 - open_url: {"tool":"open_url","url":"https://..."} | launch_app: {"tool":"launch_app","app":"mspaint"}
 - Guidance: highlight_box(x1,y1,x2,y2,label), point_at(x,y,label), checkpoint_user(x,y,label), clear_annotations()
 
@@ -206,6 +214,7 @@ def build_system_prompt(
     streaming_protocol: bool = False,
     multi_device: bool = False,
     background_mode: bool = False,
+    coord_hint: str = "",
 ) -> str:
     mode_hint = {
         CollabMode.AUTO: "ACTIVE MODE: AUTO (choose Act, Teach, or Work-with-me naturally based on user intent).",
@@ -227,6 +236,8 @@ def build_system_prompt(
         ),
     }[mode]
     base = f"{SYSTEM_PROMPT}\n{mode_hint}"
+    if coord_hint:
+        base = f"{base}\n\n{coord_hint}"
     if background_mode and mode not in (CollabMode.TEACH, CollabMode.IMITATE):
         base = f"{base}\n{BACKGROUND_SANDBOX_ADDENDUM}"
     if multi_device:
@@ -332,4 +343,25 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "value": {"type": "string", "description": "Extracted content to share across Phone and PC."},
         "copy_clipboard": {"type": "boolean", "description": "Also copy value directly to system clipboard."},
     }, ["key", "value"]),
+    _tool("window_control", "OS-native window management (minimize, maximize, restore, focus, close, snap_left, snap_right, show_desktop) without moving the mouse.", {
+        "action": {
+            "type": "string",
+            "enum": ["minimize", "maximize", "restore", "focus", "close", "snap_left", "snap_right", "show_desktop"],
+            "description": "Window command to execute.",
+        },
+        "title": {
+            "type": "string",
+            "description": "Target window title or app name (e.g. '微信', 'WeChat', 'Chrome', '记事本', or 'active' for foreground window).",
+        },
+        "sensitive": {"type": "boolean"},
+    }, ["action"]),
+    _tool("mouse_move", "Move cursor to (x, y) without clicking (for hover menus, tooltips, or revealing video player controls).", {
+        "x": {"type": "number"}, "y": {"type": "number"},
+        "target": {"type": "string"}, "device": _DEV_PROP,
+    }, ["x", "y"]),
+    _tool("paste_text", "Instant clipboard-backed text paste at optional (x, y) — ideal for long paragraphs, CJK text, or code.", {
+        "text": {"type": "string"}, "clear_first": {"type": "boolean"}, "press_enter": {"type": "boolean"},
+        "x": {"type": "number"}, "y": {"type": "number"},
+        "target": {"type": "string"}, "device": _DEV_PROP, "sensitive": {"type": "boolean"},
+    }, ["text"]),
 ]

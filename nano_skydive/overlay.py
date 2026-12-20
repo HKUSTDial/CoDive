@@ -12,13 +12,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, QUrl
+from PyQt6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, QVariantAnimation
 from PyQt6.QtGui import (
     QColor,
     QFont,
     QGuiApplication,
     QImage,
-    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -26,7 +25,6 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -51,12 +49,31 @@ STATE_COLORS: dict[AgentState, tuple[int, int, int]] = {
 }
 
 
-def _attach_apple_shadow(widget: QWidget, blur: int = 32, y_offset: int = 10, alpha: int = 135) -> None:
-    shadow = QGraphicsDropShadowEffect(widget)
-    shadow.setBlurRadius(blur)
-    shadow.setOffset(0, y_offset)
-    shadow.setColor(QColor(0, 0, 0, alpha))
-    widget.setGraphicsEffect(shadow)
+def _paint_glass_surface(
+    widget: QWidget,
+    radius: float = 22.0,
+    pad: float = 8.0,
+    bg_alpha: int = 234,
+    rim_alpha: int = 38,
+) -> None:
+    """Paint a single-layer anti-aliased Apple obsidian glass surface with soft shadow & zero border overlap."""
+    p = QPainter(widget)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    w, h = float(widget.width()), float(widget.height())
+    base = QRectF(pad, pad - 1.0, max(10.0, w - pad * 2), max(10.0, h - pad * 2))
+
+    # Feathered multi-ring ambient shadow (replaces QGraphicsDropShadowEffect to eliminate Windows DWM double-border!)
+    p.setPen(Qt.PenStyle.NoPen)
+    for spread, y_off, alpha in ((6.0, 4.0, 10), (4.0, 3.0, 16), (2.2, 2.0, 24), (1.0, 1.0, 32)):
+        sr = base.adjusted(-spread, -spread + y_off, spread, spread + y_off)
+        p.setBrush(QColor(0, 0, 0, alpha))
+        p.drawRoundedRect(sr, radius + spread * 0.7, radius + spread * 0.7)
+
+    # Obsidian frosted body + single 1.0px specular hairline
+    p.setBrush(QColor(24, 24, 28, bg_alpha))
+    p.setPen(QPen(QColor(255, 255, 255, rim_alpha), 1.0))
+    p.drawRoundedRect(base, radius, radius)
+    p.end()
 
 
 def _traffic_dot(hex_color: str, tip: str, callback: Callable[[], None]) -> QPushButton:
@@ -112,7 +129,7 @@ class NullOverlay:
 
 
 class SkydiveCommandBar(QWidget):
-    """macOS Spotlight-inspired minimalist floating command & voice capsule."""
+    """Apple Spotlight minimalist single-dialog capsule with smooth 60fps elastic expand/collapse animation."""
 
     def __init__(
         self,
@@ -133,6 +150,7 @@ class SkydiveCommandBar(QWidget):
     ) -> None:
         super().__init__(None)
         self._exclude_from_capture = exclude_from_capture
+        self._monitor_geo = monitor_geo
         self._on_submit = on_submit_command
         self._on_toggle_mic = on_toggle_mic
         self._on_toggle_tts = on_toggle_tts
@@ -149,6 +167,8 @@ class SkydiveCommandBar(QWidget):
         self._recording_demo = False
         self._proactive_ready = False
         self._collab_waiting = False
+        self._drawer_open = False
+        self._hovered = False
         self._drag_offset: Optional[QPoint] = None
         self._last_external_hwnd: int = 0
         self._player = None
@@ -160,159 +180,156 @@ class SkydiveCommandBar(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        bar_w = min(1040, max(780, monitor_geo.width() - 48))
-        self.setFixedSize(bar_w, 72)
-        cx = monitor_geo.x() + (monitor_geo.width() - bar_w) // 2
-        cy = monitor_geo.y() + monitor_geo.height() - 104
-        self.move(cx, cy)
+
+        self._w_compact = min(430, max(340, monitor_geo.width() - 80))
+        self._w_focused = min(620, max(460, monitor_geo.width() - 60))
+        self._w_drawer = min(850 if on_toggle_mesh else 790, max(620, monitor_geo.width() - 40))
+        self._bar_h = 60
+
+        self._anchor_cx = monitor_geo.x() + monitor_geo.width() // 2
+        self._anchor_y = monitor_geo.y() + monitor_geo.height() - 92
+        self.setFixedSize(self._w_compact, self._bar_h)
+        self.move(self._anchor_cx - self._w_compact // 2, self._anchor_y)
+
+        self._width_anim = QVariantAnimation(self)
+        self._width_anim.setDuration(230)
+        self._width_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._width_anim.valueChanged.connect(self._apply_animated_width)
+
+        self._collapse_timer = QTimer(self)
+        self._collapse_timer.setSingleShot(True)
+        self._collapse_timer.timeout.connect(self._sync_target_width)
 
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(12, 8, 12, 14)
+        outer.setContentsMargins(20, 12, 18, 14)
+        outer.setSpacing(7)
 
-        self.card = QFrame(self)
-        self.card.setObjectName("spotlightCapsule")
-        self.card.setStyleSheet(
-            f"#spotlightCapsule {{ background: rgba(24, 24, 28, 232); "
-            f"border: 1px solid rgba(255, 255, 255, 36); border-radius: 25px; "
-            f"font-family: {APPLE_FONT_CSS}; }}"
-        )
-        _attach_apple_shadow(self.card, blur=30, y_offset=8, alpha=140)
-        outer.addWidget(self.card)
-
-        row = QHBoxLayout(self.card)
-        row.setContentsMargins(14, 6, 10, 6)
-        row.setSpacing(7)
-
-        # Minimal Breathing Status Dot (also acts as drag grip)
+        # 1. Breathing Status Dot (drag handle)
         self.status_dot = QLabel("")
         self.status_dot.setFixedSize(8, 8)
-        self.status_dot.setToolTip("按住可拖动指令栏")
+        self.status_dot.setToolTip("按住可拖动")
         self.status_dot.setCursor(Qt.CursorShape.SizeAllCursor)
         self._set_dot_rgb(STATE_COLORS[AgentState.WATCHING])
-        row.addWidget(self.status_dot)
+        outer.addWidget(self.status_dot)
 
-        # Minimalist Voice Orb Pill
+        # 2. Minimalist Circular Mic Icon
         self.mic_btn = QPushButton()
         self.mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.mic_btn.setFixedHeight(30)
+        self.mic_btn.setFixedHeight(26)
         self.mic_btn.clicked.connect(self._click_mic)
-        row.addWidget(self.mic_btn)
+        outer.addWidget(self.mic_btn)
 
-        # Quiet Audio Speaker Toggle
-        self.tts_btn = QPushButton()
-        self.tts_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.tts_btn.setFixedSize(28, 28)
-        self.tts_btn.setToolTip("切换语音播报")
-        self.tts_btn.clicked.connect(self._click_tts)
-        row.addWidget(self.tts_btn)
-
-        # Seamless Borderless Spotlight Input
+        # 3. Seamless Single-Dialog Spotlight Input (Unified Auto+Collab!)
         self.input = QLineEdit()
-        self.input.setPlaceholderText("输入指令，或点左侧语音直接对话…")
-        self.input.setFixedHeight(34)
+        self.input.setPlaceholderText("输入指令，或开口说话…")
+        self.input.setFixedHeight(30)
         self.input.setStyleSheet(
             f"QLineEdit {{ background: transparent; color: #F5F5F7; border: none; "
-            f"padding: 0 6px; font-size: 13.5px; font-family: {APPLE_FONT_CSS}; "
+            f"padding: 0 4px; font-size: 13.5px; font-family: {APPLE_FONT_CSS}; "
             "selection-background-color: #0A84FF; }"
         )
         self.input.returnPressed.connect(self._submit_input)
-        row.addWidget(self.input, stretch=1)
+        self.input.installEventFilter(self)
+        outer.addWidget(self.input, stretch=1)
 
-        # Apple Segmented Mode Capsule (Auto | Act | Teach | Collab)
-        self.mode_box = QFrame(self.card)
-        self.mode_box.setObjectName("modeSeg")
-        self.mode_box.setStyleSheet(
-            "#modeSeg { background: rgba(255, 255, 255, 13); border: 0.5px solid rgba(255, 255, 255, 18); border-radius: 13px; }"
-        )
-        seg_lay = QHBoxLayout(self.mode_box)
-        seg_lay.setContentsMargins(2, 2, 2, 2)
-        seg_lay.setSpacing(2)
-
-        self._mode_btns: dict[CollabMode, QPushButton] = {}
-        mode_labels = [
-            (CollabMode.AUTO, "Auto", "自动适配执行、教学或协作"),
-            (CollabMode.ACT, "Act", "Act for me · 自动执行"),
-            (CollabMode.TEACH, "Teach", "Teach me · 屏幕高亮指引，不接管鼠标"),
-            (CollabMode.COLLAB, "Collab", "Work with me · 人机无感交替协作"),
-        ]
-        for m, title, tip in mode_labels:
-            b = QPushButton(title)
-            b.setToolTip(tip)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setFixedHeight(22)
-            b.clicked.connect(lambda _, mode=m: self._select_mode(mode))
-            self._mode_btns[m] = b
-            seg_lay.addWidget(b)
-        row.addWidget(self.mode_box)
-
-        # Hidden legacy continue pill (only appears on explicit sensitive/checkpoint hold)
+        # Optional transient continue pill (only shown on explicit sensitive checkpoint)
         self.continue_btn = QPushButton("继续")
-        self.continue_btn.setToolTip("推进下一步 (F8)")
         self.continue_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.continue_btn.setFixedHeight(26)
+        self.continue_btn.setFixedHeight(24)
         self.continue_btn.setStyleSheet(self._pill_css("rgba(10, 132, 255, 220)", "#FFFFFF", "rgba(255,255,255,40)"))
         self.continue_btn.clicked.connect(self._click_continue)
         self.continue_btn.hide()
-        row.addWidget(self.continue_btn)
+        outer.addWidget(self.continue_btn)
 
-        # Background / Foreground Space Toggle
-        self.bg_mode_btn = QPushButton()
-        self.bg_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.bg_mode_btn.setFixedHeight(26)
-        self.bg_mode_btn.clicked.connect(self._click_bg_mode)
-        row.addWidget(self.bg_mode_btn)
+        # 4. Collapsible Secondary Tray (hidden by default so bar stays a pure single dialog!)
+        self.drawer = QWidget(self)
+        self.drawer.setStyleSheet("background: transparent; border: none;")
+        d_lay = QHBoxLayout(self.drawer)
+        d_lay.setContentsMargins(0, 0, 0, 0)
+        d_lay.setSpacing(5)
 
-        # Pop-Up Background Stage Preview (F10)
         self.popup_btn = QPushButton("视窗")
-        self.popup_btn.setToolTip("弹出 / 收起后台实时工作台小窗 (F10)")
+        self.popup_btn.setToolTip("打开 / 收起后台实时工作台小窗 (快捷键 F10)")
         self.popup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.popup_btn.setFixedHeight(26)
+        self.popup_btn.setFixedHeight(24)
         if self._on_toggle_popup is not None:
             self.popup_btn.clicked.connect(self._on_toggle_popup)
         else:
             self.popup_btn.clicked.connect(lambda: self._on_submit("/popup"))
-        row.addWidget(self.popup_btn)
+        d_lay.addWidget(self.popup_btn)
 
-        # Trajectory Demonstration Pill
+        self.bg_mode_btn = QPushButton()
+        self.bg_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.bg_mode_btn.setFixedHeight(24)
+        self.bg_mode_btn.clicked.connect(self._click_bg_mode)
+        d_lay.addWidget(self.bg_mode_btn)
+
+        # Single lightweight Teach toggle (Auto & Collab are unified by default!)
+        self._mode_btns: dict[CollabMode, QPushButton] = {}
+        self.teach_btn = QPushButton("教学")
+        self.teach_btn.setToolTip("切换屏幕教学指引模式（只画框指路，不替你点击）")
+        self.teach_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.teach_btn.setFixedHeight(24)
+        self.teach_btn.clicked.connect(self._toggle_teach_mode)
+        self._mode_btns[CollabMode.TEACH] = self.teach_btn
+        d_lay.addWidget(self.teach_btn)
+
         self.imitate_btn = QPushButton("示范")
-        self.imitate_btn.setToolTip("录制点击示范轨迹，由 AI 自动接力重复步骤")
+        self.imitate_btn.setToolTip("录制点击示范轨迹，由 AI 自动接力")
         self.imitate_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.imitate_btn.setFixedHeight(26)
+        self.imitate_btn.setFixedHeight(24)
         self.imitate_btn.clicked.connect(self._click_imitate)
-        row.addWidget(self.imitate_btn)
+        d_lay.addWidget(self.imitate_btn)
 
-        # Continuity Multi-Device Sheet Pill
         self.mesh_btn = QPushButton("多端")
         self.mesh_btn.setToolTip("打开设备协同面板 (Android ↔ PC)")
         self.mesh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.mesh_btn.setFixedHeight(26)
-        self.mesh_btn.setStyleSheet(self._pill_css("rgba(255, 255, 255, 14)", "#D1D1D6", "rgba(255, 255, 255, 20)"))
+        self.mesh_btn.setFixedHeight(24)
+        self.mesh_btn.setStyleSheet(self._pill_css("rgba(255, 255, 255, 13)", "#AEAEB2", "rgba(255, 255, 255, 18)"))
         if self._on_toggle_mesh is not None:
             self.mesh_btn.clicked.connect(self._on_toggle_mesh)
         else:
             self.mesh_btn.hide()
-        row.addWidget(self.mesh_btn)
+        d_lay.addWidget(self.mesh_btn)
 
-        # Subtle Circular Pause & Close Controls
-        self.pause_btn = QPushButton("❚❚")
+        self.tts_btn = QPushButton()
+        self.tts_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.tts_btn.setFixedSize(24, 24)
+        self.tts_btn.setToolTip("切换语音播报")
+        self.tts_btn.clicked.connect(self._click_tts)
+        d_lay.addWidget(self.tts_btn)
+
+        self.pause_btn = QPushButton("⏸")
         self.pause_btn.setToolTip("暂停 / 恢复 (F9)")
         self.pause_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.pause_btn.setFixedSize(26, 26)
+        self.pause_btn.setFixedSize(24, 24)
         self.pause_btn.setStyleSheet(self._circle_btn_css("rgba(255, 255, 255, 14)", "#AEAEB2"))
         self.pause_btn.clicked.connect(self._on_toggle_pause)
-        row.addWidget(self.pause_btn)
+        d_lay.addWidget(self.pause_btn)
+
+        self.drawer.hide()
+        outer.addWidget(self.drawer)
+
+        # 5. Subtle `⋯` Drawer Toggle + Quiet `×` Close
+        self.more_btn = QPushButton("⋯")
+        self.more_btn.setToolTip("展开 / 收起快捷工具 (F10 可直接打开后台视窗)")
+        self.more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.more_btn.setFixedSize(25, 25)
+        self.more_btn.setStyleSheet(self._circle_btn_css("rgba(255, 255, 255, 12)", "#AEAEB2"))
+        self.more_btn.clicked.connect(self._toggle_drawer)
+        outer.addWidget(self.more_btn)
 
         self.quit_btn = QPushButton("×")
-        self.quit_btn.setToolTip("停止并退出 (Esc×2)")
+        self.quit_btn.setToolTip("退出 (Esc×2)")
         self.quit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.quit_btn.setFixedSize(26, 26)
+        self.quit_btn.setFixedSize(25, 25)
         self.quit_btn.setStyleSheet(
-            "QPushButton { background: rgba(255, 255, 255, 12); color: #8E8E93; border: none; "
-            "border-radius: 13px; font-size: 15px; font-weight: 500; }"
+            "QPushButton { background: transparent; color: #636366; border: none; "
+            "border-radius: 12px; font-size: 15px; font-weight: 500; }"
             "QPushButton:hover { background: rgba(255, 69, 58, 210); color: #FFFFFF; }"
         )
         self.quit_btn.clicked.connect(self._on_quit)
-        row.addWidget(self.quit_btn)
+        outer.addWidget(self.quit_btn)
 
         self._refresh_mic_ui()
         self._refresh_tts_ui()
@@ -324,6 +341,63 @@ class SkydiveCommandBar(QWidget):
         self._fg_timer = QTimer(self)
         self._fg_timer.timeout.connect(self._track_foreground_hwnd)
         self._fg_timer.start(150)
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        _paint_glass_surface(self, radius=22.0, pad=8.0, bg_alpha=234, rim_alpha=38)
+
+    def _apply_animated_width(self, val) -> None:
+        w = int(val)
+        self.setFixedWidth(w)
+        if self._drag_offset is None:
+            self.move(self._anchor_cx - w // 2, self.y())
+
+    def _animate_to_width(self, target_w: int) -> None:
+        cur_w = self.width()
+        if abs(cur_w - target_w) <= 2:
+            return
+        self._width_anim.stop()
+        self._width_anim.setStartValue(cur_w)
+        self._width_anim.setEndValue(target_w)
+        self._width_anim.start()
+
+    def _sync_target_width(self) -> None:
+        if self._drawer_open:
+            self.drawer.show()
+            self._animate_to_width(self._w_drawer)
+        else:
+            self.drawer.hide()
+            want_wide = self._hovered or self.input.hasFocus() or bool(self.input.text().strip()) or self._recording_demo or self._proactive_ready
+            self._animate_to_width(self._w_focused if want_wide else self._w_compact)
+
+    def _toggle_drawer(self) -> None:
+        self._drawer_open = not self._drawer_open
+        self.more_btn.setStyleSheet(
+            self._circle_btn_css(
+                "rgba(245, 245, 247, 235)" if self._drawer_open else "rgba(255, 255, 255, 12)",
+                "#111114" if self._drawer_open else "#AEAEB2",
+            )
+        )
+        self._sync_target_width()
+
+    def enterEvent(self, event) -> None:  # type: ignore[override]
+        self._hovered = True
+        self._collapse_timer.stop()
+        self._sync_target_width()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # type: ignore[override]
+        self._hovered = False
+        self._collapse_timer.start(320)
+        super().leaveEvent(event)
+
+    def eventFilter(self, obj, event) -> bool:  # type: ignore[override]
+        if obj is self.input:
+            if event.type() == QEvent.Type.FocusIn:
+                self._collapse_timer.stop()
+                self._sync_target_width()
+            elif event.type() == QEvent.Type.FocusOut:
+                self._collapse_timer.start(260)
+        return super().eventFilter(obj, event)
 
     def _init_media_player(self) -> None:
         try:
@@ -358,7 +432,7 @@ class SkydiveCommandBar(QWidget):
     def _pill_css(bg: str, fg: str, border: str = "rgba(255, 255, 255, 22)") -> str:
         return (
             f"QPushButton {{ background: {bg}; color: {fg}; border: 0.5px solid {border}; "
-            f"border-radius: 13px; padding: 0 10px; font-size: 11.5px; font-weight: 600; font-family: {APPLE_FONT_CSS}; }}"
+            f"border-radius: 12px; padding: 0 9px; font-size: 11px; font-weight: 600; font-family: {APPLE_FONT_CSS}; }}"
             "QPushButton:hover { border-color: rgba(255, 255, 255, 95); color: #FFFFFF; }"
         )
 
@@ -366,7 +440,7 @@ class SkydiveCommandBar(QWidget):
     def _circle_btn_css(bg: str, fg: str) -> str:
         return (
             f"QPushButton {{ background: {bg}; color: {fg}; border: none; "
-            f"border-radius: 13px; font-size: 12px; font-weight: 600; font-family: {APPLE_FONT_CSS}; }}"
+            f"border-radius: 12px; font-size: 11.5px; font-weight: 600; font-family: {APPLE_FONT_CSS}; }}"
             "QPushButton:hover { background: rgba(255, 255, 255, 28); color: #FFFFFF; }"
         )
 
@@ -385,28 +459,26 @@ class SkydiveCommandBar(QWidget):
                 self.mic_btn.setStyleSheet(self._pill_css("rgba(48, 209, 88, 42)", "#30D158", "rgba(48, 209, 88, 110)"))
         else:
             self.mic_btn.setText("语音")
-            self.mic_btn.setStyleSheet(self._pill_css("rgba(255, 255, 255, 14)", "#D1D1D6", "rgba(255, 255, 255, 22)"))
+            self.mic_btn.setStyleSheet(self._pill_css("rgba(255, 255, 255, 13)", "#D1D1D6", "rgba(255, 255, 255, 20)"))
 
     def _refresh_tts_ui(self) -> None:
-        self.tts_btn.setText("♪" if self._tts_active else "静音")
+        self.tts_btn.setText("♪" if self._tts_active else "×")
         fg = "#F5F5F7" if self._tts_active else "#636366"
-        bg = "rgba(255, 255, 255, 18)" if self._tts_active else "rgba(255, 255, 255, 8)"
+        bg = "rgba(255, 255, 255, 16)" if self._tts_active else "rgba(255, 255, 255, 8)"
         self.tts_btn.setStyleSheet(self._circle_btn_css(bg, fg))
 
     def _refresh_mode_ui(self) -> None:
-        for m, btn in self._mode_btns.items():
-            active = m == self._active_mode
-            if active:
-                btn.setStyleSheet(
-                    f"QPushButton {{ background: rgba(245, 245, 247, 242); color: #111114; border: none; "
-                    f"border-radius: 11px; padding: 0 9px; font-size: 11.5px; font-weight: 600; font-family: {APPLE_FONT_CSS}; }}"
-                )
-            else:
-                btn.setStyleSheet(
-                    f"QPushButton {{ background: transparent; color: #8E8E93; border: none; "
-                    f"border-radius: 11px; padding: 0 9px; font-size: 11.5px; font-weight: 500; font-family: {APPLE_FONT_CSS}; }}"
-                    "QPushButton:hover { color: #F5F5F7; }"
-                )
+        is_teach = self._active_mode == CollabMode.TEACH
+        if is_teach:
+            self.teach_btn.setText("● 教学")
+            self.teach_btn.setStyleSheet(self._pill_css("rgba(48, 209, 88, 42)", "#30D158", "rgba(48, 209, 88, 115)"))
+        else:
+            self.teach_btn.setText("教学")
+            self.teach_btn.setStyleSheet(self._pill_css("rgba(255, 255, 255, 13)", "#AEAEB2", "rgba(255, 255, 255, 18)"))
+
+    def _toggle_teach_mode(self) -> None:
+        next_mode = CollabMode.AUTO if self._active_mode == CollabMode.TEACH else CollabMode.TEACH
+        self._select_mode(next_mode)
 
     def _click_mic(self) -> None:
         self._mic_active = not self._mic_active
@@ -435,11 +507,11 @@ class SkydiveCommandBar(QWidget):
         self._collab_waiting = waiting
         if waiting:
             self.continue_btn.show()
-            self.input.setPlaceholderText("请确认当前步骤，可随时补充新指令或点右侧【继续】…")
+            self.input.setPlaceholderText("请确认当前步骤，或补充新指令…")
         else:
             self.continue_btn.hide()
             if not self._recording_demo and not self._proactive_ready:
-                self.input.setPlaceholderText("输入指令，或点左侧语音直接对话…")
+                self.input.setPlaceholderText("输入指令，或开口说话…")
 
     def _click_continue(self) -> None:
         self.set_collab_waiting(False)
@@ -450,10 +522,10 @@ class SkydiveCommandBar(QWidget):
 
     def _refresh_imitate_ui(self) -> None:
         if self._recording_demo:
-            self.imitate_btn.setText("● 接力")
+            self.imitate_btn.setText("● AI接力")
             self.imitate_btn.setStyleSheet(self._pill_css("rgba(94, 92, 230, 225)", "#FFFFFF", "rgba(255,255,255,50)"))
         elif self._proactive_ready:
-            self.imitate_btn.setText("自动接力")
+            self.imitate_btn.setText("主动接力")
             self.imitate_btn.setStyleSheet(self._pill_css("rgba(94, 92, 230, 195)", "#FFFFFF", "rgba(255,255,255,50)"))
         else:
             self.imitate_btn.setText("示范")
@@ -463,7 +535,7 @@ class SkydiveCommandBar(QWidget):
         if not self._recording_demo and not self._proactive_ready:
             self._recording_demo = True
             self._refresh_imitate_ui()
-            self.input.setPlaceholderText("正在记录示范轨迹：请直接点击操作，完成后点右侧【● 接力】…")
+            self.input.setPlaceholderText("正在记录示范轨迹：操作完成后点【● 接力】…")
             self._restore_external_focus()
             self._on_submit("/record")
         else:
@@ -473,7 +545,7 @@ class SkydiveCommandBar(QWidget):
             self._recording_demo = False
             self._proactive_ready = False
             self._refresh_imitate_ui()
-            self.input.setPlaceholderText("输入指令，或点左侧语音直接对话…")
+            self.input.setPlaceholderText("输入指令，或开口说话…")
             self._restore_external_focus()
             self.stop_speech()
             self._on_submit(f"/imitate {hint}".strip())
@@ -481,7 +553,9 @@ class SkydiveCommandBar(QWidget):
     def notify_proactive_pattern(self, summary: str) -> None:
         if not self._recording_demo:
             self._proactive_ready = True
+            self._drawer_open = True
             self._refresh_imitate_ui()
+            self._sync_target_width()
             self.input.setPlaceholderText(f"{summary} — 点右侧【自动接力】完成剩余操作")
 
     def physical_rect(self) -> tuple[int, int, int, int]:
@@ -512,12 +586,13 @@ class SkydiveCommandBar(QWidget):
             self._recording_demo = False
             self._proactive_ready = False
             self._refresh_imitate_ui()
-            self.input.setPlaceholderText("输入指令，或点左侧语音直接对话…")
+            self.input.setPlaceholderText("输入指令，或开口说话…")
             self._on_submit(f"/imitate {text}")
             return
         self._proactive_ready = False
         self._refresh_imitate_ui()
         self._on_submit(text)
+        self._collapse_timer.start(220)
 
     def update_agent_state(self, state: AgentState) -> None:
         self._set_dot_rgb(STATE_COLORS.get(state, (10, 132, 255)))
@@ -525,13 +600,13 @@ class SkydiveCommandBar(QWidget):
             self.pause_btn.setText("▶")
             self.pause_btn.setStyleSheet(self._circle_btn_css("rgba(255, 159, 10, 215)", "#111114"))
         else:
-            self.pause_btn.setText("❚❚")
+            self.pause_btn.setText("⏸")
             self.pause_btn.setStyleSheet(self._circle_btn_css("rgba(255, 255, 255, 14)", "#AEAEB2"))
 
     def _refresh_bg_ui(self) -> None:
         if self._bg_mode:
             self.bg_mode_btn.setText("后台")
-            self.bg_mode_btn.setToolTip("当前：独立后台工作台（默认开启，不碰你的物理鼠标）— 点击切换至前台桌面")
+            self.bg_mode_btn.setToolTip("当前：独立后台工作台（默认开启，不抢鼠标）— 点击切换至前台桌面")
             self.bg_mode_btn.setStyleSheet(
                 self._pill_css("rgba(255, 255, 255, 24)", "#F5F5F7", "rgba(255, 255, 255, 42)")
             )
@@ -547,7 +622,7 @@ class SkydiveCommandBar(QWidget):
                 )
         else:
             self.bg_mode_btn.setText("前台")
-            self.bg_mode_btn.setToolTip("当前：前台桌面直控（移动鼠标自动归还 2s 控制权）— 点击切回后台模式")
+            self.bg_mode_btn.setToolTip("当前：前台桌面直控（动鼠标自动归还 2s 控制权）— 点击切回后台模式")
             self.bg_mode_btn.setStyleSheet(
                 self._pill_css("rgba(10, 132, 255, 42)", "#64D2FF", "rgba(10, 132, 255, 115)")
             )
@@ -623,7 +698,10 @@ class SkydiveCommandBar(QWidget):
 
     def mouseMoveEvent(self, event) -> None:  # type: ignore[override]
         if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
-            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            new_pos = event.globalPosition().toPoint() - self._drag_offset
+            self.move(new_pos)
+            self._anchor_cx = new_pos.x() + self.width() // 2
+            self._anchor_y = new_pos.y()
 
     def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
         self._drag_offset = None
@@ -836,15 +914,12 @@ class SkydiveBackgroundPopup(QWidget):
         )
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(12, 8, 12, 14)
-        self.card = QFrame(self)
-        self.card.setObjectName("stageWindow")
+        outer.setContentsMargins(10, 10, 10, 12)
+        self.card = QWidget(self)
         self.card.setStyleSheet(
-            f"#stageWindow {{ background: rgba(22, 22, 26, 242); border: 1px solid rgba(255, 255, 255, 36); "
-            f"border-radius: 16px; font-family: {APPLE_FONT_CSS}; }}"
-            f"QLabel {{ color: #F5F5F7; font-family: {APPLE_FONT_CSS}; }}"
+            f"QWidget {{ background: transparent; border: none; font-family: {APPLE_FONT_CSS}; }}"
+            f"QLabel {{ color: #F5F5F7; font-family: {APPLE_FONT_CSS}; border: none; }}"
         )
-        _attach_apple_shadow(self.card, blur=36, y_offset=10, alpha=155)
         outer.addWidget(self.card)
 
         root = QVBoxLayout(self.card)
@@ -1087,6 +1162,9 @@ class SkydiveBackgroundPopup(QWidget):
         ok, info = self.bg_workspace.pop_out_to_foreground()
         self.banner_lbl.setText(f"已在前台打开 · {info[:56]}" if ok else f"打开失败 · {info[:56]}")
 
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        _paint_glass_surface(self, radius=16.0, pad=8.0, bg_alpha=242, rim_alpha=38)
+
     def showEvent(self, event) -> None:  # type: ignore[override]
         super().showEvent(event)
         if sys.platform == "win32" and self._exclude_from_capture:
@@ -1323,16 +1401,13 @@ class SkydiveOverlay(QWidget):
         now = time.monotonic()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        w, h = float(self.width()), float(self.height())
+        w = float(self.width())
         r, g, b = STATE_COLORS.get(self._state, (10, 132, 255))
 
-        # Ultra-subtle 1.5px screen hairline ONLY during Foreground Active/Paused states (zero visual noise in Background Mode!)
-        if not self._bg_mode_active and self._state in (AgentState.ACTING, AgentState.PAUSED):
-            painter.setPen(QPen(QColor(r, g, b, 95), 1.5))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0), 10.0, 10.0)
-
-        self._draw_dynamic_island(painter, w, now, (r, g, b))
+        # Zero screen-edge border & zero permanent top pill (eliminates all overlay border overlap!).
+        # Dynamic-Island capsule appears ONLY transiently when a toast notification is active.
+        if now < self._toast_until and self._toast_text:
+            self._draw_dynamic_island(painter, w, now, (r, g, b))
         if now < self._coach_until and self._coach_text:
             self._draw_coach_card(painter, w)
         for box in self._boxes:
@@ -1633,15 +1708,12 @@ class SkydiveMeshPanel(QWidget):
         self.move(monitor_geo.x() + monitor_geo.width() - 420, max(20, monitor_geo.y() + monitor_geo.height() - 804))
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(10, 8, 10, 14)
-        card = QFrame(self)
-        card.setObjectName("continuitySheet")
+        outer.setContentsMargins(10, 10, 10, 12)
+        card = QWidget(self)
         card.setStyleSheet(
-            f"#continuitySheet {{ background: rgba(22, 22, 26, 244); border: 1px solid rgba(255, 255, 255, 36); "
-            f"border-radius: 20px; font-family: {APPLE_FONT_CSS}; }}"
-            f"QLabel {{ font-family: {APPLE_FONT_CSS}; }}"
+            f"QWidget {{ background: transparent; border: none; font-family: {APPLE_FONT_CSS}; }}"
+            f"QLabel {{ font-family: {APPLE_FONT_CSS}; border: none; }}"
         )
-        _attach_apple_shadow(card, blur=36, y_offset=10, alpha=155)
         outer.addWidget(card)
 
         lay = QVBoxLayout(card)
@@ -2073,6 +2145,9 @@ class SkydiveMeshPanel(QWidget):
         self.vault_inp.clear()
         self.hub.vault.put("剪贴板", val, source="pc")
         self.hub.record_feed("cmd", "PC 同步", val[:72])
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        _paint_glass_surface(self, radius=20.0, pad=8.0, bg_alpha=244, rim_alpha=38)
 
     def showEvent(self, event) -> None:  # type: ignore[override]
         super().showEvent(event)
