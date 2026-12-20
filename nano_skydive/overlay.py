@@ -91,6 +91,9 @@ class SkydiveCommandBar(QWidget):
         on_toggle_pause: Callable[[], None],
         on_quit: Callable[[], None],
         on_toggle_mesh: Optional[Callable[[], None]] = None,
+        on_toggle_bg_mode: Optional[Callable[[bool], None]] = None,
+        on_toggle_popup: Optional[Callable[[], None]] = None,
+        background_mode: bool = True,
         exclude_from_capture: bool = True,
         mic_active: bool = False,
         tts_active: bool = True,
@@ -103,6 +106,10 @@ class SkydiveCommandBar(QWidget):
         self._on_toggle_pause = on_toggle_pause
         self._on_quit = on_quit
         self._on_toggle_mesh = on_toggle_mesh
+        self._on_toggle_bg_mode = on_toggle_bg_mode
+        self._on_toggle_popup = on_toggle_popup
+        self._bg_mode = bool(background_mode)
+        self._bg_busy = False
         self._mic_active = mic_active
         self._tts_active = tts_active
         self._active_mode = initial_mode
@@ -120,7 +127,7 @@ class SkydiveCommandBar(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        bar_w = min(1040, max(760, monitor_geo.width() - 36))
+        bar_w = min(1180, max(820, monitor_geo.width() - 28))
         self.setFixedSize(bar_w, 58)
         cx = monitor_geo.x() + (monitor_geo.width() - bar_w) // 2
         cy = monitor_geo.y() + monitor_geo.height() - 106
@@ -211,6 +218,24 @@ class SkydiveCommandBar(QWidget):
         self.imitate_btn.clicked.connect(self._click_imitate)
         row.addWidget(self.imitate_btn)
 
+        # Background vs Foreground Mode Toggle (Default = 👻 后台无干扰模式)
+        self.bg_mode_btn = QPushButton()
+        self.bg_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.bg_mode_btn.setFixedHeight(32)
+        self.bg_mode_btn.clicked.connect(self._click_bg_mode)
+        row.addWidget(self.bg_mode_btn)
+
+        # Pop-Up Live Background Workspace PiP Button (F10)
+        self.popup_btn = QPushButton("🪟 看看")
+        self.popup_btn.setToolTip("弹出 / 收起后台实时工作台画中画小窗 (快捷键 F10) — 不抢焦点，随时点击或切到前台")
+        self.popup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.popup_btn.setFixedHeight(32)
+        if self._on_toggle_popup is not None:
+            self.popup_btn.clicked.connect(self._on_toggle_popup)
+        else:
+            self.popup_btn.clicked.connect(lambda: self._on_submit("/popup"))
+        row.addWidget(self.popup_btn)
+
         # Multi-Device Synergy (SDP/1.0 Android <-> PC) Drawer Toggle
         self.mesh_btn = QPushButton("📱 多端")
         self.mesh_btn.setToolTip("打开多端协同舱：手机扫码接入、双端共享信息舱、在电脑直接操控安卓屏幕")
@@ -248,6 +273,7 @@ class SkydiveCommandBar(QWidget):
         self._refresh_tts_ui()
         self._refresh_mode_ui()
         self._refresh_imitate_ui()
+        self._refresh_bg_ui()
         self._init_media_player()
 
         # Track previous foreground window so pressing Enter yields focus back to user's target app!
@@ -450,6 +476,66 @@ class SkydiveCommandBar(QWidget):
             self.pause_btn.setText("⏸")
             self.pause_btn.setStyleSheet(self._icon_btn_css("#334155", "#f8fafc"))
 
+    def _refresh_bg_ui(self) -> None:
+        if self._bg_mode:
+            self.bg_mode_btn.setText("👻 后台")
+            self.bg_mode_btn.setToolTip(
+                "当前：零干扰后台模式（默认开启）— AI 使用独立后台沙盒与虚拟光标，完全不抢你的物理鼠标！点击可切换至前台桌面直控"
+            )
+            self.bg_mode_btn.setStyleSheet(
+                "QPushButton { background: rgba(109, 40, 217, 220); color: #ffffff; border: 1px solid #c4b5fd; "
+                "border-radius: 9px; padding: 0 10px; font-size: 12px; font-weight: bold; }"
+                "QPushButton:hover { border-color: #ffffff; }"
+            )
+            self.popup_btn.show()
+            if self._bg_busy:
+                self.popup_btn.setText("🪟 后台●")
+                self.popup_btn.setStyleSheet(
+                    "QPushButton { background: rgba(5, 150, 105, 225); color: #ffffff; border: 1px solid #6ee7b7; "
+                    "border-radius: 9px; padding: 0 10px; font-size: 12px; font-weight: bold; }"
+                    "QPushButton:hover { border-color: #ffffff; }"
+                )
+            else:
+                self.popup_btn.setText("🪟 看看")
+                self.popup_btn.setStyleSheet(
+                    "QPushButton { background: rgba(30, 41, 59, 195); color: #e9d5ff; border: 1px solid rgba(196,181,253,120); "
+                    "border-radius: 9px; padding: 0 10px; font-size: 12px; font-weight: bold; }"
+                    "QPushButton:hover { border-color: #ffffff; color: #ffffff; }"
+                )
+        else:
+            self.bg_mode_btn.setText("🖥️ 前台")
+            self.bg_mode_btn.setToolTip(
+                "当前：前台桌面直控模式 — 直接操作当前桌面窗口（动鼠标自动归还 2s 权限）。点击可切回零干扰后台模式"
+            )
+            self.bg_mode_btn.setStyleSheet(
+                "QPushButton { background: rgba(15, 118, 110, 215); color: #ffffff; border: 1px solid #5eead4; "
+                "border-radius: 9px; padding: 0 10px; font-size: 12px; font-weight: bold; }"
+                "QPushButton:hover { border-color: #ffffff; }"
+            )
+            self.popup_btn.setText("🪟 后台窗")
+            self.popup_btn.setStyleSheet(
+                "QPushButton { background: rgba(30, 41, 59, 165); color: #94a3b8; border: 1px solid rgba(148,163,184,70); "
+                "border-radius: 9px; padding: 0 9px; font-size: 12px; font-weight: bold; }"
+            )
+
+    def _click_bg_mode(self) -> None:
+        self._bg_mode = not self._bg_mode
+        self._refresh_bg_ui()
+        self._restore_external_focus()
+        if self._on_toggle_bg_mode is not None:
+            self._on_toggle_bg_mode(self._bg_mode)
+        else:
+            self._on_submit("/bg on" if self._bg_mode else "/bg off")
+
+    def sync_bg_mode(self, enabled: bool) -> None:
+        self._bg_mode = bool(enabled)
+        self._refresh_bg_ui()
+
+    def set_bg_busy(self, busy: bool) -> None:
+        if self._bg_busy != busy:
+            self._bg_busy = busy
+            self._refresh_bg_ui()
+
     def update_mesh_badge(self, connected_count: int, phone_online: bool) -> None:
         if connected_count > 0 or phone_online:
             self.mesh_btn.setText(f"📱 协同({max(1, connected_count)})")
@@ -507,6 +593,477 @@ class SkydiveCommandBar(QWidget):
         self._drag_offset = None
 
 
+class _BackgroundWorkspaceCanvas(QWidget):
+    """Live interactive 1280x800 background workspace renderer with Virtual AI Cursor + Human Co-Control."""
+
+    def __init__(self, on_human_action: Callable[[str, dict], None]) -> None:
+        super().__init__(None)
+        self._on_human_action = on_human_action
+        self._qimg: Optional[QImage] = None
+        self._draw_rect = QRectF(0, 0, 100, 100)
+        self._ai_cursor: tuple[float, float] = (500.0, 500.0)
+        self._ai_label: str = "Dive AI"
+        self._ripples: list[_Ripple] = []
+        self._pointers: list[_Pointer] = []
+        self._boxes: list[_HighlightBox] = []
+        self._down_norm: Optional[tuple[float, float]] = None
+        self._down_ts: float = 0.0
+        self.setMinimumSize(520, 340)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_qimage(self, qimg: QImage) -> None:
+        self._qimg = qimg
+        self.update()
+
+    def update_ai_cursor(self, nx: float, ny: float, label: str, ripple: bool = True) -> None:
+        now = time.monotonic()
+        self._ai_cursor = (nx, ny)
+        self._ai_label = label or "Dive AI"
+        if ripple:
+            self._ripples.append(_Ripple(nx, ny, label[:24], now))
+            self._ripples = [r for r in self._ripples if (now - r.born) < r.ttl]
+        self.update()
+
+    def set_pointer(self, nx: float, ny: float, label: str) -> None:
+        self._pointers = [_Pointer(nx, ny, label, time.monotonic())]
+        self.update()
+
+    def set_box(self, x1: float, y1: float, x2: float, y2: float, label: str) -> None:
+        lx, rx = min(x1, x2), max(x1, x2)
+        ty, by = min(y1, y2), max(y1, y2)
+        self._boxes = [_HighlightBox(lx, ty, max(20.0, rx - lx), max(20.0, by - ty), label, time.monotonic())]
+        self.update()
+
+    def clear_annotations(self) -> None:
+        self._pointers.clear()
+        self._boxes.clear()
+        self.update()
+
+    def _norm_to_canvas(self, nx: float, ny: float) -> tuple[float, float]:
+        r = self._draw_rect
+        return (
+            r.left() + (max(0.0, min(1000.0, nx)) / 1000.0) * max(1.0, r.width()),
+            r.top() + (max(0.0, min(1000.0, ny)) / 1000.0) * max(1.0, r.height()),
+        )
+
+    def _pos_to_norm(self, pt: QPointF) -> Optional[tuple[float, float]]:
+        r = self._draw_rect
+        if r.width() < 10 or r.height() < 10:
+            return None
+        nx = ((pt.x() - r.left()) / r.width()) * 1000.0
+        ny = ((pt.y() - r.top()) / r.height()) * 1000.0
+        if nx < -15 or nx > 1015 or ny < -15 or ny > 1015:
+            return None
+        return round(max(0.0, min(1000.0, nx)), 1), round(max(0.0, min(1000.0, ny)), 1)
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        now = time.monotonic()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        w, h = float(self.width()), float(self.height())
+        p.setPen(QPen(QColor(139, 92, 246, 120), 1.2))
+        p.setBrush(QColor(2, 6, 23, 245))
+        p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 12.0, 12.0)
+
+        if self._qimg is None or self._qimg.isNull():
+            p.setPen(QColor(167, 139, 250))
+            p.setFont(QFont("Segoe UI", 11))
+            p.drawText(QRectF(16, 16, w - 32, h - 32), Qt.AlignmentFlag.AlignCenter, "👻 正在加载后台独立工作台画面…")
+            p.end()
+            return
+
+        iw, ih = float(self._qimg.width()), float(self._qimg.height())
+        pad = 6.0
+        scale = min((w - pad * 2) / max(1.0, iw), (h - pad * 2) / max(1.0, ih))
+        dw, dh = iw * scale, ih * scale
+        dx, dy = (w - dw) / 2.0, (h - dh) / 2.0
+        self._draw_rect = QRectF(dx, dy, dw, dh)
+        p.drawImage(self._draw_rect, self._qimg)
+
+        # Highlight boxes
+        self._boxes = [b for b in self._boxes if (now - b.born) < b.ttl]
+        for b in self._boxes:
+            bx1, by1 = self._norm_to_canvas(b.x, b.y)
+            bx2, by2 = self._norm_to_canvas(b.x + b.w, b.y + b.h)
+            p.setPen(QPen(QColor(16, 185, 129, 235), 2.4))
+            p.setBrush(QColor(16, 185, 129, 32))
+            p.drawRoundedRect(QRectF(bx1, by1, max(12.0, bx2 - bx1), max(12.0, by2 - by1)), 8.0, 8.0)
+
+        # Click ripples
+        self._ripples = [r for r in self._ripples if (now - r.born) < r.ttl]
+        for rip in self._ripples:
+            prog = min(1.0, (now - rip.born) / rip.ttl)
+            rx, ry = self._norm_to_canvas(rip.x, rip.y)
+            rad = 8.0 + 30.0 * prog
+            alpha = int(235 * (1.0 - prog))
+            p.setPen(QPen(QColor(56, 189, 248, alpha), 2.2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QPointF(rx, ry), rad, rad)
+
+        # Virtual AI Cursor (glowing violet-cyan arrow + Dive badge)
+        cx, cy = self._norm_to_canvas(self._ai_cursor[0], self._ai_cursor[1])
+        arrow = QPolygonF([
+            QPointF(cx, cy),
+            QPointF(cx + 4.0, cy + 18.0),
+            QPointF(cx + 9.0, cy + 13.0),
+            QPointF(cx + 16.0, cy + 14.0),
+        ])
+        p.setPen(QPen(QColor(255, 255, 255, 245), 1.6))
+        p.setBrush(QColor(139, 92, 246, 235))
+        p.drawPolygon(arrow)
+
+        tag = (self._ai_label or "Dive AI")[:26]
+        p.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        tw = p.fontMetrics().horizontalAdvance(tag) + 14
+        tag_rect = QRectF(min(w - tw - 8, cx + 14), min(h - 24, cy + 12), tw, 20)
+        p.setPen(QPen(QColor(196, 181, 253, 200), 1.0))
+        p.setBrush(QColor(15, 23, 42, 225))
+        p.drawRoundedRect(tag_rect, 6.0, 6.0)
+        p.setPen(QColor(233, 213, 255))
+        p.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, tag)
+        p.end()
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        if event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+            self._down_norm = self._pos_to_norm(event.position())
+            self._down_ts = time.monotonic()
+
+    def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
+        if self._down_norm is None:
+            return
+        up = self._pos_to_norm(event.position()) or self._down_norm
+        x1, y1 = self._down_norm
+        x2, y2 = up
+        self._down_norm = None
+        btn = "right" if event.button() == Qt.MouseButton.RightButton else "left"
+        if math.hypot(x2 - x1, y2 - y1) > 26.0:
+            self._on_human_action("drag", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "duration_ms": 260})
+        else:
+            self._on_human_action("click", {"x": x2, "y": y2, "button": btn, "clicks": 1, "target": "Pop-Up手动点击"})
+
+    def mouseDoubleClickEvent(self, event) -> None:  # type: ignore[override]
+        xy = self._pos_to_norm(event.position())
+        if xy is not None:
+            self._down_norm = None
+            self._on_human_action("click", {"x": xy[0], "y": xy[1], "button": "left", "clicks": 2, "target": "Pop-Up双击"})
+
+    def wheelEvent(self, event) -> None:  # type: ignore[override]
+        xy = self._pos_to_norm(event.position()) or (500.0, 500.0)
+        dy = 4 if event.angleDelta().y() > 0 else -4
+        self._on_human_action("scroll", {"x": xy[0], "y": xy[1], "dy": dy})
+
+
+class SkydiveBackgroundPopup(QWidget):
+    """Pop-Up Live Picture-in-Picture window for watching & co-controlling Dive's zero-interference Background Workspace."""
+
+    def __init__(
+        self,
+        bg_workspace,
+        monitor_geo,
+        auto_popup_on_done: bool = True,
+        exclude_from_capture: bool = True,
+    ) -> None:
+        super().__init__(None)
+        self.bg_workspace = bg_workspace
+        self._monitor_geo = monitor_geo
+        self._auto_popup = bool(auto_popup_on_done)
+        self._exclude_from_capture = exclude_from_capture
+        self._drag_offset: Optional[QPoint] = None
+        self._frame_fetching = False
+        self._latest_qimg_q: queue.Queue[QImage] = queue.Queue()
+
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+
+        pw = min(840, max(640, int(monitor_geo.width() * 0.46)))
+        ph = min(575, max(440, int(monitor_geo.height() * 0.52)))
+        self.resize(pw, ph)
+        self.move(
+            monitor_geo.x() + monitor_geo.width() - pw - 24,
+            max(monitor_geo.y() + 44, monitor_geo.y() + monitor_geo.height() - ph - 120),
+        )
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.card = QFrame(self)
+        self.card.setObjectName("bgPopupCard")
+        self.card.setStyleSheet(
+            "#bgPopupCard { background: rgba(11, 15, 29, 246); border: 1.8px solid rgba(167, 139, 250, 215); border-radius: 18px; }"
+            "QLabel { color: #e2e8f0; font-family: 'Segoe UI', 'Microsoft YaHei UI'; }"
+        )
+        outer.addWidget(self.card)
+
+        root = QVBoxLayout(self.card)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(7)
+
+        # Header Row
+        hdr = QHBoxLayout()
+        hdr.setSpacing(6)
+        self.title_lbl = QLabel("👻 Dive 后台实时工作台 · 独立虚拟光标（不抢前台鼠标）")
+        self.title_lbl.setStyleSheet("font-size: 13px; font-weight: bold; color: #ddd6fe;")
+        hdr.addWidget(self.title_lbl, stretch=1)
+
+        self.auto_btn = QPushButton()
+        self.auto_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.auto_btn.setFixedHeight(26)
+        self.auto_btn.clicked.connect(self._toggle_auto_popup)
+        hdr.addWidget(self.auto_btn)
+
+        for label, tip, fn in [
+            ("⬅", "后台页面后退", lambda: threading.Thread(target=self.bg_workspace.navigate_back, daemon=True).start()),
+            ("🔄", "刷新后台页面", lambda: threading.Thread(target=self.bg_workspace.reload_page, daemon=True).start()),
+            ("↗ 前台打开", "将当前后台网页移到你的前台真实浏览器中打开", self._pop_to_foreground),
+        ]:
+            b = QPushButton(label)
+            b.setToolTip(tip)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFixedHeight(26)
+            b.setStyleSheet(
+                "QPushButton { background: #1e293b; color: #cbd5e1; border: 1px solid #475569; "
+                "border-radius: 7px; padding: 0 9px; font-size: 11px; font-weight: bold; }"
+                "QPushButton:hover { color: #ffffff; border-color: #a78bfa; }"
+            )
+            b.clicked.connect(fn)
+            hdr.addWidget(b)
+
+        hide_btn = QPushButton("➖ 收回后台 (F10)")
+        hide_btn.setToolTip("隐藏此预览小窗，Dive 会继续在后台静默执行")
+        hide_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        hide_btn.setFixedHeight(26)
+        hide_btn.setStyleSheet(
+            "QPushButton { background: rgba(109, 40, 217, 210); color: #ffffff; border: 1px solid #c4b5fd; "
+            "border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: bold; }"
+            "QPushButton:hover { border-color: #ffffff; }"
+        )
+        hide_btn.clicked.connect(self.hide)
+        hdr.addWidget(hide_btn)
+        root.addLayout(hdr)
+
+        # Status Banner
+        self.banner_lbl = QLabel("💡 你可以在前台自由用鼠标干别的事；也可直接在此小窗内点击、滚轮滑动协同操作！")
+        self.banner_lbl.setStyleSheet(
+            "font-size: 11px; color: #a5f3fc; background: rgba(8, 47, 73, 150); border-radius: 7px; padding: 4px 9px;"
+        )
+        root.addWidget(self.banner_lbl)
+
+        # Live Canvas
+        self.canvas = _BackgroundWorkspaceCanvas(on_human_action=self._handle_canvas_human_action)
+        root.addWidget(self.canvas, stretch=1)
+
+        # Quick URL / Text Bar
+        btm = QHBoxLayout()
+        btm.setSpacing(6)
+        self.quick_inp = QLineEdit()
+        self.quick_inp.setPlaceholderText("输入网址跳转，或输入文字直接发到后台当前焦点输入框…")
+        self.quick_inp.setFixedHeight(28)
+        self.quick_inp.setStyleSheet(
+            "QLineEdit { background: #020617; color: #f8fafc; border: 1px solid #334155; border-radius: 7px; padding: 0 10px; font-size: 12px; }"
+        )
+        self.quick_inp.returnPressed.connect(self._send_quick_text)
+        btm.addWidget(self.quick_inp, stretch=1)
+
+        go_url_btn = QPushButton("🌐 跳网址")
+        go_url_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        go_url_btn.setFixedHeight(28)
+        go_url_btn.setStyleSheet(
+            "QPushButton { background: #0369a1; color: #ffffff; border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: bold; }"
+        )
+        go_url_btn.clicked.connect(self._go_quick_url)
+        btm.addWidget(go_url_btn)
+
+        send_txt_btn = QPushButton("⌨️ 发文字")
+        send_txt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        send_txt_btn.setFixedHeight(28)
+        send_txt_btn.setStyleSheet(
+            "QPushButton { background: #4f46e5; color: #ffffff; border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: bold; }"
+        )
+        send_txt_btn.clicked.connect(self._send_quick_text)
+        btm.addWidget(send_txt_btn)
+        root.addLayout(btm)
+
+        self._refresh_auto_btn()
+        self._poll_timer = QTimer(self)
+        self._poll_timer.timeout.connect(self._tick_preview)
+        self._poll_timer.start(95)
+
+    def _refresh_auto_btn(self) -> None:
+        if self._auto_popup:
+            self.auto_btn.setText("🔔 完成自动弹出: 开")
+            self.auto_btn.setStyleSheet(
+                "QPushButton { background: rgba(5, 150, 105, 195); color: #ffffff; border: 1px solid #6ee7b7; "
+                "border-radius: 7px; padding: 0 8px; font-size: 11px; font-weight: bold; }"
+            )
+        else:
+            self.auto_btn.setText("🔕 完成自动弹出: 关")
+            self.auto_btn.setStyleSheet(
+                "QPushButton { background: #1e293b; color: #94a3b8; border: 1px solid #475569; "
+                "border-radius: 7px; padding: 0 8px; font-size: 11px; font-weight: bold; }"
+            )
+
+    def _toggle_auto_popup(self) -> None:
+        self._auto_popup = not self._auto_popup
+        self._refresh_auto_btn()
+
+    def toggle_popup(self) -> None:
+        if self.isVisible():
+            self.hide()
+        else:
+            self.pop_up_gentle("手动查看后台实时工作台", force=True)
+
+    def pop_up_gentle(self, reason: str = "", force: bool = False) -> None:
+        """Show the PiP window without stealing OS keyboard focus or moving the user's physical mouse."""
+        if not force and not self._auto_popup:
+            return
+        if reason:
+            self.banner_lbl.setText(f"✨ {reason[:78]}")
+        if not self.isVisible():
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+            self.show()
+            if sys.platform == "win32":
+                try:
+                    ctypes.windll.user32.ShowWindow(int(self.winId()), 4)  # SW_SHOWNOACTIVATE
+                except Exception:
+                    pass
+        self._request_frame_async(force_fresh=True)
+
+    def notify_task_done(self, summary: str) -> None:
+        clean = summary.strip() or "后台任务已完成"
+        self.banner_lbl.setText(f"✅ {clean[:82]}")
+        if self._auto_popup:
+            self.pop_up_gentle(f"后台任务完成：{clean[:68]}", force=True)
+
+    def push_bg_event(self, kind: str, payload: dict) -> None:
+        if kind == "bg_cursor":
+            self.canvas.update_ai_cursor(
+                float(payload.get("x", 500)),
+                float(payload.get("y", 500)),
+                str(payload.get("label", "Dive AI")),
+                ripple=bool(payload.get("ripple", True)),
+            )
+            t = str(payload.get("title", "")).strip()
+            u = str(payload.get("url", "")).strip()
+            if t or u:
+                self.title_lbl.setText(f"👻 {t[:26] or '后台工作台'}  ·  {u[:44]}")
+        elif kind == "bg_pointer":
+            self.canvas.set_pointer(float(payload.get("x", 500)), float(payload.get("y", 500)), str(payload.get("label", "")))
+        elif kind == "bg_box":
+            self.canvas.set_box(
+                float(payload.get("x1", 300)),
+                float(payload.get("y1", 300)),
+                float(payload.get("x2", 700)),
+                float(payload.get("y2", 700)),
+                str(payload.get("label", "")),
+            )
+        elif kind == "bg_clear":
+            self.canvas.clear_annotations()
+        elif kind == "bg_status":
+            t = str(payload.get("title", "")).strip()
+            u = str(payload.get("url", "")).strip()
+            act = str(payload.get("action", "")).strip()
+            self.title_lbl.setText(f"👻 {t[:26] or '后台工作台'}  ·  {u[:44]}")
+            if act:
+                self.banner_lbl.setText(f"⚡ {act[:82]}")
+
+    def _tick_preview(self) -> None:
+        while True:
+            try:
+                qimg = self._latest_qimg_q.get_nowait()
+                self.canvas.set_qimage(qimg)
+            except queue.Empty:
+                break
+        if self.isVisible() and not self._frame_fetching:
+            self._request_frame_async(force_fresh=False)
+
+    def _request_frame_async(self, force_fresh: bool = False) -> None:
+        self._frame_fetching = True
+
+        def _grab() -> None:
+            try:
+                pil_im = self.bg_workspace.capture_pil(force_fresh=force_fresh)
+                raw = pil_im.tobytes("raw", "RGB")
+                qimg = QImage(raw, pil_im.width, pil_im.height, pil_im.width * 3, QImage.Format.Format_RGB888).copy()
+                self._latest_qimg_q.put(qimg)
+            except Exception:
+                pass
+            finally:
+                self._frame_fetching = False
+
+        threading.Thread(target=_grab, name="skydive-bg-pip-grab", daemon=True).start()
+
+    def _handle_canvas_human_action(self, tool_name: str, args: dict) -> None:
+        self.bg_workspace.record_popup_human_activity()
+        if tool_name == "click" and "x" in args and "y" in args:
+            self.bg_workspace.record_popup_click(float(args["x"]), float(args["y"]))
+        self.banner_lbl.setText(f"🤝 你正在小窗内操作 ({tool_name}) · Dive 已自动让出后台虚拟光标 2 秒")
+
+        def _exec() -> None:
+            self.bg_workspace.execute(tool_name, args, verify_execution=False, from_human_popup=True)
+            self._request_frame_async(force_fresh=True)
+
+        threading.Thread(target=_exec, daemon=True).start()
+
+    def _go_quick_url(self) -> None:
+        val = self.quick_inp.text().strip()
+        if not val:
+            return
+        self.quick_inp.clear()
+        self.bg_workspace.record_popup_human_activity()
+        threading.Thread(
+            target=lambda: (
+                self.bg_workspace.execute("open_url", {"url": val}, verify_execution=False, from_human_popup=True),
+                self._request_frame_async(force_fresh=True),
+            ),
+            daemon=True,
+        ).start()
+
+    def _send_quick_text(self) -> None:
+        val = self.quick_inp.text().strip()
+        if not val:
+            return
+        self.quick_inp.clear()
+        self.bg_workspace.record_popup_human_activity()
+        threading.Thread(
+            target=lambda: (
+                self.bg_workspace.execute("type_text", {"text": val, "press_enter": True}, verify_execution=False, from_human_popup=True),
+                self._request_frame_async(force_fresh=True),
+            ),
+            daemon=True,
+        ).start()
+
+    def _pop_to_foreground(self) -> None:
+        ok, info = self.bg_workspace.pop_out_to_foreground()
+        if ok:
+            self.banner_lbl.setText(f"↗ 已在前台浏览器打开: {info[:64]}")
+        else:
+            self.banner_lbl.setText(f"⚠️ 打开失败: {info[:64]}")
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        if sys.platform == "win32" and self._exclude_from_capture:
+            try:
+                ctypes.windll.user32.SetWindowDisplayAffinity(int(self.winId()), 0x00000011)
+            except Exception:
+                pass
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() < 42:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, event) -> None:  # type: ignore[override]
+        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+
+    def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
+        self._drag_offset = None
+
+
 class SkydiveOverlay(QWidget):
     """Frameless, always-on-top, OS click-through HUD rendered over the target monitor."""
 
@@ -527,8 +1084,10 @@ class SkydiveOverlay(QWidget):
         self._pointers: list[_Pointer] = []
         self._boxes: list[_HighlightBox] = []
         self._t0 = time.monotonic()
+        self._bg_mode_active = True
         self.command_bar: Optional[SkydiveCommandBar] = None
         self.mesh_panel: Optional[SkydiveMeshPanel] = None
+        self.bg_popup: Optional[SkydiveBackgroundPopup] = None
 
         flags = (
             Qt.WindowType.FramelessWindowHint
@@ -553,7 +1112,15 @@ class SkydiveOverlay(QWidget):
     def attach_mesh_panel(self, panel: "SkydiveMeshPanel") -> None:
         self.mesh_panel = panel
 
+    def attach_bg_popup(self, popup: "SkydiveBackgroundPopup") -> None:
+        self.bg_popup = popup
+
     def close(self) -> bool:  # type: ignore[override]
+        if self.bg_popup is not None:
+            try:
+                self.bg_popup.close()
+            except RuntimeError:
+                pass
         if self.mesh_panel is not None:
             try:
                 self.mesh_panel.close()
@@ -634,6 +1201,7 @@ class SkydiveOverlay(QWidget):
             self._status_detail = str(p.get("reason", "")) or self._state.value
             if self.command_bar is not None:
                 self.command_bar.update_agent_state(self._state)
+                self.command_bar.set_bg_busy(self._bg_mode_active and self._state == AgentState.ACTING)
         elif ev.kind == "ripple":
             lx, ly = self._to_logical(float(p["x"]), float(p["y"]))
             self._ripples.append(_Ripple(lx, ly, str(p.get("label", "")), now))
@@ -688,6 +1256,25 @@ class SkydiveOverlay(QWidget):
             self.command_bar.show_voice_status(str(p.get("text", "")), bool(p.get("speaking", False)))
         elif ev.kind == "mesh_badge" and self.command_bar is not None:
             self.command_bar.update_mesh_badge(int(p.get("count", 0)), bool(p.get("phone_online", False)))
+        elif ev.kind == "bg_mode_changed":
+            enabled = bool(p.get("enabled", True))
+            self._bg_mode_active = enabled
+            if self.command_bar is not None:
+                self.command_bar.sync_bg_mode(enabled)
+        elif ev.kind in ("bg_cursor", "bg_pointer", "bg_box", "bg_clear", "bg_status"):
+            if self.bg_popup is not None:
+                self.bg_popup.push_bg_event(ev.kind, p)
+        elif ev.kind == "bg_popup_request":
+            if self.bg_popup is not None:
+                self.bg_popup.pop_up_gentle(str(p.get("reason", "")), force=not bool(p.get("auto", False)))
+        elif ev.kind == "bg_task_done":
+            if self.command_bar is not None:
+                self.command_bar.set_bg_busy(False)
+            if self.bg_popup is not None:
+                self.bg_popup.notify_task_done(str(p.get("summary", "后台操作已完成")))
+        elif ev.kind == "toggle_bg_popup":
+            if self.bg_popup is not None:
+                self.bg_popup.toggle_popup()
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
         now = time.monotonic()
@@ -697,7 +1284,11 @@ class SkydiveOverlay(QWidget):
         r, g, b = STATE_COLORS.get(self._state, (56, 189, 248))
 
         pulse = 0.55 + 0.45 * math.sin((now - self._t0) * 3.0)
-        if self._state != AgentState.IDLE:
+        # Keep foreground screen completely distraction-free while Dive works silently in Background Mode!
+        draw_border = self._state != AgentState.IDLE and (
+            not self._bg_mode_active or self._state in (AgentState.GUIDING, AgentState.PAUSED, AgentState.STOPPED)
+        )
+        if draw_border:
             for i, thickness in enumerate((10.0, 5.0, 2.0)):
                 alpha = int((24 + i * 38) * pulse)
                 painter.setPen(QPen(QColor(r, g, b, min(220, alpha)), thickness))
@@ -719,7 +1310,8 @@ class SkydiveOverlay(QWidget):
     def _draw_status_pill(self, painter: QPainter, w: float, now: float, rgb: tuple[int, int, int]) -> None:
         toast = f"  ·  {self._toast_text}" if now < self._toast_until and self._toast_text else ""
         detail = f" ({self._status_detail})" if self._status_detail and self._status_detail != self._state.value else ""
-        label = f"Nano-Skydive · {self._state.value}{detail}{toast}   [Esc×2 Stop | F9 Pause]"
+        bg_tag = "👻 后台不抢鼠 | F10 看看 | " if self._bg_mode_active else "🖥️ 前台直控 | "
+        label = f"Nano-Skydive · {self._state.value}{detail}{toast}   [{bg_tag}Esc×2 Stop | F9 Pause]"
 
         painter.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
         fm = painter.fontMetrics()

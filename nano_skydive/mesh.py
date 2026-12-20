@@ -675,6 +675,7 @@ class SkydiveMeshHub:
             "agent_state": self._agent_state.value,
             "status_reason": self._status_reason,
             "collab_mode": self.pc_actor.collab_mode.value,
+            "background_mode": bool(getattr(self.pc_actor, "background_mode", False)),
             "collab_waiting": self._collab_waiting,
             "collab_handoff_text": self._collab_handoff_text,
             "connected_clients": self.connected_controller_count(),
@@ -746,6 +747,13 @@ class SkydiveMeshHub:
         elif event.kind == "phone_permission_error":
             self._phone_permission_warning = str(p.get("message", ""))
             self._schedule_state_broadcast()
+        elif event.kind == "bg_mode_changed":
+            self._schedule_state_broadcast()
+        elif event.kind == "bg_cursor" and p.get("ripple"):
+            self._schedule_json_broadcast({
+                "type": "HUD_EVENT", "device": "pc", "kind": "ripple",
+                "x": float(p.get("x", 500)), "y": float(p.get("y", 500)),
+            })
         elif event.kind == "clear":
             self._schedule_json_broadcast({"type": "HUD_EVENT", "device": "pc", "kind": "clear"})
 
@@ -1035,6 +1043,10 @@ class SkydiveMeshHub:
             if m_str in ("auto", "act", "teach", "collab", "imitate"):
                 new_mode = CollabMode(m_str)
                 self.sync_collab_mode(new_mode, source=str(msg.get("source", "phone")))
+        elif mtype == "BG_MODE_SET":
+            if hasattr(self.pc_actor, "set_background_mode"):
+                self.pc_actor.set_background_mode(bool(msg.get("enabled", True)), source=str(msg.get("source", "phone")))
+                self._schedule_state_broadcast()
         elif mtype == "COLLAB_CONTINUE":
             self.record_feed("cmd", "📱 继续", "协同继续下一步")
             self.ui_cmd_queue.put("/continue")

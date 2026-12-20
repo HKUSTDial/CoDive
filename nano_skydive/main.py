@@ -15,12 +15,13 @@ from dotenv import load_dotenv
 
 from .actor import DesktopActor, SafetyGuard
 from .audio import VoiceListener
+from .background import BackgroundWorkspace, WorkspaceRoutedActor, WorkspaceRoutedStreamer
 from .brain import DemoBrain, GeminiLiveBrain, OpenAICompatBrain, OpenAIRealtimeBrain, ToolDispatcher
 from .grounder import VisualGrounder
 from .imitate import TrajectoryRecorder
 from .mesh import MultiDeviceDispatcher, SkydiveMeshHub
 from .mobile_adb import connect_wireless_adb
-from .overlay import NullOverlay, SkydiveCommandBar, SkydiveMeshPanel, SkydiveOverlay
+from .overlay import NullOverlay, SkydiveBackgroundPopup, SkydiveCommandBar, SkydiveMeshPanel, SkydiveOverlay
 from .protocol import AgentState, CollabMode, Config, OverlayEvent
 from .screen import CoordinateMapper, ScreenStreamer, enable_dpi_awareness
 
@@ -69,6 +70,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-adb", action="store_true", help="Disable automatic USB/Wireless ADB Android discovery.")
     p.add_argument("--yield-sec", type=float, help="Seconds to return mouse permission to human on movement before auto-resuming (default: 2.0).")
     p.add_argument("--no-phantom-cursor", action="store_true", help="Disable instant cursor snap-back after AI clicks.")
+    p.add_argument("--background", action="store_true", help="Run PC tasks in zero-interference Background Workspace (default).")
+    p.add_argument("--foreground", action="store_true", help="Operate directly on foreground Windows desktop instead of Background Workspace.")
+    p.add_argument("--no-auto-popup", action="store_true", help="Do not automatically pop up Background Workspace preview on completion.")
     return p
 
 
@@ -134,6 +138,12 @@ def load_config(argv: Optional[list[str]] = None) -> tuple[Config, argparse.Name
         cfg.human_yield_sec = max(0.3, float(args.yield_sec))
     if args.no_phantom_cursor:
         cfg.phantom_cursor = False
+    if args.background:
+        cfg.background_mode = True
+    if args.foreground:
+        cfg.background_mode = False
+    if args.no_auto_popup:
+        cfg.auto_popup_on_done = False
 
     cfg.__post_init__()
     return cfg, args
@@ -153,14 +163,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     enable_dpi_awareness()
     cfg, args = load_config(argv)
 
-    streamer = ScreenStreamer(
+    fg_streamer = ScreenStreamer(
         monitor_index=cfg.monitor_index,
         max_dim=cfg.max_frame_dim,
         jpeg_quality=cfg.jpeg_quality,
         diff_threshold=cfg.frame_diff_threshold,
         heartbeat_sec=cfg.heartbeat_frame_sec,
     )
-    mapper = CoordinateMapper(streamer.monitor_rect)
+    fg_mapper = CoordinateMapper(fg_streamer.monitor_rect)
     ui_cmd_queue: queue.Queue[str] = queue.Queue()
 
     app = None
@@ -169,7 +179,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         app = QApplication.instance() or QApplication(sys.argv[:1])
         exclude_capture = not (args.capture_overlay or cfg.demo_mode)
-        overlay: Any = SkydiveOverlay(streamer.monitor_rect, exclude_from_capture=exclude_capture)
+        overlay: Any = SkydiveOverlay(fg_streamer.monitor_rect, exclude_from_capture=exclude_capture)
+        overlay._bg_mode_active = cfg.background_mode
         overlay.show()
     else:
         overlay = NullOverlay()
@@ -197,10 +208,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         on_interrupt=on_interrupt,
     )
     guard.on_collab_continue = lambda: ui_cmd_queue.put("/continue")
+    guard.on_toggle_popup = lambda: emit_overlay(OverlayEvent("toggle_bg_popup", {}))
     guard.start_listeners()
 
-    actor = DesktopActor(
-        mapper=mapper,
+    fg_actor = DesktopActor(
+        mapper=fg_mapper,
         guard=guard,
         emit_overlay=emit_overlay,
         dry_run=cfg.dry_run,
@@ -208,9 +220,26 @@ def main(argv: Optional[list[str]] = None) -> int:
         confirm_sensitive=cfg.confirm_sensitive,
         confirm_callback=_terminal_confirm,
         verify_execution=cfg.verify_execution,
-        thumb_fn=streamer.quick_thumb,
+        thumb_fn=fg_streamer.quick_thumb,
         phantom_cursor=cfg.phantom_cursor,
     )
+    bg_workspace = BackgroundWorkspace(
+        guard=guard,
+        emit_overlay=emit_overlay,
+        dry_run=cfg.dry_run,
+    )
+    actor: Any = WorkspaceRoutedActor(
+        fg_actor=fg_actor,
+        bg_workspace=bg_workspace,
+        background_mode=cfg.background_mode,
+    )
+    streamer: Any = WorkspaceRoutedStreamer(
+        fg_streamer=fg_streamer,
+        bg_workspace=bg_workspace,
+        use_bg_fn=lambda: actor.effective_background_active,
+    )
+    if cfg.background_mode and not cfg.dry_run:
+        bg_workspace.start_warmup()
     grounder = VisualGrounder(cfg, streamer)
 
     mesh_hub: Optional[SkydiveMeshHub] = None
@@ -289,6 +318,14 @@ def main(argv: Optional[list[str]] = None) -> int:
             overlay.attach_mesh_panel(mesh_panel)
             toggle_mesh_cb = lambda: mesh_panel.hide() if (mesh_panel and mesh_panel.isVisible()) else (mesh_panel.show() if mesh_panel else None)
 
+        bg_popup = SkydiveBackgroundPopup(
+            bg_workspace=bg_workspace,
+            monitor_geo=overlay.geometry(),
+            auto_popup_on_done=cfg.auto_popup_on_done,
+            exclude_from_capture=not (args.capture_overlay or cfg.demo_mode),
+        )
+        overlay.attach_bg_popup(bg_popup)
+
         bar = SkydiveCommandBar(
             monitor_geo=overlay.geometry(),
             initial_mode=cfg.collab_mode,
@@ -298,6 +335,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             on_toggle_pause=toggle_pause,
             on_quit=lambda: guard.emergency_stop("Closed from floating bar"),
             on_toggle_mesh=toggle_mesh_cb,
+            on_toggle_bg_mode=lambda en: actor.set_background_mode(en, source="pc"),
+            on_toggle_popup=bg_popup.toggle_popup,
+            background_mode=cfg.background_mode,
             exclude_from_capture=not (args.capture_overlay or cfg.demo_mode),
             mic_active=auto_mic if uses_vad_listener else cfg.voice_enabled,
             tts_active=cfg.voice_enabled,
@@ -310,8 +350,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             voice_listener.start()
 
     recorder = TrajectoryRecorder(
-        streamer=streamer,
-        mapper=mapper,
+        streamer=fg_streamer,
+        mapper=fg_mapper,
         ignore_rect_fn=lambda: overlay.command_bar.physical_rect() if getattr(overlay, "command_bar", None) else None,
         on_proactive_offer=lambda summary, _steps: emit_overlay(OverlayEvent("proactive_offer", {"summary": summary})),
     )
@@ -371,6 +411,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         if voice_listener is not None:
             voice_listener.stop()
         guard.stop_listeners()
+        bg_workspace.close()
         overlay.close()
 
     if worker_err:

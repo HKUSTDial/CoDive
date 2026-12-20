@@ -133,6 +133,7 @@ class SafetyGuard:
         self._last_esc_ts: float = 0.0
         self.gentle_yield_on_move: bool = True
         self.on_collab_continue: Optional[Callable[[], None]] = None
+        self.on_toggle_popup: Optional[Callable[[], None]] = None
         self._last_raw_pos: Optional[tuple[float, float]] = None
         self._last_human_move_ts: float = 0.0
         self._last_human_click_ts: float = 0.0
@@ -436,6 +437,8 @@ class SafetyGuard:
                 self.pause("Paused via F9 (press F9 to resume)")
         elif key == getattr(keyboard.Key, "f8", None) and self.on_collab_continue is not None:
             self.on_collab_continue()
+        elif key == getattr(keyboard.Key, "f10", None) and self.on_toggle_popup is not None:
+            self.on_toggle_popup()
 
 
 class DesktopActor:

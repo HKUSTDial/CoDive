@@ -497,3 +497,101 @@ def test_xiaomi_inject_events_permission_detection_and_dynamic_mapper_sync() -> 
     assert res_app["status"] == "ok"
     assert res_app["package"] == "com.miui.gallery"
 
+
+def test_default_background_mode_dual_cursor_isolation_and_popup() -> None:
+    import sys
+    from PyQt6.QtCore import QRect
+    from PyQt6.QtWidgets import QApplication
+    from nano_skydive.background import BG_HEIGHT, BG_WIDTH, BackgroundWorkspace, WorkspaceRoutedActor, WorkspaceRoutedStreamer
+    from nano_skydive.brain import OpenAICompatBrain, ToolDispatcher
+    from nano_skydive.main import load_config
+    from nano_skydive.overlay import SkydiveBackgroundPopup, SkydiveCommandBar, SkydiveOverlay
+
+    # 1. Default config enables zero-interference Background Mode + Auto Pop-Up
+    cfg_default, _ = load_config(["--provider", "mock"])
+    assert cfg_default.background_mode is True
+    assert cfg_default.auto_popup_on_done is True
+
+    cfg_fg, _ = load_config(["--provider", "mock", "--foreground"])
+    assert cfg_fg.background_mode is False
+
+    events: list[OverlayEvent] = []
+    fg_streamer = _FakeEndpointStreamer(1920, 1080, (20, 30, 50))
+    guard = SafetyGuard(human_yield_sec=2.0)
+    fg_actor = DesktopActor(
+        mapper=CoordinateMapper(fg_streamer.monitor_rect),
+        guard=guard,
+        emit_overlay=events.append,
+        dry_run=True,
+    )
+    bg_ws = BackgroundWorkspace(guard=guard, emit_overlay=events.append, dry_run=True)
+    routed_actor = WorkspaceRoutedActor(fg_actor=fg_actor, bg_workspace=bg_ws, background_mode=True)
+    routed_streamer = WorkspaceRoutedStreamer(
+        fg_streamer=fg_streamer,  # type: ignore[arg-type]
+        bg_workspace=bg_ws,
+        use_bg_fn=lambda: routed_actor.effective_background_active,
+    )
+
+    # 2. Foreground physical mouse movement NEVER blocks Background Mode execution!
+    guard.record_remote_human_activity()
+    assert guard.human_active_remaining() > 0.5
+    assert routed_actor.human_active_remaining() == 0.0
+    assert routed_streamer.monitor_rect.width == BG_WIDTH and routed_streamer.monitor_rect.height == BG_HEIGHT
+
+    # Execute actions inside Background Workspace (0 physical mouse touches)
+    r_paint = routed_actor.execute("launch_app", {"app": "mspaint"})
+    assert r_paint["status"] == "ok" and r_paint["background"] is True and r_paint["launched"] == "background:paint"
+    r_star = routed_actor.execute("draw_path", {"points": [[500, 200], [600, 500], [350, 320]], "closed": True})
+    assert r_star["status"] == "ok" and r_star["background"] is True and r_star["vertices"] == 4
+    r_cp = routed_actor.execute("checkpoint_user", {"x": 420, "y": 360, "label": "选一张小鲸鱼表情包"})
+    assert r_cp["status"] == "ok" and any(ev.kind == "bg_popup_request" for ev in events)
+
+    # 3. Human interaction INSIDE Pop-Up window yields background virtual cursor & records partner click
+    bg_ws.record_popup_click(415.0, 365.0)
+    assert routed_actor.human_active_remaining() > 0.5
+
+    disp = ToolDispatcher(actor=routed_actor, grounder=VisualGrounder(cfg_default, routed_streamer), emit_overlay=events.append)  # type: ignore[arg-type]
+    brain = OpenAICompatBrain(cfg_default, routed_streamer, disp, guard, events.append)  # type: ignore[arg-type]
+    assert brain._collect_partner_clicks_norm() == [(415.0, 365.0)]
+
+    # 4. Switching to TEACH or Foreground routes back to physical screen (`1920x1080`) seamlessly
+    routed_actor.collab_mode = CollabMode.TEACH
+    assert routed_actor.effective_background_active is False
+    assert routed_streamer.monitor_rect.width == 1920
+    routed_actor.collab_mode = CollabMode.AUTO
+    routed_actor.set_background_mode(False)
+    assert routed_actor.effective_background_active is False
+    assert routed_actor.human_active_remaining() > 0.0
+    routed_actor.set_background_mode(True)
+    assert routed_actor.effective_background_active is True
+
+    # 5. PyQt6 Pop-Up live PiP window + Command Bar toggle verification
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    assert app is not None
+    overlay = SkydiveOverlay(MonitorRect(0, 0, 1920, 1080), exclude_from_capture=False)
+    popup = SkydiveBackgroundPopup(bg_workspace=bg_ws, monitor_geo=QRect(0, 0, 1920, 1080), auto_popup_on_done=True, exclude_from_capture=False)
+    bar = SkydiveCommandBar(
+        monitor_geo=QRect(0, 0, 1920, 1080),
+        initial_mode=CollabMode.AUTO,
+        on_submit_command=lambda _c: None,
+        on_toggle_mic=lambda _m: None,
+        on_toggle_tts=lambda _t: None,
+        on_toggle_pause=lambda: None,
+        on_quit=lambda: None,
+        on_toggle_bg_mode=lambda en: routed_actor.set_background_mode(en),
+        on_toggle_popup=popup.toggle_popup,
+        background_mode=True,
+        exclude_from_capture=False,
+    )
+    overlay.attach_bg_popup(popup)
+    overlay.attach_command_bar(bar)
+    assert "后台" in bar.bg_mode_btn.text()
+    assert not popup.isVisible()
+    popup.notify_task_done("已搜好小鲸鱼表情包合集")
+    assert popup.isVisible()
+    popup.toggle_popup()
+    assert not popup.isVisible()
+    overlay.close()
+    bg_ws.close()
+
+

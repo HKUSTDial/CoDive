@@ -69,6 +69,12 @@ class Config:
     phantom_cursor: bool = field(
         default_factory=lambda: os.getenv("NANO_SKYDIVE_PHANTOM_CURSOR", "true").lower() not in ("0", "false", "no")
     )
+    background_mode: bool = field(
+        default_factory=lambda: os.getenv("NANO_SKYDIVE_BACKGROUND", "true").lower() not in ("0", "false", "no")
+    )
+    auto_popup_on_done: bool = field(
+        default_factory=lambda: os.getenv("NANO_SKYDIVE_AUTO_POPUP", "true").lower() not in ("0", "false", "no")
+    )
     dry_run: bool = field(
         default_factory=lambda: os.getenv("NANO_SKYDIVE_DRY_RUN", "false").lower() in ("1", "true", "yes")
     )
@@ -186,7 +192,21 @@ You are simultaneously connected to BOTH the Desktop PC (`device="pc"`) AND an A
 """
 
 
-def build_system_prompt(mode: CollabMode, streaming_protocol: bool = False, multi_device: bool = False) -> str:
+BACKGROUND_SANDBOX_ADDENDUM = """
+BACKGROUND WORKSPACE MODE (ZERO CURSOR CONFLICT):
+On `device="pc"`, you are operating inside an isolated 1280x800 Background Workspace with your own dedicated Virtual AI Cursor — your clicks, drags, scrolling, and typing NEVER touch or interrupt the user's physical foreground mouse or active window!
+- Use `open_url` directly for any web browsing, search, video sites (Bilibili/YouTube), or online tools.
+- Use `launch_app` (`"chrome"`, `"mspaint"`, `"powerpoint"`, `"notepad"`, `"calc"`) to open workspace studio apps directly in the background.
+- Whenever human visual choice or review is helpful (e.g. picking a favorite image/meme or reviewing results), call `checkpoint_user` or finish with `DONE:` so the Pop-Up preview window notifies the user.
+"""
+
+
+def build_system_prompt(
+    mode: CollabMode,
+    streaming_protocol: bool = False,
+    multi_device: bool = False,
+    background_mode: bool = False,
+) -> str:
     mode_hint = {
         CollabMode.AUTO: "ACTIVE MODE: AUTO (choose Act, Teach, or Work-with-me naturally based on user intent).",
         CollabMode.ACT: "ACTIVE MODE: ACT FOR ME (execute actions directly and concisely).",
@@ -207,6 +227,8 @@ def build_system_prompt(mode: CollabMode, streaming_protocol: bool = False, mult
         ),
     }[mode]
     base = f"{SYSTEM_PROMPT}\n{mode_hint}"
+    if background_mode and mode not in (CollabMode.TEACH, CollabMode.IMITATE):
+        base = f"{base}\n{BACKGROUND_SANDBOX_ADDENDUM}"
     if multi_device:
         base = f"{base}\n{MULTI_DEVICE_PROMPT_ADDENDUM}"
     return f"{base}\n{STREAMING_ACTION_ADDENDUM}" if streaming_protocol else base

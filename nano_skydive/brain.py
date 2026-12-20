@@ -261,6 +261,17 @@ def _handle_runtime_command(
                 emit_overlay(OverlayEvent("toast", {"text": f"Mode -> {m_str.upper()}"}))
             print(f"[Mode] Switched collaboration mode to {m_str.upper()}")
             return True
+    if low in ("/bg", "/bg on", "/background"):
+        if hasattr(actor, "set_background_mode"):
+            actor.set_background_mode(True, source="cmd")
+        return True
+    if low in ("/bg off", "/foreground"):
+        if hasattr(actor, "set_background_mode"):
+            actor.set_background_mode(False, source="cmd")
+        return True
+    if low == "/popup":
+        emit_overlay(OverlayEvent("toggle_bg_popup", {}))
+        return True
     if low == "/pause":
         guard.pause("Paused via command")
         return True
@@ -678,14 +689,19 @@ class OpenAICompatBrain:
         self._collab_session_active: bool = False
 
     def _collect_partner_clicks_norm(self) -> list[Any]:
-        raw = self.guard.drain_human_clicks()
-        ignore = self.recorder.ignore_rect_fn() if (self.recorder and self.recorder.ignore_rect_fn) else None
         out: list[Any] = []
-        mapper = self.dispatcher.actor.mapper
-        for sx, sy in raw:
-            if ignore and ignore[0] <= sx <= ignore[2] and ignore[1] <= sy <= ignore[3]:
-                continue
-            out.append(mapper.to_norm(sx, sy))
+        actor_obj = self.dispatcher.actor
+        if getattr(actor_obj, "effective_background_active", False) and hasattr(actor_obj, "bg_workspace"):
+            for bx, by in actor_obj.bg_workspace.drain_popup_clicks():
+                out.append((bx, by))
+        else:
+            raw = self.guard.drain_human_clicks()
+            ignore = self.recorder.ignore_rect_fn() if (self.recorder and self.recorder.ignore_rect_fn) else None
+            mapper = actor_obj.mapper
+            for sx, sy in raw:
+                if ignore and ignore[0] <= sx <= ignore[2] and ignore[1] <= sy <= ignore[3]:
+                    continue
+                out.append(mapper.to_norm(sx, sy))
         if self.mesh_hub is not None:
             rem = self.mesh_hub.drain_remote_partner_clicks()
             for rx, ry in rem.get("pc", []):
@@ -839,13 +855,14 @@ class OpenAICompatBrain:
     async def _wait_for_human_mouse_idle(
         self, task_epoch: int, pre_window_sec: float = 0.0
     ) -> tuple[bool, bool]:
-        """Yield cursor permission while human moves/clicks/scrolls; auto-resume once idle for `human_yield_sec` (~2s)."""
+        """Yield cursor permission while human moves/clicks/scrolls; in Background Mode only Pop-Up interaction yields!"""
+        rem_fn = getattr(self.dispatcher.actor, "human_active_remaining", self.guard.human_active_remaining)
         if pre_window_sec > 0.0:
             t_pre = time.monotonic() + pre_window_sec
             while time.monotonic() < t_pre:
                 if self.guard.should_abort_task(task_epoch)[0]:
                     return False, False
-                if self.guard.human_active_remaining() > 0.0:
+                if rem_fn() > 0.0:
                     break
                 await asyncio.sleep(0.08)
 
@@ -854,14 +871,14 @@ class OpenAICompatBrain:
         while True:
             if self.guard.should_abort_task(task_epoch)[0]:
                 return False, human_intervened
-            rem = self.guard.human_active_remaining()
+            rem = rem_fn()
             if rem <= 0.0:
                 break
             human_intervened = True
             now = time.monotonic()
             if (now - last_ui_ts) >= 0.25:
                 last_ui_ts = now
-                msg = f"🤝 你正在操作鼠标 · 停手 {rem:.1f}s 后自动继续"
+                msg = f"🤝 你正在操作工作台 · 停手 {rem:.1f}s 后自动继续"
                 self.guard.set_state(AgentState.GUIDING, msg)
                 self.emit_overlay(OverlayEvent("state", {"state": AgentState.GUIDING, "reason": msg}))
             await asyncio.sleep(min(0.10, max(0.04, rem)))
@@ -952,8 +969,17 @@ class OpenAICompatBrain:
         is_collab_mode = effective_mode == CollabMode.COLLAB
         self._collab_session_active = is_collab_mode
         has_phone_init = bool(self.mesh_hub is not None and self.mesh_hub.has_device("phone"))
+        bg_active_init = bool(getattr(self.dispatcher.actor, "effective_background_active", False))
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": build_system_prompt(effective_mode, streaming_protocol=use_stream_act, multi_device=has_phone_init)}
+            {
+                "role": "system",
+                "content": build_system_prompt(
+                    effective_mode,
+                    streaming_protocol=use_stream_act,
+                    multi_device=has_phone_init,
+                    background_mode=bg_active_init,
+                ),
+            }
         ]
         tools = [{"type": "function", "function": s} for s in TOOL_SCHEMAS]
         last_action_logs: list[dict[str, Any]] = []
@@ -983,7 +1009,13 @@ class OpenAICompatBrain:
                             "Inspect the fresh screenshot carefully, respect whatever item/state they selected, and continue the remaining work!"
                         )
                     has_phone = bool(self.mesh_hub is not None and self.mesh_hub.has_device("phone"))
-                    messages[0]["content"] = build_system_prompt(effective_mode, streaming_protocol=use_stream_act, multi_device=has_phone)
+                    bg_active_now = bool(getattr(self.dispatcher.actor, "effective_background_active", False))
+                    messages[0]["content"] = build_system_prompt(
+                        effective_mode,
+                        streaming_protocol=use_stream_act,
+                        multi_device=has_phone,
+                        background_mode=bg_active_now,
+                    )
                     for m in messages:
                         if m.get("role") == "user" and isinstance(m.get("content"), list):
                             m["content"] = [
@@ -1086,6 +1118,12 @@ class OpenAICompatBrain:
                             self.emit_overlay(OverlayEvent("collab_resumed", {}))
                             if is_teach_mode:
                                 self.emit_overlay(OverlayEvent("clear", {}))
+                            elif getattr(self.dispatcher.actor, "effective_background_active", False):
+                                done_line = next(
+                                    (t.get("text", "") for t in reversed(self.last_trace) if t.get("kind") in ("done", "say") and t.get("text")),
+                                    "后台任务已完成",
+                                )
+                                self.emit_overlay(OverlayEvent("bg_task_done", {"summary": str(done_line)}))
                             return
                         saw_explicit_checkpoint = any(al["tool"] == "checkpoint_user" for al in action_logs)
                         if saw_explicit_checkpoint:
