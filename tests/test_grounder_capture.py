@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from nano_skydive.actor import SafetyGuard
+from nano_skydive.brain import ToolDispatcher
 from nano_skydive.grounder import VisualGrounder
 from nano_skydive.protocol import Config
 
@@ -52,3 +54,39 @@ async def test_interruptible_grounding_capture(mode: str, cancel: bool) -> None:
     else:
         query.assert_awaited_once_with(b"frame", "search")
         assert (result.x, result.y) == (500, 250)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["openai_compat", "crop_zoom"])
+@pytest.mark.parametrize("queued", [True, False])
+async def test_voice_override_discards_stale_capture(
+    monkeypatch: pytest.MonkeyPatch, mode: str, queued: bool
+) -> None:
+    # Live barge-in changes the epoch without cancelling the tool task.
+    actor = Mock(guard=SafetyGuard())
+    streamer = Mock()
+    grounder = VisualGrounder(Config(provider="openai_compat", grounder=mode), streamer)
+    query = AsyncMock(return_value=(500, 250))
+    grounder._query_openai_compat = query
+    dispatch = ToolDispatcher(actor, grounder, Mock())
+    to_thread = asyncio.to_thread
+
+    async def delayed_worker(fn, *args, **kwargs):
+        if queued:
+            actor.guard.interrupt("Voice barge-in")
+        return await to_thread(fn, *args, **kwargs)
+
+    def capture(*args, **kwargs):
+        if not queued:
+            actor.guard.interrupt("Voice barge-in")
+        if mode == "crop_zoom":
+            return b"crop", 200, 100, 600, 500
+        return SimpleNamespace(jpeg_bytes=b"frame")
+
+    monkeypatch.setattr(asyncio, "to_thread", delayed_worker)
+    streamer.capture_high_res.side_effect = streamer.capture_crop_zoom.side_effect = capture
+    result = await dispatch.dispatch("click", {"target": "search", "x": 400, "y": 300})
+    query.assert_not_awaited()
+    assert len(streamer.mock_calls) == (0 if queued else 1)
+    actor.execute.assert_not_called()
+    assert result["status"] == "interrupted"

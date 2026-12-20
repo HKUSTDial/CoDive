@@ -99,10 +99,17 @@ class ToolDispatcher:
         if aborted:
             return {"status": "interrupted", "reason": why}
 
+        def should_abort() -> bool:
+            return self.actor.guard.should_abort(act_epoch)[0]
+
         args = dict(raw_args or {})
         grounding_meta: dict[str, Any] = {}
         if self.grounder.enabled and name in ("click", "long_press", "type_text") and args.get("target") and args.get("x") is not None and args.get("y") is not None:
-            gres = await self.grounder.refine(str(args["target"]), float(args["x"]), float(args["y"]))
+            gres = await self.grounder.refine(
+                str(args["target"]), float(args["x"]), float(args["y"]), should_abort=should_abort
+            )
+            if should_abort():
+                return {"status": "interrupted", "reason": "Interrupted during grounding"}
             grounding_meta["grounding"] = gres.status
             if gres.status == "grounded":
                 args["x"], args["y"] = gres.x, gres.y
@@ -119,12 +126,16 @@ class ToolDispatcher:
             x2 = args.get("x2", args.get("to_x", args.get("end_x")))
             y2 = args.get("y2", args.get("to_y", args.get("end_y")))
             if args.get("target") and x1 is not None and y1 is not None:
-                g1 = await self.grounder.refine(str(args["target"]), float(x1), float(y1))
+                g1 = await self.grounder.refine(str(args["target"]), float(x1), float(y1), should_abort=should_abort)
+                if should_abort():
+                    return {"status": "interrupted", "reason": "Interrupted during grounding"}
                 if g1.status == "grounded":
                     args["x1"], args["y1"] = g1.x, g1.y
                     grounding_meta["grounding"] = "grounded"
             if args.get("to_target") and x2 is not None and y2 is not None:
-                g2 = await self.grounder.refine(str(args["to_target"]), float(x2), float(y2))
+                g2 = await self.grounder.refine(str(args["to_target"]), float(x2), float(y2), should_abort=should_abort)
+                if should_abort():
+                    return {"status": "interrupted", "reason": "Interrupted during grounding"}
                 if g2.status == "grounded":
                     args["x2"], args["y2"] = g2.x, g2.y
                     grounding_meta["grounding"] = "grounded"
