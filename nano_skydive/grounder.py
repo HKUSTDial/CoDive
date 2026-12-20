@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -90,7 +91,9 @@ class VisualGrounder:
             return GroundingResult("skipped", fallback_x, fallback_y)
         try:
             if self.mode == "crop_zoom":
-                jpg, x0, y0, x1, y1 = self.streamer.capture_crop_zoom(fallback_x, fallback_y, half_span=180.0)
+                jpg, x0, y0, x1, y1 = await asyncio.to_thread(
+                    self.streamer.capture_crop_zoom, fallback_x, fallback_y, half_span=180.0
+                )
                 use_gemini = self.provider == "gemini" and bool(self.gemini_key)
                 local_xy = await (self._query_gemini(jpg, target) if use_gemini else self._query_openai_compat(jpg, target))
                 if local_xy is not None:
@@ -99,7 +102,7 @@ class VisualGrounder:
                     return GroundingResult("grounded", gx, gy)
                 reason = f"Target {target!r} not resolved in crop_zoom window"
             else:
-                frame = self.streamer.capture_high_res()
+                frame = await asyncio.to_thread(self.streamer.capture_high_res)
                 if self.mode == "gemini":
                     coords = await self._query_gemini(frame.jpeg_bytes, target)
                 else:
