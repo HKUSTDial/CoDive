@@ -27,6 +27,7 @@ Most GUI agents still force a painful trade-off: **type a prompt → wait 15 sec
 | **3. Work with me (Zero-Confirm Co-Pilot)** | `Collab` pill / `--mode collab` | **No tedious "Click Next" confirmation loops**: whether co-clicking inside the **`F10` Background Pop-Up** or operating directly on your **Foreground Desktop (`前台` pill / `--foreground`)**, moving your mouse automatically returns control for **`2.0s`** (`--yield-sec 2.0`) with **`15ms` Phantom Cursor** snap-back, then seamlessly resumes from the updated screen state. |
 | **4. Imitate me (Trajectory Takeover)** | `示范 → ● 接力` (`/record`) | Demonstrate *"click here, then there, then there"* with **zero verbal explanation**: captures a numbered `[1]→[2]→[3]` visual trajectory map, proactively detects repetitive workflows, and automates all remaining items. |
 | **5. Listen to me & Continuity (`SDP/1.0`)** | Always-on Voice + `--mesh` (`多端`) | Interrupt or change instructions mid-sentence (`< 5 ms` speaker flush + mid-step epoch abort), and unify **Desktop PC ↔ Wireless Android Phone** over zero-Base64 binary **`SDP/1.0`** (`< 0.35 ms` LAN RTT) with live Phone Mirroring and a bidirectional **Shared Context Vault**. |
+| **6. Recursive Self-Improvement (`rsi.py`)** | Default ON (`✦ 进化` pill / `--evolve`) | **Gets smarter, faster, and more accurate with use**: (L1) online spatial residual calibration + 2D `dHash` visual control relocation; (L2) Trajectory-to-Skill compiler distilling multi-step visual episodes into parameterized 1-call `run_skill` macros with self-healing visual fallback; (L3) barge-in & stagnation policy genes with confidence pruning; (L4) zero-interference `BackgroundWorkspace` self-play evolution (`nano-skydive --evolve 3`). |
 
 ---
 
@@ -120,6 +121,10 @@ python -m benchmarks.long_horizon_bench
 
 # 3) 8-Scenario Boundary & Ultra-Long-Horizon Torture Suite (Paint, Game, File Ops, Teach, Imitate, Barge-In):
 python -m benchmarks.omnibus_boundary_bench
+
+# 4) 4-Layer Recursive Self-Improvement (RSI) Zero-Interference Sandbox Evolution & 3-Epoch Learning Curve:
+nano-skydive --evolve 3
+python scripts/benchmark_rsi_curve.py --live-vlm
 ```
 
 ---
@@ -132,8 +137,9 @@ flowchart LR
     BG["background.py (Default)\n1280x800 Headless CDP + Studio\nVirtual AI Cursor (0px OS Conflict)"] <--> Router["WorkspaceRouted\nStreamer & Actor"]
     FG["screen.py + actor.py\nPer-Monitor DPI v2 · 15ms Phantom\n2.0s Human-Mouse Auto-Yield"] <--> Router
     Phone["mobile_adb.py + mesh.py\nSDP/1.0 Zero-Base64 Binary\nWireless Android + Shared Vault"] <--> Brain
-    Router <--> Grounder["grounder.py\ncrop_zoom + 2K System-2"]
+    Router <--> Grounder["grounder.py + coords.py\nMulti-Model Harness + crop_zoom"]
     Grounder <--> Brain
+    RSI["rsi.py (4-Layer RSI)\nL1 Spatial/2D-dHash · L2 Skill Compiler\nL3 Policy Gene Pool · L4 BG Self-Play"] <--> Brain
     Router --> UI["overlay.py (Apple Minimalist)\nDynamic Island · F10 Stage PiP · Continuity"]
 ```
 

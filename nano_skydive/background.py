@@ -612,8 +612,8 @@ class BackgroundWorkspace:
             diff_score=round(diff_score, 2),
         )
 
-    def quick_thumb(self) -> np.ndarray:
-        img = self.capture_pil(force_fresh=True)
+    def quick_thumb(self, force_fresh: bool = True) -> np.ndarray:
+        img = self.capture_pil(force_fresh=force_fresh)
         return np.asarray(img.resize((64, 40), Image.Resampling.BILINEAR), dtype=np.float32)
 
     def capture_high_res(self, max_dim: int = 2048, quality: int = 88) -> ScreenFrame:
@@ -734,7 +734,9 @@ class BackgroundWorkspace:
         before_thumb = None
         if verify_execution and not self.dry_run and not from_human_popup and name != "wait":
             try:
-                before_thumb = self.quick_thumb()
+                # Reuse cached frame if captured within the last 120ms (avoids redundant CDP roundtrip inside RSI skills!)
+                fresh_needed = (time.monotonic() - self._cached_pil_ts) > 0.12
+                before_thumb = self.quick_thumb(force_fresh=fresh_needed)
             except Exception:
                 before_thumb = None
 
@@ -751,9 +753,11 @@ class BackgroundWorkspace:
                 time.sleep(0.08)
                 try:
                     after_thumb = self.quick_thumb()
-                    diff = round(float(np.mean(np.abs(after_thumb - before_thumb))), 2)
+                    abs_d = np.abs(after_thumb - before_thumb)
+                    diff = round(float(np.mean(abs_d)), 2)
+                    max_diff = round(float(np.max(abs_d)), 2)
                     res["pixel_diff"] = diff
-                    res["verified_change"] = diff >= 0.25
+                    res["verified_change"] = (diff >= 0.18) or (max_diff >= 4.5)
                 except Exception:
                     pass
             return res

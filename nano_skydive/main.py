@@ -24,6 +24,7 @@ from .mesh import MultiDeviceDispatcher, SkydiveMeshHub
 from .mobile_adb import connect_wireless_adb
 from .overlay import NullOverlay, SkydiveBackgroundPopup, SkydiveCommandBar, SkydiveMeshPanel, SkydiveOverlay
 from .protocol import AgentState, CollabMode, Config, OverlayEvent
+from .rsi import BackgroundSelfPlayEvolver, RSIEngine
 from .screen import CoordinateMapper, ScreenStreamer, enable_dpi_awareness
 
 
@@ -78,6 +79,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--coord-space",
         choices=list(VALID_COORD_PROFILES),
         help="Coordinate harness space: auto (default), norm_1000 (Qwen), image_px (GPT/Terra/DeepSeek), claude_px (720p/WXGA), norm_1 (Kimi), vp_1080p, vp_720p, gemini_yx.",
+    )
+    p.add_argument("--no-rsi", action="store_true", help="Disable Recursive Self-Improvement (RSI) online calibration, skill compilation, and policy learning.")
+    p.add_argument("--rsi-path", help="Custom JSON storage path for RSI memory store (default: ~/.nano_skydive/rsi/memory_v1.json).")
+    p.add_argument(
+        "--evolve",
+        nargs="?",
+        const=3,
+        type=int,
+        metavar="ROUNDS",
+        help="Run zero-interference RSI Self-Play Evolution curriculum inside Background Workspace (default: 3 epochs) and exit.",
     )
     return p
 
@@ -152,6 +163,14 @@ def load_config(argv: Optional[list[str]] = None) -> tuple[Config, argparse.Name
         cfg.auto_popup_on_done = False
     if args.coord_space:
         cfg.coord_space = args.coord_space
+    if args.no_rsi:
+        cfg.rsi_enabled = False
+    if args.rsi_path:
+        cfg.rsi_path = args.rsi_path
+    if args.evolve:
+        cfg.evolve_rounds = max(1, int(args.evolve))
+        cfg.background_mode = True
+        cfg.overlay_enabled = False
 
     cfg.__post_init__()
     active_model = cfg.gemini_model if cfg.provider == "gemini" else cfg.openai_model
@@ -252,6 +271,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     if cfg.background_mode and not cfg.dry_run:
         bg_workspace.start_warmup()
     grounder = VisualGrounder(cfg, streamer)
+    active_model_name = cfg.gemini_model if cfg.provider == "gemini" else cfg.openai_model
+    rsi_engine = RSIEngine(
+        storage_path=cfg.rsi_path if cfg.rsi_path else None,
+        enabled=cfg.rsi_enabled,
+    )
 
     mesh_hub: Optional[SkydiveMeshHub] = None
     if cfg.mesh_enabled or getattr(args, "adb_pair", None):
@@ -297,10 +321,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             emit_overlay=emit_overlay,
             hub=mesh_hub,
             coord_profile=infer_coord_profile(
-                cfg.gemini_model if cfg.provider == "gemini" else cfg.openai_model,
+                active_model_name,
                 cfg.provider,
                 cfg.coord_space,
             ),
+            rsi_engine=rsi_engine,
+            model_name=active_model_name,
         )
     else:
         dispatcher = ToolDispatcher(
@@ -308,11 +334,43 @@ def main(argv: Optional[list[str]] = None) -> int:
             grounder=grounder,
             emit_overlay=emit_overlay,
             coord_profile=infer_coord_profile(
-                cfg.gemini_model if cfg.provider == "gemini" else cfg.openai_model,
+                active_model_name,
                 cfg.provider,
                 cfg.coord_space,
             ),
+            rsi_engine=rsi_engine,
+            model_name=active_model_name,
         )
+
+    if cfg.evolve_rounds > 0:
+        try:
+            evolver = BackgroundSelfPlayEvolver(
+                rsi=rsi_engine,
+                bg_workspace=bg_workspace,
+                dispatcher=dispatcher,
+                guard=guard,
+            )
+            report = asyncio.run(evolver.run_curriculum(rounds=cfg.evolve_rounds, model_name=active_model_name))
+            print("\n=== Nano-Skydive 4-Layer RSI Self-Play Evolution Report ===")
+            for row in report:
+                sk_note = f" [skill={row['used_skill_id']}]" if row["used_skill_id"] else (
+                    f" [compiled->{row['compiled_skill_id']}]" if row["compiled_skill_id"] else ""
+                )
+                print(
+                    f"  Epoch {row['epoch']}: turns={row['llm_turns']} | calls={row['tool_calls']} | "
+                    f"misses={row['missed_clicks']} | latency={row['elapsed_ms']:.0f}ms | "
+                    f"verified={row['verified_ok']}{sk_note}"
+                )
+            st = rsi_engine.stats_summary()
+            print(
+                f"=== RSI Store: {st['skills_count']} skills | {st['policies_count']} policies | "
+                f"{st['affordances_count']} affordances | {st['calibrations_count']} calibrations ===\n"
+            )
+            return 0 if all(r["verified_ok"] for r in report) else 1
+        finally:
+            guard.stop_listeners()
+            bg_workspace.close()
+            overlay.close()
 
     provider = cfg.provider.lower().strip()
     uses_vad_listener = provider in ("openai_compat", "mock") or not cfg.voice_enabled
@@ -356,6 +414,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         overlay.attach_bg_popup(bg_popup)
 
+        def toggle_rsi(enabled: bool) -> None:
+            rsi_engine.enabled = enabled
+            st = rsi_engine.stats_summary()
+            emit_overlay(OverlayEvent("rsi_badge", st))
+
         bar = SkydiveCommandBar(
             monitor_geo=overlay.geometry(),
             initial_mode=cfg.collab_mode,
@@ -367,6 +430,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             on_toggle_mesh=toggle_mesh_cb,
             on_toggle_bg_mode=lambda en: actor.set_background_mode(en, source="pc"),
             on_toggle_popup=bg_popup.toggle_popup,
+            on_toggle_rsi=toggle_rsi,
+            rsi_active=rsi_engine.enabled,
+            rsi_skills_count=rsi_engine.stats_summary()["skills_count"],
             background_mode=cfg.background_mode,
             exclude_from_capture=not (args.capture_overlay or cfg.demo_mode),
             mic_active=auto_mic if uses_vad_listener else cfg.voice_enabled,

@@ -33,6 +33,7 @@ from .protocol import (
     OverlayEvent,
     build_system_prompt,
 )
+from .rsi import RSIEngine, compute_patch_dhash, detect_active_app_context
 from .screen import ScreenStreamer
 
 
@@ -89,7 +90,7 @@ class ActionStreamParser:
 
 
 class ToolDispatcher:
-    """Bridges tool/streamed actions -> Multi-Model CoordinateHarness -> System-2 Grounder -> Actor."""
+    """Bridges tool/streamed actions -> Multi-Model CoordinateHarness -> RSI L1/L2 -> System-2 Grounder -> Actor."""
 
     def __init__(
         self,
@@ -97,19 +98,87 @@ class ToolDispatcher:
         grounder: VisualGrounder,
         emit_overlay: Callable[[OverlayEvent], None],
         coord_profile: str = "norm_1000",
+        rsi_engine: Optional[RSIEngine] = None,
+        model_name: str = "default",
     ) -> None:
         self.actor, self.grounder, self.emit_overlay = actor, grounder, emit_overlay
         self.coord_harness = CoordinateHarness(profile=coord_profile)
+        self.rsi_engine = rsi_engine
+        self.model_name = model_name
+        self._latest_frame_jpeg: Optional[bytes] = None
 
-    async def dispatch(self, name: str, raw_args: Optional[dict[str, Any]], epoch: Optional[int] = None) -> dict[str, Any]:
+    def _grab_fresh_jpeg(self) -> Optional[bytes]:
+        try:
+            fr = self.grounder.streamer.capture_stream_frame(True)
+            if fr and fr.jpeg_bytes:
+                self._latest_frame_jpeg = fr.jpeg_bytes
+                return fr.jpeg_bytes
+        except Exception:
+            pass
+        return self._latest_frame_jpeg
+
+    async def dispatch(
+        self,
+        name: str,
+        raw_args: Optional[dict[str, Any]],
+        epoch: Optional[int] = None,
+        _from_skill: bool = False,
+        _already_norm1000: bool = False,
+    ) -> dict[str, Any]:
         act_epoch = self.actor.guard.current_epoch if epoch is None else epoch
         aborted, why = self.actor.guard.should_abort(act_epoch)
         if aborted:
             return {"status": "interrupted", "reason": why}
 
-        args = self.coord_harness.normalize_tool_args(name, dict(raw_args or {}), device="pc")
+        # Layer-2 RSI Fast-Skill execution (`run_skill` or dynamic `skill_*` schema)
+        if (
+            not _from_skill
+            and self.rsi_engine is not None
+            and self.rsi_engine.enabled
+            and (name == "run_skill" or (name.startswith("skill_") and self.rsi_engine.get_skill(name) is not None))
+        ):
+            rargs = dict(raw_args or {})
+            sid = str(rargs.get("skill_id") or name).strip()
+            sparams = rargs.get("params") if name == "run_skill" else rargs
+            sk = self.rsi_engine.get_skill(sid)
+            if sk is not None:
+                self.emit_overlay(OverlayEvent("toast", {"text": f"⚡ 执行已习得技能: {sk.name[:24]}"}))
+            return await self.rsi_engine.execute_skill(
+                skill_id=sid,
+                params=sparams if isinstance(sparams, dict) else {},
+                dispatch_step_fn=lambda t, a, ep: self.dispatch(t, a, ep, _from_skill=True, _already_norm1000=True),
+                guard=self.actor.guard,
+                epoch=act_epoch,
+                capture_jpeg_fn=self._grab_fresh_jpeg,
+            )
+
+        args = (
+            dict(raw_args or {})
+            if (_from_skill or _already_norm1000)
+            else self.coord_harness.normalize_tool_args(name, dict(raw_args or {}), device="pc")
+        )
+        rsi_meta: dict[str, Any] = {}
+        rsi_locked_anchor = False
+        if not _from_skill and self.rsi_engine is not None and self.rsi_engine.enabled:
+            app_dom, _ = detect_active_app_context(self.actor)
+            args, rsi_meta = self.rsi_engine.refine_coordinates(
+                model_name=self.model_name,
+                app_domain=app_dom,
+                tool_name=name,
+                args=args,
+                frame_jpeg=self._latest_frame_jpeg,
+            )
+            rsi_locked_anchor = rsi_meta.get("rsi_calibration") in ("affordance_visual_dhash", "affordance_anchor")
+
         grounding_meta: dict[str, Any] = {}
-        if self.grounder.enabled and name in ("click", "long_press", "type_text") and args.get("target") and args.get("x") is not None and args.get("y") is not None:
+        if (
+            not rsi_locked_anchor
+            and self.grounder.enabled
+            and name in ("click", "long_press", "type_text")
+            and args.get("target")
+            and args.get("x") is not None
+            and args.get("y") is not None
+        ):
             gres = await self.grounder.refine(str(args["target"]), float(args["x"]), float(args["y"]))
             grounding_meta["grounding"] = gres.status
             if gres.status == "grounded":
@@ -138,7 +207,9 @@ class ToolDispatcher:
                     grounding_meta["grounding"] = "grounded"
 
         res = await asyncio.to_thread(self.actor.execute, name, args, act_epoch)
+        res["norm_args"] = dict(args)
         res.update(grounding_meta)
+        res.update(rsi_meta)
         return res
 
 
@@ -328,9 +399,28 @@ def _handle_runtime_command(
     guard: SafetyGuard,
     emit_overlay: Callable[[OverlayEvent], None],
     mesh_hub: Optional[Any] = None,
+    rsi_engine: Optional[RSIEngine] = None,
 ) -> bool:
-    """Handle live slash commands (/mode act|teach|collab|auto, /pause, /resume) without restarting."""
+    """Handle live slash commands (/mode act|teach|collab|auto, /rsi, /skills, /pause, /resume) without restarting."""
     low = text.strip().lower()
+    if low in ("/rsi", "/skills"):
+        if rsi_engine is not None:
+            st = rsi_engine.stats_summary()
+            msg = (
+                f"✦ RSI 进化库 ({'开启' if st['enabled'] else '关闭'}): "
+                f"{st['skills_count']} 项技能 · {st['policies_count']} 条策略 · {st['affordances_count']} 个热区"
+            )
+            emit_overlay(OverlayEvent("toast", {"text": msg, "duration": 3.8}))
+            emit_overlay(OverlayEvent("rsi_badge", st))
+            print(f"[RSI] {msg}")
+        return True
+    if low in ("/rsi on", "/rsi off"):
+        if rsi_engine is not None:
+            rsi_engine.enabled = low == "/rsi on"
+            st = rsi_engine.stats_summary()
+            emit_overlay(OverlayEvent("rsi_badge", st))
+            emit_overlay(OverlayEvent("toast", {"text": "✦ 已开启 RSI 自进化" if rsi_engine.enabled else "已暂停 RSI 自进化"}))
+        return True
     if low.startswith("/mode "):
         m_str = low.split(None, 1)[1].strip()
         if m_str in ("auto", "act", "teach", "collab", "imitate"):
@@ -769,8 +859,10 @@ class OpenAICompatBrain:
         self._completed_steps: list[str] = []
         self._collab_session_active: bool = False
         self._followup_queue: list[str] = []
+        self._current_episode_actions: list[dict[str, Any]] = []
         self._task_lock = asyncio.Lock()
         self.perception = ContinuousPerceptionBuffer(streamer, fps=5.0)
+        self.rsi_engine: Optional[RSIEngine] = getattr(dispatcher, "rsi_engine", None)
         resolved_profile = infer_coord_profile(config.openai_model, config.provider, config.coord_space)
         if hasattr(self.dispatcher, "coord_harness"):
             self.dispatcher.coord_harness.profile = resolved_profile
@@ -915,7 +1007,14 @@ class OpenAICompatBrain:
                     active_task = asyncio.create_task(self.run_imitation(steps, traj_jpg, hint, base_url, headers, stop_event))
                     continue
 
-                if _handle_runtime_command(task_str, self.dispatcher.actor, self.guard, self.emit_overlay, mesh_hub=self.mesh_hub):
+                if _handle_runtime_command(
+                    task_str,
+                    self.dispatcher.actor,
+                    self.guard,
+                    self.emit_overlay,
+                    mesh_hub=self.mesh_hub,
+                    rsi_engine=self.rsi_engine,
+                ):
                     if task_str.strip().lower().startswith("/mode ") and self.dispatcher.actor.collab_mode != CollabMode.COLLAB:
                         self._collab_session_active = False
                         self.emit_overlay(OverlayEvent("collab_resumed", {}))
@@ -923,6 +1022,7 @@ class OpenAICompatBrain:
 
                 was_running = bool(active_task and not active_task.done())
                 intent = classify_followup_intent(task_str, was_running=was_running)
+                interrupted_act = self._current_episode_actions[-1] if (was_running and self._current_episode_actions) else None
 
                 if intent == "abort":
                     self._followup_queue.clear()
@@ -943,6 +1043,18 @@ class OpenAICompatBrain:
                 await self._cancel_and_await(active_task)
                 self._followup_queue.clear()
                 p_clicks = self._collect_partner_clicks_norm() if (self._collab_session_active or self._unfinished_goal) else []
+                if was_running and self.rsi_engine is not None and self.rsi_engine.enabled:
+                    app_dom, _ = detect_active_app_context(self.dispatcher.actor)
+                    gene = self.rsi_engine.record_human_barge_in(
+                        app_domain=app_dom,
+                        prev_goal=self._unfinished_goal,
+                        human_correction=task_str,
+                        interrupted_action=interrupted_act,
+                        partner_clicks=p_clicks,
+                        model_name=self.config.openai_model,
+                    )
+                    if gene is not None:
+                        self.emit_overlay(OverlayEvent("rsi_badge", {**self.rsi_engine.stats_summary(), "learned_label": "✦ 已记住纠偏规则"}))
                 self.emit_overlay(OverlayEvent("collab_resumed", {}))
                 inferred = infer_effective_collab_mode(task_str, self.dispatcher.actor.collab_mode)
                 use_collab_stage = (inferred == CollabMode.COLLAB) or (
@@ -1122,6 +1234,41 @@ class OpenAICompatBrain:
         last_learner_obs: Optional[dict[str, Any]] = None
         prev_xy_sig: Optional[tuple[str, str, float, float]] = None
         idle_streak = 0
+        episode_t0 = time.monotonic()
+        self._current_episode_actions = []
+        active_gene_ids: list[str] = []
+        had_human_intervention = False
+        episode_finalized = False
+
+        def _finalize_rsi_episode(succeeded: bool) -> None:
+            nonlocal episode_finalized
+            if episode_finalized or is_teach_mode or self.rsi_engine is None or not self.rsi_engine.enabled:
+                return
+            if not self._current_episode_actions:
+                return
+            episode_finalized = True
+            app_dom, _ = detect_active_app_context(self.dispatcher.actor)
+            obs = self.rsi_engine.observe_episode(
+                raw_goal=raw_goal or task,
+                model_name=self.config.openai_model,
+                app_domain=app_dom,
+                action_history=list(self._current_episode_actions),
+                succeeded=succeeded,
+                elapsed_ms=(time.monotonic() - episode_t0) * 1000.0,
+                active_gene_ids=active_gene_ids,
+                had_human_barge_in=had_human_intervention,
+            )
+            sk = obs.get("compiled_skill")
+            if sk is not None or obs.get("genes_added") or obs.get("calibrations_added"):
+                st = self.rsi_engine.stats_summary()
+                lbl = (
+                    f"✦ 已习得技能: {sk.name[:18]} ({sk.raw_steps_before}步→1步)"
+                    if sk is not None
+                    else "✦ 已自动校准操作策略"
+                )
+                self.emit_overlay(OverlayEvent("rsi_badge", {**st, "learned_label": lbl}))
+                if sk is not None and sk.uses == 1:
+                    self.emit_overlay(OverlayEvent("toast", {"text": lbl, "duration": 3.6}))
 
         async with httpx.AsyncClient(timeout=60.0) as client:
             try:
@@ -1138,6 +1285,22 @@ class OpenAICompatBrain:
                     )
                     human_note = ""
                     if human_intervened or partner_clicks or was_yielded:
+                        had_human_intervention = True
+                        if partner_clicks and self._current_episode_actions and self.rsi_engine is not None and self.rsi_engine.enabled:
+                            prev_act = self._current_episode_actions[-1]
+                            if (prev_act.get("result") or {}).get("verified_change") is False:
+                                pxy = _extract_primary_xy(prev_act)
+                                pc0 = partner_clicks[0]
+                                if pxy and isinstance(pc0, (list, tuple)) and len(pc0) == 2:
+                                    adom, _ = detect_active_app_context(self.dispatcher.actor)
+                                    self.rsi_engine.record_spatial_correction(
+                                        model_name=self.config.openai_model,
+                                        app_domain=adom,
+                                        miss_xy=pxy,
+                                        hit_xy=(float(pc0[0]), float(pc0[1])),
+                                        target_label=str(prev_act.get("target") or ""),
+                                        weight=2.0,
+                                    )
                         c_info = f" and clicked/tapped at normalized coords {partner_clicks}" if partner_clicks else ""
                         human_note = (
                             f"\n🤝 LIVE HUMAN INTERVENTION: The human partner briefly operated the mouse{c_info}, "
@@ -1165,6 +1328,8 @@ class OpenAICompatBrain:
                     if frame is not None and c_harness is not None:
                         c_harness.update_sent_image_size("pc", frame.width, frame.height)
                     raw_jpg = frame.jpeg_bytes if frame else b""
+                    if hasattr(self.dispatcher, "_latest_frame_jpeg"):
+                        self.dispatcher._latest_frame_jpeg = raw_jpg
                     raw_phone_jpg = b""
                     if has_phone and self.mesh_hub is not None:
                         p_frame = await asyncio.to_thread(self.mesh_hub.get_streamer("phone").capture_stream_frame, True)
@@ -1172,12 +1337,23 @@ class OpenAICompatBrain:
                             c_harness.update_sent_image_size("phone", p_frame.width, p_frame.height)
                         raw_phone_jpg = p_frame.jpeg_bytes if p_frame else b""
 
+                    rsi_addendum = ""
+                    if not is_teach_mode and self.rsi_engine is not None and self.rsi_engine.enabled:
+                        app_dom_now, _ = detect_active_app_context(self.dispatcher.actor)
+                        rsi_addendum, _, step_gids = self.rsi_engine.build_prompt_addendum(app_dom_now, raw_goal or task)
+                        for gid in step_gids:
+                            if gid not in active_gene_ids:
+                                active_gene_ids.append(gid)
+                        dyn_schemas = self.rsi_engine.dynamic_tool_schemas(app_dom_now, raw_goal or task)
+                        tools = [{"type": "function", "function": s} for s in (TOOL_SCHEMAS + dyn_schemas)]
+
                     messages[0]["content"] = build_system_prompt(
                         effective_mode,
                         streaming_protocol=use_stream_act,
                         multi_device=has_phone,
                         background_mode=bg_active_now,
                         coord_hint=c_harness.prompt_hint(has_phone=has_phone) if c_harness is not None else "",
+                        rsi_hint=rsi_addendum,
                     )
 
                     stagnation_note = ""
@@ -1260,9 +1436,19 @@ class OpenAICompatBrain:
                         messages.append({"role": "assistant", "content": full_txt})
                         last_action_logs = action_logs
                         for al in action_logs:
+                            al_enriched = dict(al)
+                            norm_a = (al.get("result") or {}).get("norm_args")
+                            if isinstance(norm_a, dict):
+                                al_enriched["args"] = dict(norm_a)
+                            al_enriched["pre_frame_jpeg"] = raw_jpg
+                            al_xy = _extract_primary_xy(al_enriched)
+                            if al_xy and raw_jpg:
+                                al_enriched["patch_dhash"] = compute_patch_dhash(raw_jpg, al_xy[0], al_xy[1])
+                            self._current_episode_actions.append(al_enriched)
                             if al.get("result", {}).get("status") == "ok":
                                 self._completed_steps.append(f"{al['tool']}({al.get('target', '')})")
                         if saw_done:
+                            _finalize_rsi_episode(succeeded=True)
                             self._unfinished_goal = ""
                             self._completed_steps.clear()
                             self._collab_session_active = False
@@ -1337,6 +1523,7 @@ class OpenAICompatBrain:
                             asyncio.create_task(_speak_text_async(txt[:240], self.config.voice_enabled, epoch, self.guard, self.emit_overlay))
                         tcalls = msg.get("tool_calls") or []
                         if not tcalls:
+                            _finalize_rsi_episode(succeeded=bool(self._current_episode_actions))
                             return
                         for tc in tcalls:
                             if self.guard.should_abort(epoch)[0]:
@@ -1344,6 +1531,12 @@ class OpenAICompatBrain:
                             fn = tc["function"]["name"]
                             fargs = json.loads(tc["function"].get("arguments") or "{}")
                             res = await self.dispatcher.dispatch(fn, fargs, epoch)
+                            canon_args = res.get("norm_args") if isinstance(res.get("norm_args"), dict) else fargs
+                            enr = {"tool": fn, "args": dict(canon_args), "target": fargs.get("target", ""), "result": res, "pre_frame_jpeg": raw_jpg}
+                            xy_tc = _extract_primary_xy(enr)
+                            if xy_tc and raw_jpg:
+                                enr["patch_dhash"] = compute_patch_dhash(raw_jpg, xy_tc[0], xy_tc[1])
+                            self._current_episode_actions.append(enr)
                             messages.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(res)})
                         await self._wait_for_ui_settle(epoch)
             except asyncio.CancelledError:
@@ -1353,6 +1546,7 @@ class OpenAICompatBrain:
                 print(f"[Nano-Skydive] {err_msg}", file=sys.stderr)
                 self.emit_overlay(OverlayEvent("toast", {"text": err_msg, "duration": 5.0}))
             finally:
+                _finalize_rsi_episode(succeeded=False)
                 if self.dispatcher.actor.collab_mode != saved_actor_mode:
                     self.dispatcher.actor.collab_mode = saved_actor_mode
 

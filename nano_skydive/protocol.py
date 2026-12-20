@@ -78,6 +78,13 @@ class Config:
     coord_space: str = field(
         default_factory=lambda: os.getenv("NANO_SKYDIVE_COORD_SPACE", "auto").lower().strip()
     )
+    rsi_enabled: bool = field(
+        default_factory=lambda: os.getenv("NANO_SKYDIVE_RSI", "true").lower() not in ("0", "false", "no")
+    )
+    rsi_path: str = field(
+        default_factory=lambda: os.getenv("NANO_SKYDIVE_RSI_PATH", "").strip()
+    )
+    evolve_rounds: int = 0
     dry_run: bool = field(
         default_factory=lambda: os.getenv("NANO_SKYDIVE_DRY_RUN", "false").lower() in ("1", "true", "yes")
     )
@@ -179,6 +186,7 @@ TOOL PARAMETER CHEAT-SHEET:
 - hotkey: {"tool":"hotkey","keys":["ctrl","s"]} | hold_key: {"tool":"hold_key","keys":["d"],"duration_ms":500}
 - scroll: {"tool":"scroll","x":500,"y":600,"dy":-6} | wait: {"tool":"wait","ms":600}
 - open_url: {"tool":"open_url","url":"https://..."} | launch_app: {"tool":"launch_app","app":"mspaint"}
+- run_skill: {"tool":"run_skill","skill_id":"skill_...","params":{"query":"..."}} (execute a learned multi-step RSI macro in 1 call!)
 - Guidance: highlight_box(x1,y1,x2,y2,label), point_at(x,y,label), checkpoint_user(x,y,label), clear_annotations()
 
 - Emit ONLY the actions valid for the currently visible screen state, then stop so you can inspect the updated screen on the next step.
@@ -215,6 +223,7 @@ def build_system_prompt(
     multi_device: bool = False,
     background_mode: bool = False,
     coord_hint: str = "",
+    rsi_hint: str = "",
 ) -> str:
     mode_hint = {
         CollabMode.AUTO: "ACTIVE MODE: AUTO (choose Act, Teach, or Work-with-me naturally based on user intent).",
@@ -242,7 +251,10 @@ def build_system_prompt(
         base = f"{base}\n{BACKGROUND_SANDBOX_ADDENDUM}"
     if multi_device:
         base = f"{base}\n{MULTI_DEVICE_PROMPT_ADDENDUM}"
-    return f"{base}\n{STREAMING_ACTION_ADDENDUM}" if streaming_protocol else base
+    out = f"{base}\n{STREAMING_ACTION_ADDENDUM}" if streaming_protocol else base
+    if rsi_hint:
+        out = f"{out}\n\n{rsi_hint}"
+    return out
 
 
 def _tool(name: str, desc: str, props: dict[str, Any], req: list[str] | None = None) -> dict[str, Any]:
@@ -364,4 +376,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "x": {"type": "number"}, "y": {"type": "number"},
         "target": {"type": "string"}, "device": _DEV_PROP, "sensitive": {"type": "boolean"},
     }, ["text"]),
+    _tool("run_skill", "RSI Fast-Skill: Execute a self-compiled multi-step System-1 workflow macro in one call with automatic verification and visual fallback.", {
+        "skill_id": {"type": "string", "description": "Identifier of the learned RSI skill."},
+        "params": {"type": "object", "description": "Optional slot parameters (e.g. {'query': '...'})."},
+    }, ["skill_id"]),
 ]

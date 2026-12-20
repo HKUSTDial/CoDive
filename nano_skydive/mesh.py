@@ -1375,12 +1375,28 @@ def _build_multi_device_dispatcher_cls() -> Any:
             emit_overlay: Callable[[OverlayEvent], None],
             hub: SkydiveMeshHub,
             coord_profile: str = "norm_1000",
+            rsi_engine: Optional[Any] = None,
+            model_name: str = "default",
         ) -> None:
-            super().__init__(actor=actor, grounder=grounder, emit_overlay=emit_overlay, coord_profile=coord_profile)
+            super().__init__(
+                actor=actor,
+                grounder=grounder,
+                emit_overlay=emit_overlay,
+                coord_profile=coord_profile,
+                rsi_engine=rsi_engine,
+                model_name=model_name,
+            )
             self.hub = hub
             self.last_target_device: str = "pc"
 
-        async def dispatch(self, name: str, raw_args: Optional[dict[str, Any]], epoch: Optional[int] = None) -> dict[str, Any]:
+        async def dispatch(
+            self,
+            name: str,
+            raw_args: Optional[dict[str, Any]],
+            epoch: Optional[int] = None,
+            _from_skill: bool = False,
+            _already_norm1000: bool = False,
+        ) -> dict[str, Any]:
             act_epoch = self.actor.guard.current_epoch if epoch is None else epoch
             aborted, why = self.actor.guard.should_abort(act_epoch)
             if aborted:
@@ -1405,7 +1421,7 @@ def _build_multi_device_dispatcher_cls() -> Any:
             summary_arg = str(args.get("target") or args.get("text") or args.get("url") or args.get("app") or args.get("button") or "")[:42]
 
             if target_dev == "pc":
-                res = await super().dispatch(name, args, act_epoch)
+                res = await super().dispatch(name, args, act_epoch, _from_skill=_from_skill, _already_norm1000=_already_norm1000)
                 res["device"] = "pc"
                 self.hub.record_feed("act", "🖥️ PC", f"{name}({summary_arg})")
                 return res

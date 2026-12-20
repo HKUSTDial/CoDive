@@ -143,6 +143,9 @@ class SkydiveCommandBar(QWidget):
         on_toggle_mesh: Optional[Callable[[], None]] = None,
         on_toggle_bg_mode: Optional[Callable[[bool], None]] = None,
         on_toggle_popup: Optional[Callable[[], None]] = None,
+        on_toggle_rsi: Optional[Callable[[bool], None]] = None,
+        rsi_active: bool = True,
+        rsi_skills_count: int = 0,
         background_mode: bool = True,
         exclude_from_capture: bool = True,
         mic_active: bool = False,
@@ -159,6 +162,11 @@ class SkydiveCommandBar(QWidget):
         self._on_toggle_mesh = on_toggle_mesh
         self._on_toggle_bg_mode = on_toggle_bg_mode
         self._on_toggle_popup = on_toggle_popup
+        self._on_toggle_rsi = on_toggle_rsi
+        self._rsi_active = bool(rsi_active)
+        self._rsi_skills_count = int(rsi_skills_count)
+        self._rsi_policies_count = 0
+        self._rsi_affordances_count = 0
         self._bg_mode = bool(background_mode)
         self._bg_busy = False
         self._mic_active = mic_active
@@ -183,7 +191,7 @@ class SkydiveCommandBar(QWidget):
 
         self._w_compact = min(430, max(340, monitor_geo.width() - 80))
         self._w_focused = min(620, max(460, monitor_geo.width() - 60))
-        self._w_drawer = min(850 if on_toggle_mesh else 790, max(620, monitor_geo.width() - 40))
+        self._w_drawer = min(915 if on_toggle_mesh else 855, max(660, monitor_geo.width() - 40))
         self._bar_h = 60
 
         self._anchor_cx = monitor_geo.x() + monitor_geo.width() // 2
@@ -281,6 +289,12 @@ class SkydiveCommandBar(QWidget):
         self.imitate_btn.clicked.connect(self._click_imitate)
         d_lay.addWidget(self.imitate_btn)
 
+        self.rsi_btn = QPushButton("✦ 进化")
+        self.rsi_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.rsi_btn.setFixedHeight(24)
+        self.rsi_btn.clicked.connect(self._click_rsi)
+        d_lay.addWidget(self.rsi_btn)
+
         self.mesh_btn = QPushButton("多端")
         self.mesh_btn.setToolTip("打开设备协同面板 (Android ↔ PC)")
         self.mesh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -336,6 +350,7 @@ class SkydiveCommandBar(QWidget):
         self._refresh_mode_ui()
         self._refresh_imitate_ui()
         self._refresh_bg_ui()
+        self._refresh_rsi_ui()
         self._init_media_player()
 
         self._fg_timer = QTimer(self)
@@ -660,6 +675,44 @@ class SkydiveCommandBar(QWidget):
             self.mesh_btn.setStyleSheet(
                 self._pill_css("rgba(255, 255, 255, 13)", "#AEAEB2", "rgba(255, 255, 255, 18)")
             )
+
+    def _refresh_rsi_ui(self) -> None:
+        if self._rsi_active:
+            lbl = f"✦ 进化·{self._rsi_skills_count}" if self._rsi_skills_count > 0 else "✦ 进化"
+            self.rsi_btn.setText(lbl)
+            self.rsi_btn.setToolTip(
+                f"RSI 递归自进化已开启（已习得 {self._rsi_skills_count} 项技能 · "
+                f"{self._rsi_policies_count} 条策略 · {self._rsi_affordances_count} 个热区）— 点击可暂停"
+            )
+            self.rsi_btn.setStyleSheet(
+                self._pill_css("rgba(191, 90, 242, 38)", "#DA8FFF", "rgba(191, 90, 242, 110)")
+            )
+        else:
+            self.rsi_btn.setText("进化")
+            self.rsi_btn.setToolTip("RSI 递归自进化已暂停 — 点击开启在线校准与技能蒸馏")
+            self.rsi_btn.setStyleSheet(
+                self._pill_css("rgba(255, 255, 255, 10)", "#636366", "rgba(255, 255, 255, 15)")
+            )
+
+    def _click_rsi(self) -> None:
+        self._rsi_active = not self._rsi_active
+        self._refresh_rsi_ui()
+        self._restore_external_focus()
+        if self._on_toggle_rsi is not None:
+            self._on_toggle_rsi(self._rsi_active)
+        else:
+            self._on_submit("/rsi on" if self._rsi_active else "/rsi off")
+
+    def update_rsi_badge(self, payload: dict) -> None:
+        if "enabled" in payload:
+            self._rsi_active = bool(payload["enabled"])
+        if "skills_count" in payload:
+            self._rsi_skills_count = int(payload["skills_count"])
+        if "policies_count" in payload:
+            self._rsi_policies_count = int(payload["policies_count"])
+        if "affordances_count" in payload:
+            self._rsi_affordances_count = int(payload["affordances_count"])
+        self._refresh_rsi_ui()
 
     def show_voice_status(self, status_text: str, speaking_now: bool = False) -> None:
         self._refresh_mic_ui(listening_speech=speaking_now)
@@ -1377,6 +1430,8 @@ class SkydiveOverlay(QWidget):
             self.command_bar.show_voice_status(str(p.get("text", "")), bool(p.get("speaking", False)))
         elif ev.kind == "mesh_badge" and self.command_bar is not None:
             self.command_bar.update_mesh_badge(int(p.get("count", 0)), bool(p.get("phone_online", False)))
+        elif ev.kind == "rsi_badge" and self.command_bar is not None:
+            self.command_bar.update_rsi_badge(p)
         elif ev.kind == "bg_mode_changed":
             enabled = bool(p.get("enabled", True))
             self._bg_mode_active = enabled
