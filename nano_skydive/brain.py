@@ -836,6 +836,41 @@ class OpenAICompatBrain:
             if self.mesh_hub is not None:
                 await self.mesh_hub.stop()
 
+    async def _wait_for_human_mouse_idle(
+        self, task_epoch: int, pre_window_sec: float = 0.0
+    ) -> tuple[bool, bool]:
+        """Yield cursor permission while human moves/clicks/scrolls; auto-resume once idle for `human_yield_sec` (~2s)."""
+        if pre_window_sec > 0.0:
+            t_pre = time.monotonic() + pre_window_sec
+            while time.monotonic() < t_pre:
+                if self.guard.should_abort_task(task_epoch)[0]:
+                    return False, False
+                if self.guard.human_active_remaining() > 0.0:
+                    break
+                await asyncio.sleep(0.08)
+
+        human_intervened = False
+        last_ui_ts = 0.0
+        while True:
+            if self.guard.should_abort_task(task_epoch)[0]:
+                return False, human_intervened
+            rem = self.guard.human_active_remaining()
+            if rem <= 0.0:
+                break
+            human_intervened = True
+            now = time.monotonic()
+            if (now - last_ui_ts) >= 0.25:
+                last_ui_ts = now
+                msg = f"🤝 你正在操作鼠标 · 停手 {rem:.1f}s 后自动继续"
+                self.guard.set_state(AgentState.GUIDING, msg)
+                self.emit_overlay(OverlayEvent("state", {"state": AgentState.GUIDING, "reason": msg}))
+            await asyncio.sleep(min(0.10, max(0.04, rem)))
+
+        if human_intervened:
+            self.guard.set_state(AgentState.WATCHING, "停手 2s · AI 自动继续")
+            self.emit_overlay(OverlayEvent("toast", {"text": "🤝 已检测到你停手，AI 自动根据最新画面继续…", "duration": 2.2}))
+        return True, human_intervened
+
     async def _wait_for_ui_settle(
         self, epoch: int, min_sec: float = 0.40, max_sec: float = 1.45, target_device: str = "pc"
     ) -> None:
@@ -894,7 +929,7 @@ class OpenAICompatBrain:
         demo_map_jpeg: Optional[bytes] = None,
         force_collab_stage: bool = False,
     ) -> None:
-        epoch = self.guard.current_epoch
+        task_epoch = self.guard.current_task_epoch
         self.last_trace = []
         if not self._unfinished_goal:
             self._unfinished_goal = raw_goal or task
@@ -929,8 +964,24 @@ class OpenAICompatBrain:
         async with httpx.AsyncClient(timeout=60.0) as client:
             try:
                 for step in range(max(1, self.config.max_steps)):
-                    if stop_event.is_set() or self.guard.should_abort(epoch)[0]:
+                    if stop_event.is_set() or self.guard.should_abort_task(task_epoch)[0]:
                         return
+                    ok_idle, human_intervened = await self._wait_for_human_mouse_idle(task_epoch)
+                    if not ok_idle or stop_event.is_set() or self.guard.should_abort_task(task_epoch)[0]:
+                        return
+                    epoch = self.guard.current_epoch
+                    partner_clicks = self._collect_partner_clicks_norm() if step > 0 else []
+                    was_yielded = any(
+                        al.get("result", {}).get("status") == "yielded_to_human" for al in last_action_logs
+                    )
+                    human_note = ""
+                    if human_intervened or partner_clicks or was_yielded:
+                        c_info = f" and clicked/tapped at normalized coords {partner_clicks}" if partner_clicks else ""
+                        human_note = (
+                            f"\n🤝 LIVE HUMAN INTERVENTION: The human partner briefly operated the mouse{c_info}, "
+                            f"then paused for {self.guard.human_yield_sec:.1f}s so you can continue. "
+                            "Inspect the fresh screenshot carefully, respect whatever item/state they selected, and continue the remaining work!"
+                        )
                     has_phone = bool(self.mesh_hub is not None and self.mesh_hub.has_device("phone"))
                     messages[0]["content"] = build_system_prompt(effective_mode, streaming_protocol=use_stream_act, multi_device=has_phone)
                     for m in messages:
@@ -990,13 +1041,13 @@ class OpenAICompatBrain:
                         fb = json.dumps(last_action_logs, ensure_ascii=False)
                         prompt = (
                             f"Original user goal: {task}\n"
-                            f"Previous step execution results: {fb}{stagnation_note}\n"
+                            f"Previous step execution results: {fb}{stagnation_note}{human_note}\n"
                             "Inspect the updated screenshot(s) carefully. If a click missed or the target window/app just opened, "
                             "emit the next ACT: steps needed to finish the goal. Emit DONE: <summary> ONLY when the entire goal is visibly accomplished."
                         )
                     else:
                         prompt = (
-                            f"Original user goal: {task}\n"
+                            f"Original user goal: {task}{human_note}\n"
                             "No action or DONE: was emitted on the last turn. Inspect the screen now: "
                             "if the entire goal is visibly finished, reply with DONE: <summary>; otherwise emit the next ACT: line."
                         )
@@ -1036,25 +1087,16 @@ class OpenAICompatBrain:
                             if is_teach_mode:
                                 self.emit_overlay(OverlayEvent("clear", {}))
                             return
-                        if is_collab_mode:
-                            # Stage-by-stage Co-Pilot Handoff: yield mouse 100% back to the human after 1 stage!
-                            settle_dev = getattr(self.dispatcher, "last_target_device", "pc")
-                            if action_logs:
-                                await self._wait_for_ui_settle(epoch, min_sec=0.35, max_sec=1.1, target_device=settle_dev)
-                            yielded_mid = any(al.get("result", {}).get("status") == "yielded_to_human" for al in action_logs)
-                            say_lines = [e["text"] for e in self.last_trace if e.get("kind") == "say"]
-                            handoff_msg = (
-                                "检测到你正在移动鼠标，AI 已主动停手避让！"
-                                if yielded_mid
-                                else (say_lines[-1] if say_lines else "本步操作已完成，现在交给你浏览或点选。")
+                        saw_explicit_checkpoint = any(al["tool"] == "checkpoint_user" for al in action_logs)
+                        if saw_explicit_checkpoint:
+                            cp_lbl = next(
+                                (str(al.get("args", {}).get("label", "")) for al in reversed(action_logs) if al["tool"] == "checkpoint_user"),
+                                "请完成此关键确认后点击继续。",
                             )
-                            self.guard.drain_human_clicks()  # Start fresh click tracking during human's turn
-                            if self.mesh_hub is not None:
-                                self.mesh_hub.drain_remote_partner_clicks()
-                            self.guard.set_state(AgentState.GUIDING, "协作交棒：鼠标归你")
+                            self.guard.set_state(AgentState.GUIDING, "等待人工关键确认")
                             self.emit_overlay(OverlayEvent("collab_handoff", {
-                                "title": "🤝 协作交棒 · 鼠标完全归你",
-                                "text": handoff_msg,
+                                "title": "🤝 关键节点请确认",
+                                "text": cp_lbl,
                             }))
                             return
                         if is_teach_mode and action_logs:
@@ -1084,6 +1126,12 @@ class OpenAICompatBrain:
                             idle_streak = 0
                             settle_dev = getattr(self.dispatcher, "last_target_device", "pc")
                             await self._wait_for_ui_settle(epoch, target_device=settle_dev)
+                            if is_collab_mode:
+                                # Proactive zero-confirm pacing: give human a comfortable window to touch mouse;
+                                # if they move mouse, yields 2s automatically; if not, continues seamlessly!
+                                ok_c, _ = await self._wait_for_human_mouse_idle(task_epoch, pre_window_sec=0.65)
+                                if not ok_c:
+                                    return
                     else:
                         resp = await client.post(
                             f"{base_url}/chat/completions",

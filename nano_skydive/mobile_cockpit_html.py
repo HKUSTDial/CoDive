@@ -229,14 +229,25 @@ def render_mobile_cockpit_html(default_token: str = "", host_label: str = "Windo
     </div>
 
     <div id="phoneSetup" class="phone-setup">
-      <h3>📱 接入安卓手机系统画面 (USB / 无线 ADB)</h3>
-      <p>当前你已作为<b>安卓无线指挥官 & 触控板</b>接入，可随时语音/打字指挥 Dive 或切回【🖥️ 电脑桌面】触控操作 PC。<br/>
-      若要让 Dive <b>跨 App 自由操控你的安卓手机屏幕</b>，请插上 USB 线，或在下方填入安卓「无线调试 IP:端口」一键连接：</p>
+      <h3>📱 接入安卓系统级无线控屏 (Android 11–16 无线调试)</h3>
+      <p>当前你已连入<b>手机语音 & 触控驾驶舱</b>（可切回【🖥️ 电脑桌面】直接触控电脑）。<br/>
+      若要让 Dive 跨 App 操控你的安卓手机：打开手机<b>【设置 → 开发者选项 → 无线调试】</b>：</p>
+      <div style="font-size:11.5px;color:#7dd3fc;font-weight:700;">① 首次无线配对（点手机「使用配对码配对设备」弹窗）：</div>
       <div class="row-inline">
-        <input id="adbHostInp" class="inp" placeholder="例如 192.168.0.108:5555"/>
-        <button id="adbConnBtn" class="btn-primary">连接手机</button>
+        <input id="adbPairHostInp" class="inp" placeholder="配对 IP:端口 (如 192.168.0.103:37xxx)"/>
+        <input id="adbPairCodeInp" class="inp" style="max-width:98px;" placeholder="6位配对码"/>
+        <button id="adbPairBtn" class="btn-primary">🔗 配对</button>
       </div>
-      <div id="adbMsg" style="font-size:12px;color:#38bdf8;"></div>
+      <div style="font-size:11.5px;color:#34d399;font-weight:700;">② 无线连接（填手机「无线调试主界面」显示的 IP:端口）：</div>
+      <div class="row-inline">
+        <input id="adbHostInp" class="inp" placeholder="连接 IP:端口 (如 192.168.0.103:41xxx)"/>
+        <button id="adbConnBtn" class="btn-primary">⚡ 连接</button>
+      </div>
+      <div class="row-inline">
+        <button id="adbUsbBtn" class="qbtn" style="flex:1;">🔌 USB一键转无线</button>
+        <button id="adbDiagBtn" class="qbtn" style="flex:1;">🩺 网络与配对自检</button>
+      </div>
+      <div id="adbMsg" style="font-size:12px;color:#38bdf8;line-height:1.4;"></div>
     </div>
 
     <div id="vaultPane" class="vault-pane">
@@ -290,7 +301,7 @@ def render_mobile_cockpit_html(default_token: str = "", host_label: str = "Windo
 (() => {
   const DEFAULT_TOKEN = __DEFAULT_TOKEN__;
   const params = new URLSearchParams(location.search);
-  const token = params.get("token") || localStorage.getItem("skydive_sdp_token") || DEFAULT_TOKEN || "";
+  const token = params.get("token") || DEFAULT_TOKEN || localStorage.getItem("skydive_sdp_token") || "";
   if (token) localStorage.setItem("skydive_sdp_token", token);
 
   const canvas = document.getElementById("screenCanvas");
@@ -537,12 +548,30 @@ def render_mobile_cockpit_html(default_token: str = "", host_label: str = "Windo
     if (!mobileTts && window.speechSynthesis) window.speechSynthesis.cancel();
   });
 
-  // Wireless ADB quick connect
+  // Wireless ADB pair / connect / USB bridge / diagnostics
+  document.getElementById("adbPairBtn").addEventListener("click", () => {
+    const hp = document.getElementById("adbPairHostInp").value.trim();
+    const code = document.getElementById("adbPairCodeInp").value.trim();
+    if (!hp || !code) {
+      document.getElementById("adbMsg").textContent = "请同时填入手机配对弹窗里的【IP:配对端口】与【6位配对码】";
+      return;
+    }
+    document.getElementById("adbMsg").textContent = "正在与安卓手机无线配对…";
+    sendJson({ type: "ADB_PAIR", host_port: hp, code });
+  });
   document.getElementById("adbConnBtn").addEventListener("click", () => {
     const hp = document.getElementById("adbHostInp").value.trim();
     if (!hp) return;
     document.getElementById("adbMsg").textContent = "正在连接无线 ADB…";
     sendJson({ type: "ADB_CONNECT", host_port: hp });
+  });
+  document.getElementById("adbUsbBtn").addEventListener("click", () => {
+    document.getElementById("adbMsg").textContent = "正在将 USB 手机切换至 5555 无线模式…";
+    sendJson({ type: "ADB_USB_TO_WIFI" });
+  });
+  document.getElementById("adbDiagBtn").addEventListener("click", () => {
+    document.getElementById("adbMsg").textContent = "正在执行同 Wi-Fi / 路由隔离 / ADB 自检…";
+    sendJson({ type: "ADB_DIAGNOSE", target_ip: document.getElementById("adbHostInp").value.trim() });
   });
 
   // Shared Context Vault send
@@ -622,6 +651,12 @@ def render_mobile_cockpit_html(default_token: str = "", host_label: str = "Windo
     document.getElementById("phoneTabBtn").textContent = phoneOnline ? `📱 ${ph.label || "安卓已连"}` : "📱 安卓手机";
     if (activeTab === "phone") {
       phoneSetup.style.display = phoneOnline ? "none" : "flex";
+    }
+    if (msg.detected_phone_ip) {
+      const pInp = document.getElementById("adbPairHostInp");
+      const cInp = document.getElementById("adbHostInp");
+      if (pInp && !pInp.value) pInp.value = msg.detected_phone_ip + ":";
+      if (cInp && !cInp.value) cInp.value = msg.detected_phone_ip + ":";
     }
 
     const vault = msg.vault || [];
@@ -726,6 +761,13 @@ def render_mobile_cockpit_html(default_token: str = "", host_label: str = "Windo
         }
       } else if (msg.type === "ADB_RESULT") {
         document.getElementById("adbMsg").textContent = msg.message || "";
+        if (msg.paired && !msg.connected && msg.phone_ip) {
+          const cInp = document.getElementById("adbHostInp");
+          if (cInp && (!cInp.value || cInp.value.endsWith(":"))) {
+            cInp.value = msg.phone_ip + ":";
+            cInp.focus();
+          }
+        }
       }
     };
     ws.onclose = (ev) => {

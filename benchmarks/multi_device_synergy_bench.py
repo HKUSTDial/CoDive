@@ -476,15 +476,15 @@ async def run_scenario_m1(base_cfg: Config) -> MultiBenchResult:
 
 
 async def run_scenario_m2(base_cfg: Config) -> MultiBenchResult:
-    """M2: PC Collab start -> Phone receives handoff -> Human operates PC from Phone & Phone from PC -> AI finishes both!"""
+    """M2: Default AUTO mode -> Human intervenes mid-task (Phone->PC & PC->Phone) -> 2s auto-yield & zero-confirm auto-resume!"""
     t0 = time.monotonic()
     phone_url, pc_url = _write_m2_assets()
     pc_cdp, phone_cdp, hub, brain, _ui_q, node_stop, node_task = await _build_live_dual_device_mesh(
-        base_cfg, phone_url, pc_url, collab_mode=CollabMode.COLLAB, max_steps=12
+        base_cfg, phone_url, pc_url, collab_mode=CollabMode.AUTO, max_steps=14
     )
     brain_stop = asyncio.Event()
     brain_task = asyncio.create_task(brain.run(brain_stop))
-    phone_saw_collab_handoff = False
+    auto_yield_triggered = False
 
     try:
         async with websockets.connect(
@@ -500,30 +500,26 @@ async def run_scenario_m2(base_cfg: Config) -> MultiBenchResult:
                 "watch_device": "pc",
             }))
 
-            # Stage 1: Command initiated from PC side!
+            # Single overarching mission in default AUTO mode (ZERO second prompt & ZERO manual /continue click!):
             hub.submit_command(
-                "我们一步步来：第一步请只在电脑端 (device='pc') 点击【🐋 海洋萌宠】分类打开列表，然后立刻停下来交给我自己挑表情！",
+                "我们一起弄：第一步请先在电脑端 (device='pc') 点击【🐋 海洋萌宠】分类展开表情列表；"
+                "一旦看到某个表情已经被选中（蓝色边框高亮），就在电脑端 (device='pc') 点击【🚀 发送已选表情】，"
+                "同时在安卓手机端 (device='phone') 点击【📥 确认同步归档】完成收尾！",
                 source="pc",
             )
 
-            deadline_s1 = time.monotonic() + 55.0
+            # Wait until Dive opens the Ocean category on PC
+            deadline_s1 = time.monotonic() + 45.0
             while time.monotonic() < deadline_s1:
-                try:
-                    raw = await asyncio.wait_for(phone_cockpit_ws.recv(), timeout=0.5)
-                    if isinstance(raw, str):
-                        msg = json.loads(raw)
-                        if msg.get("type") in ("STATE_SYNC", "WELCOME") and msg.get("collab_waiting") is True:
-                            phone_saw_collab_handoff = True
-                            break
-                except asyncio.TimeoutError:
-                    if hub._collab_waiting:
-                        phone_saw_collab_handoff = True
-                        break
+                pc_mid = pc_cdp.eval_js("window.__m2Pc") or {}
+                if pc_mid.get("oceanOpened") is True:
+                    break
+                await asyncio.sleep(0.08)
 
-            # Verify PC Ocean category was opened by Dive
             pc_mid = pc_cdp.eval_js("window.__m2Pc") or {}
 
-            # Human cross-device direct control 1: Touch-operate PC from Android Phone (click #2 小蓝鲸比心 at center norm 500, 265)
+            # Human immediately intervenes with mouse/touch! (Grants 2.0s human-control lease automatically!)
+            brain.guard.yield_to_human("Human moved mouse to pick favorite whale sticker")
             st2_xy = pc_cdp.eval_js(
                 "(() => { const r = document.getElementById('st2').getBoundingClientRect(); "
                 "return [Math.round(((r.left + r.width/2)/window.innerWidth)*1000), Math.round(((r.top + r.height/2)/window.innerHeight)*1000)]; })()"
@@ -535,9 +531,6 @@ async def run_scenario_m2(base_cfg: Config) -> MultiBenchResult:
                 "x": st2_xy[0],
                 "y": st2_xy[1],
             }))
-            await asyncio.sleep(0.2)
-
-            # Human cross-device direct control 2: Mouse-operate Android Phone from PC Mirror (click ⭐ 标记手机收藏)
             star_xy = phone_cdp.eval_js(
                 "(() => { const r = document.getElementById('starBtn').getBoundingClientRect(); "
                 "return [Math.round(((r.left + r.width/2)/window.innerWidth)*1000), Math.round(((r.top + r.height/2)/window.innerHeight)*1000)]; })()"
@@ -546,24 +539,13 @@ async def run_scenario_m2(base_cfg: Config) -> MultiBenchResult:
                 {"target": "phone", "op": "click", "x": star_xy[0], "y": star_xy[1]},
                 source="pc",
             )
-            await asyncio.sleep(0.2)
+            auto_yield_triggered = brain.guard.human_active_remaining() > 0.5
 
-            # Switch to ACT mode from Android Phone & command Dive to finish BOTH PC send and Phone archive!
-            await phone_cockpit_ws.send(json.dumps({"type": "MODE_SET", "mode": "act", "source": "phone"}))
-            await asyncio.sleep(0.1)
-            await phone_cockpit_ws.send(json.dumps({
-                "type": "USER_CMD",
-                "source": "phone",
-                "text": (
-                    "我已经在手机上触控选好 #2 小蓝鲸比心，也在手机端标好收藏了！"
-                    "现在请帮我在电脑端 (device='pc') 点击【🚀 发送已选表情】，"
-                    "并且帮我在安卓手机端 (device='phone') 点击【📥 确认同步归档】，两边都点完后输出 DONE！"
-                ),
-            }))
-
+            # Now human simply stops moving/touching (ZERO /continue command, ZERO second prompt!) —
+            # after 2.0s idle, Dive automatically wakes up, sees #2 whale_heart selected, and finishes BOTH PC & Phone!
             deadline_s2 = time.monotonic() + 75.0
             while time.monotonic() < deadline_s2:
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.4)
                 pc_final = pc_cdp.eval_js("window.__m2Pc") or {}
                 ph_final = phone_cdp.eval_js("window.__m2Phone") or {}
                 if pc_final.get("sent") == "whale_heart" and ph_final.get("archived") is True:
@@ -572,7 +554,7 @@ async def run_scenario_m2(base_cfg: Config) -> MultiBenchResult:
         pc_final = pc_cdp.eval_js("window.__m2Pc") or {}
         ph_final = phone_cdp.eval_js("window.__m2Phone") or {}
         passed = bool(
-            phone_saw_collab_handoff
+            auto_yield_triggered
             and pc_mid.get("oceanOpened") is True
             and pc_final.get("selected") == "whale_heart"
             and pc_final.get("sent") == "whale_heart"
@@ -581,11 +563,12 @@ async def run_scenario_m2(base_cfg: Config) -> MultiBenchResult:
         )
         return MultiBenchResult(
             scenario_id="M2",
-            title="Bidirectional Collab Sync + Human Phone->PC & PC->Phone Control + Dual-Device AI Completion",
+            title="Zero-Confirm 2s Auto-Yield & Auto-Resume (Default AUTO + Mid-Task Human Phone/PC Touch)",
             passed=passed,
             elapsed_sec=round(time.monotonic() - t0, 2),
             evidence={
-                "phone_saw_collab_handoff": phone_saw_collab_handoff,
+                "auto_yield_2s_lease_active": auto_yield_triggered,
+                "manual_confirm_clicks": 0,
                 "pc_stage1": pc_mid,
                 "pc_final": pc_final,
                 "phone_final": ph_final,

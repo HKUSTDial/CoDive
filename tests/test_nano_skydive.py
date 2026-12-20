@@ -950,45 +950,92 @@ def test_collab_gentle_60px_mid_drag_yield_without_pause_deadlock() -> None:
 
 
 @pytest.mark.asyncio
-async def test_collab_turn_gated_whale_meme_step_by_step_handoff() -> None:
-    """Verify '一步步来' auto-promotes to COLLAB, runs ONLY 1 stage, hands off mouse, and tracks user clicks."""
+async def test_proactive_human_mouse_2s_auto_yield_and_auto_resume() -> None:
+    """Verify default AUTO & COLLAB automatically yield when human moves/clicks mouse and auto-resume after idle window without manual confirm!"""
     from nano_skydive.brain import OpenAICompatBrain, infer_effective_collab_mode
 
     assert infer_effective_collab_mode("帮我搜个小鲸鱼的表情包，我想一步步来", CollabMode.AUTO) == CollabMode.COLLAB
 
     events: list[OverlayEvent] = []
     mapper = CoordinateMapper(MonitorRect(0, 0, 1000, 1000))
-    guard = SafetyGuard()
+    guard = SafetyGuard(human_yield_sec=0.35)
     guard.set_state(AgentState.WATCHING)
     actor = DesktopActor(mapper=mapper, guard=guard, emit_overlay=events.append, dry_run=True, collab_mode=CollabMode.AUTO)
-    cfg = Config(provider="openai_compat", openai_api_key="sk-dummy", voice_enabled=False, dry_run=True)
+    cfg = Config(provider="openai_compat", openai_api_key="sk-dummy", voice_enabled=False, dry_run=True, human_yield_sec=0.35)
     disp = ToolDispatcher(actor=actor, grounder=VisualGrounder(cfg, ScreenStreamer()), emit_overlay=events.append)
     brain = OpenAICompatBrain(cfg, ScreenStreamer(), disp, guard, events.append)
 
+    step_prompts: list[str] = []
     call_count = [0]
 
     async def fake_sse_step(client, base_url, headers, messages, epoch, step_num=1, teach_coach=False):
         call_count[0] += 1
-        await disp.dispatch("open_url", {"url": "https://cn.bing.com/images/search?q=小鲸鱼+表情包"}, epoch)
-        entry = {"kind": "say", "ts": time.monotonic(), "text": "已打开小鲸鱼表情包搜索页，请自由点选喜欢的图片！"}
-        brain.last_trace.append(entry)
-        return ([{"tool": "open_url", "args": {}, "target": "bing", "result": {"status": "ok"}}], "SAY: 已打开", False)
+        user_msg = messages[-1]["content"][0]["text"]
+        step_prompts.append(user_msg)
+        if call_count[0] == 1:
+            await disp.dispatch("open_url", {"url": "https://cn.bing.com/images/search?q=小鲸鱼+表情包"}, epoch)
+            # Simulate human moving mouse & clicking their favorite whale sticker at (620, 440) right after Stage 1!
+            with guard._lock:
+                guard._ai_grace_until = 0.0
+                guard._last_raw_pos = (500.0, 400.0)
+            guard._on_mouse_move(620.0, 440.0)
+            guard._on_mouse_click(620.0, 440.0, None, pressed=False)
+            return ([{"tool": "open_url", "args": {}, "target": "bing", "result": {"status": "ok"}}], "SAY: 已打开搜索页", False)
+        # Stage 2 auto-resumes WITHOUT needing /continue after human stops moving for 0.35s!
+        return ([], "DONE: 已根据你刚点击的小鲸鱼完成下载！", True)
 
     brain._stream_sse_step = fake_sse_step  # type: ignore[method-assign]
+    t0 = time.monotonic()
     stop_ev = asyncio.Event()
     await brain.run_task("帮我搜个小鲸鱼的表情包，我想一步步来", "http://test", {}, stop_ev)
+    elapsed = time.monotonic() - t0
 
-    # MUST stop after Stage 1 (call_count == 1) instead of running runaway Stage 2..15!
-    assert call_count[0] == 1
-    assert any(e.kind == "collab_handoff" for e in events)
-    assert brain._collab_session_active is True
+    # Auto-resumed to Stage 2 after human stopped moving (no manual /continue click required!)
+    assert call_count[0] == 2
+    assert elapsed >= 0.32, "Must wait for the human mouse yield lease before auto-resuming!"
+    assert not any(e.kind == "collab_handoff" for e in events), "Must NOT block on manual collab_handoff!"
+    assert "LIVE HUMAN INTERVENTION" in step_prompts[1] and "620" in step_prompts[1]
 
-    # Simulate user freely clicking a cute whale meme at physical (620, 440) during handoff
-    guard._on_mouse_click(620, 440, None, pressed=False)
-    p_clicks = brain._collect_partner_clicks_norm()
-    assert len(p_clicks) == 1 and abs(p_clicks[0][0] - 620.6) < 1.5
-    merged = brain.compose_redirected_goal("我喜欢刚点的这只，再加个词搜戴墨镜的小鲸鱼", was_in_flight=False, partner_clicks=p_clicks)
-    assert "620" in merged and "戴墨镜的小鲸鱼" in merged
+
+def test_phantom_cursor_restores_before_typing_in_default_auto_mode() -> None:
+    """In default AUTO mode, type_text(x, y) clicks to focus and snaps cursor back BEFORE typing characters."""
+    events_log: list[str] = []
+
+    class FakeMouse:
+        def __init__(self) -> None:
+            self._pos = (910, 650)
+
+        @property
+        def position(self) -> tuple[int, int]:
+            return self._pos
+
+        @position.setter
+        def position(self, xy: tuple[int, int]) -> None:
+            self._pos = xy
+            events_log.append(f"move:{xy[0]},{xy[1]}")
+
+        def click(self, btn: Any, cnt: int = 1) -> None:
+            events_log.append("click")
+
+    mapper = CoordinateMapper(MonitorRect(0, 0, 1000, 1000))
+    guard = SafetyGuard()
+    guard.set_state(AgentState.WATCHING)
+    actor = DesktopActor(
+        mapper=mapper, guard=guard, emit_overlay=lambda _: None, dry_run=False, collab_mode=CollabMode.AUTO, phantom_cursor=True
+    )
+    actor._mouse = FakeMouse()  # type: ignore[assignment]
+
+    orig_plat = sys.platform
+    try:
+        sys.platform = "win32"
+        res = actor.execute("type_text", {"x": 300, "y": 200, "text": "OK"})
+    finally:
+        sys.platform = orig_plat
+
+    assert res["status"] == "ok"
+    assert actor._mouse.position == (910, 650)
+    # Cursor moved to target, clicked, and immediately snapped back to (910, 650)!
+    assert events_log[:3] == ["move:300,200", "click", "move:910,650"]
 
 
 

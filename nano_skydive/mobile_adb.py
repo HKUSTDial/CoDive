@@ -7,11 +7,16 @@ with full `VisualGrounder(crop_zoom)` precision, CJK clipboard input, natural ge
 from __future__ import annotations
 
 import base64
+import ctypes
 import io
 import math
 import os
+import re
+import secrets
 import shlex
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -29,6 +34,28 @@ from .protocol import AgentState, CollabMode, MonitorRect, OverlayEvent, ScreenF
 from .screen import NORM_SCALE, CoordinateMapper
 
 _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+_ARP_CACHE: dict[str, tuple[float, list[str]]] = {}
+
+
+def _decode_proc_bytes(raw: Optional[bytes]) -> str:
+    """Decode subprocess stdout/stderr safely on Chinese Windows (GBK/CP936) and UTF-8 systems."""
+    if not raw:
+        return ""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("gbk", errors="replace")
+
+
+def _run_cmd_text(cmd: list[str], timeout: float = 4.5) -> tuple[int, str]:
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        timeout=timeout,
+        creationflags=_CREATE_NO_WINDOW,
+    )
+    out = (_decode_proc_bytes(proc.stdout) + "\n" + _decode_proc_bytes(proc.stderr)).strip()
+    return proc.returncode, out
 
 ANDROID_APP_PACKAGES: dict[str, str] = {
     "wechat": "com.tencent.mm",
@@ -191,41 +218,585 @@ def list_adb_devices(adb_bin: Optional[str] = None) -> list[ADBDeviceInfo]:
     if not adb:
         return []
     try:
-        proc = subprocess.run(
-            [adb, "devices", "-l"],
-            capture_output=True,
-            text=True,
-            timeout=4.0,
-            creationflags=_CREATE_NO_WINDOW,
-        )
-        return parse_adb_devices_output(proc.stdout or "")
+        _rc, out = _run_cmd_text([adb, "devices", "-l"], timeout=4.0)
+        return parse_adb_devices_output(out)
     except Exception:
         return []
 
 
-def connect_wireless_adb(host_port: str, adb_bin: Optional[str] = None) -> tuple[bool, str]:
-    """Connect to an Android phone over Wi-Fi (`adb connect <ip>:<port>`)."""
+def purge_stale_adb_transports(
+    local_ips: Optional[set[str]] = None,
+    mesh_port: int = 8765,
+    adb_bin: Optional[str] = None,
+) -> list[str]:
+    """Disconnect offline or accidental self-loop (PC IP / mesh_port) TCP entries from ADB."""
     adb = adb_bin or find_adb_binary()
     if not adb:
-        return False, "ADB binary not found on PC."
-    target = host_port.strip()
-    if not target:
-        return False, "Empty host:port"
-    if ":" not in target:
-        target = f"{target}:5555"
+        return []
+    own_ips = {ip.strip() for ip in (local_ips or set()) if ip.strip()} | {"127.0.0.1", "localhost", "0.0.0.0"}
+    removed: list[str] = []
     try:
-        proc = subprocess.run(
-            [adb, "connect", target],
-            capture_output=True,
-            text=True,
-            timeout=6.0,
-            creationflags=_CREATE_NO_WINDOW,
+        _rc, out = _run_cmd_text([adb, "devices"], timeout=4.0)
+        for raw_line in out.splitlines():
+            parts = raw_line.strip().split()
+            if len(parts) < 2 or parts[0] == "List":
+                continue
+            serial, state = parts[0], parts[1]
+            if ":" not in serial:
+                continue
+            host, _, port_s = serial.rpartition(":")
+            is_self = (host in own_ips and port_s == str(mesh_port)) or (host in own_ips and state != "device")
+            if state == "offline" or is_self:
+                _run_cmd_text([adb, "disconnect", serial], timeout=3.0)
+                removed.append(serial)
+    except Exception:
+        pass
+    return removed
+
+
+def _is_self_endpoint(host: str, port: int, local_ip: str, mesh_port: int) -> bool:
+    h = host.strip().lower()
+    if h in ("127.0.0.1", "localhost", "0.0.0.0"):
+        return port == mesh_port or port != 5555
+    if local_ip and h == local_ip.strip().lower():
+        return True
+    return False
+
+
+def ping_lan_host(ip: str, timeout_ms: int = 1300) -> bool:
+    """Fast cross-platform ICMP ping check (2 probes to wake Android Wi-Fi power-save DTIM sleep)."""
+    clean = ip.strip()
+    if not clean or ":" in clean:
+        return False
+    cmd = (
+        ["ping", "-n", "2", "-w", str(timeout_ms), clean]
+        if sys.platform == "win32"
+        else ["ping", "-c", "2", "-W", "1", clean]
+    )
+    try:
+        rc, out = _run_cmd_text(cmd, timeout=4.0)
+        low = out.lower()
+        return "ttl=" in low or (rc == 0 and " bytes from " in low)
+    except Exception:
+        return False
+
+
+def list_lan_neighbor_ips(local_ip: str, cache_ttl: float = 15.0) -> list[str]:
+    """Inspect system ARP cache for active devices on the same /24 Wi-Fi subnet (GBK/UTF-8 safe, cached)."""
+    parts = local_ip.strip().split(".")
+    if len(parts) != 4 or parts[0] == "127":
+        return []
+    now = time.monotonic()
+    cached = _ARP_CACHE.get(local_ip)
+    if cached is not None and (now - cached[0]) < cache_ttl:
+        return list(cached[1])
+    prefix = ".".join(parts[:3]) + "."
+    peers: list[str] = []
+    try:
+        _rc, out = _run_cmd_text(["arp", "-a"], timeout=3.0)
+        for m in re.finditer(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", out):
+            ip = m.group(1)
+            if not ip.startswith(prefix) or ip == local_ip:
+                continue
+            last_octet = int(ip.split(".")[-1])
+            if last_octet in (0, 1, 255):
+                continue
+            if ip not in peers:
+                peers.append(ip)
+    except Exception:
+        pass
+    res = peers[:6]
+    _ARP_CACHE[local_ip] = (now, res)
+    return list(res)
+
+
+def _read_dns_name(buf: bytes, offset: int) -> tuple[str, int]:
+    labels: list[str] = []
+    cur = offset
+    jumped = False
+    next_off = offset
+    hops = 0
+    while cur < len(buf) and hops < 18:
+        hops += 1
+        length = buf[cur]
+        if length == 0:
+            if not jumped:
+                next_off = cur + 1
+            break
+        if (length & 0xC0) == 0xC0:
+            if cur + 1 >= len(buf):
+                break
+            ptr = ((length & 0x3F) << 8) | buf[cur + 1]
+            if not jumped:
+                next_off = cur + 2
+                jumped = True
+            cur = ptr
+            continue
+        end = cur + 1 + length
+        if end > len(buf):
+            break
+        labels.append(buf[cur + 1 : end].decode("utf-8", errors="ignore"))
+        cur = end
+        if not jumped:
+            next_off = cur
+    return ".".join(labels), next_off
+
+
+@dataclass(frozen=True)
+class DiscoveredADBService:
+    kind: str  # "pairing" | "connect"
+    instance: str
+    ip: str
+    port: int
+
+
+def parse_mdns_adb_packet(data: bytes, sender_ip: str) -> list[DiscoveredADBService]:
+    """Extract `_adb-tls-pairing._tcp` and `_adb-tls-connect._tcp` endpoints from raw mDNS UDP packets."""
+    if len(data) < 12:
+        return []
+    try:
+        _tid, _flags, qd, an, ns, ar = struct.unpack_from(">HHHHHH", data, 0)
+    except struct.error:
+        return []
+    off = 12
+    for _ in range(qd):
+        if off >= len(data):
+            return []
+        _, off = _read_dns_name(data, off)
+        off += 4
+    total_rr = an + ns + ar
+    a_records: dict[str, str] = {}
+    srv_records: list[tuple[str, int, str]] = []
+    for _ in range(total_rr):
+        if off + 10 > len(data):
+            break
+        rr_name, off = _read_dns_name(data, off)
+        if off + 10 > len(data):
+            break
+        rtype, _rclass, _ttl, rdlen = struct.unpack_from(">HHIH", data, off)
+        off += 10
+        rdata_end = off + rdlen
+        if rdata_end > len(data):
+            break
+        if rtype == 1 and rdlen == 4:  # A record
+            ip_s = socket.inet_ntoa(data[off:rdata_end])
+            a_records[rr_name.lower()] = ip_s
+        elif rtype == 33 and rdlen >= 7:  # SRV record
+            _prio, _weight, port = struct.unpack_from(">HHH", data, off)
+            target_host, _ = _read_dns_name(data, off + 6)
+            srv_records.append((rr_name, int(port), target_host.lower()))
+        off = rdata_end
+
+    found: list[DiscoveredADBService] = []
+    for rr_name, port, target_host in srv_records:
+        low = rr_name.lower()
+        if "_adb-tls-pairing._tcp" in low:
+            kind = "pairing"
+        elif "_adb-tls-connect._tcp" in low or "._adb._tcp" in low:
+            kind = "connect"
+        else:
+            continue
+        inst = rr_name.split(".")[0]
+        ip = a_records.get(target_host, "") or sender_ip
+        if ip and port > 0:
+            found.append(DiscoveredADBService(kind=kind, instance=inst, ip=ip, port=port))
+    return found
+
+
+def discover_adb_mdns_services(local_ip: str, timeout: float = 1.6) -> list[DiscoveredADBService]:
+    """Actively query mDNS directly on the physical Wi-Fi NIC (bypasses Clash TUN 224.0.0.0 metric hijack)."""
+    if not local_ip or local_ip.startswith("127."):
+        return []
+
+    def _build_query(qname: str) -> bytes:
+        hdr = struct.pack(">HHHHHH", 0, 0, 1, 0, 0, 0)
+        q = b"".join(bytes([len(p)]) + p.encode("utf-8") for p in qname.split(".")) + b"\x00"
+        return hdr + q + struct.pack(">HH", 12, 1)  # PTR IN
+
+    results: dict[tuple[str, str, int], DiscoveredADBService] = {}
+    sock: Optional[socket.socket] = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("0.0.0.0", 5353))
+            mreq = struct.pack("4s4s", socket.inet_aton("224.0.0.251"), socket.inet_aton(local_ip))
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+        except OSError:
+            sock.bind((local_ip, 0))
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local_ip))
+        sock.settimeout(0.35)
+
+        peers = list_lan_neighbor_ips(local_ip)
+        for svc in ("_adb-tls-connect._tcp.local", "_adb-tls-pairing._tcp.local"):
+            pkt = _build_query(svc)
+            try:
+                sock.sendto(pkt, ("224.0.0.251", 5353))
+            except OSError:
+                pass
+            for peer_ip in peers:
+                try:
+                    sock.sendto(pkt, (peer_ip, 5353))
+                except OSError:
+                    pass
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                data, addr = sock.recvfrom(4096)
+                if addr[0] == local_ip:
+                    continue
+                for svc_item in parse_mdns_adb_packet(data, addr[0]):
+                    results[(svc_item.kind, svc_item.ip, svc_item.port)] = svc_item
+            except socket.timeout:
+                continue
+    except Exception:
+        pass
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+    return list(results.values())
+
+
+def connect_wireless_adb(
+    host_port: str,
+    adb_bin: Optional[str] = None,
+    local_ip: str = "",
+    mesh_port: int = 8765,
+) -> tuple[bool, str]:
+    """Connect to an Android phone over Wi-Fi (`adb connect <ip>:<port>`) with smart diagnostics."""
+    adb = adb_bin or find_adb_binary()
+    if not adb:
+        return False, "未在电脑找到 adb.exe（请安装 Android Platform-Tools）。"
+    target = host_port.strip().replace("：", ":")
+    if not target:
+        return False, "请输入安卓手机【无线调试】主界面的 IP:端口（如 192.168.0.103:41235）。"
+    if ":" not in target:
+        # Try auto-discovering the connect port on this phone IP via mDNS before falling back to :5555!
+        if local_ip:
+            for s in discover_adb_mdns_services(local_ip, timeout=1.2):
+                if s.kind == "connect" and s.ip == target:
+                    target = f"{s.ip}:{s.port}"
+                    break
+        if ":" not in target:
+            target = f"{target}:5555"
+
+    host, _, port_s = target.rpartition(":")
+    try:
+        port_n = int(port_s)
+    except ValueError:
+        return False, f"端口号无效：{port_s!r}，格式应为 手机IP:端口。"
+
+    if _is_self_endpoint(host, port_n, local_ip, mesh_port):
+        purge_stale_adb_transports({local_ip} if local_ip else set(), mesh_port, adb)
+        return (
+            False,
+            f"⚠️ {target} 是当前这台电脑的地址！请查看安卓手机【设置 → 开发者选项 → 无线调试】页面显示的手机 IP:端口填入。",
         )
-        out = ((proc.stdout or "") + " " + (proc.stderr or "")).strip()
-        ok = "connected to" in out.lower() or "already connected" in out.lower()
-        return ok, out or ("Connected" if ok else "Connection failed")
+
+    purge_stale_adb_transports({local_ip} if local_ip else set(), mesh_port, adb)
+    try:
+        _rc, out = _run_cmd_text([adb, "connect", target], timeout=6.5)
+        ok = ("connected to" in out.lower() or "already connected" in out.lower()) and "cannot connect" not in out.lower() and "failed to connect" not in out.lower()
+        if ok:
+            return True, f"✅ 已无线连接安卓手机 ({target})！"
+
+        reachable = ping_lan_host(host)
+        if not reachable:
+            return (
+                False,
+                f"❌ 电脑无法访问手机 IP ({host})：请确认手机与电脑在同一 Wi-Fi；若校园网/办公网有【AP隔离】，请开手机热点连接！",
+            )
+        return (
+            False,
+            f"⚠️ 手机网络已通 ({host}) 但端口 {port_n} 拒绝连接：安卓 11+ 首次无线调试必须先在上方完成【6位配对码配对 / 无线调试扫码配对】，然后再填【无线调试主界面】显示的连接端口！",
+        )
     except Exception as exc:
-        return False, f"Wireless ADB connect error: {exc}"
+        return False, f"无线 ADB 连接异常: {exc}"
+
+
+def pair_wireless_adb(
+    host_port: str,
+    pairing_code: str,
+    local_ip: str = "",
+    mesh_port: int = 8765,
+    adb_bin: Optional[str] = None,
+) -> dict[str, Any]:
+    """Pair Android 11+ Wireless Debugging (`adb pair <ip>:<pair_port> <6_digit_code>`) and auto-connect!"""
+    adb = adb_bin or find_adb_binary()
+    if not adb:
+        return {"ok": False, "paired": False, "connected": False, "message": "电脑未找到 adb.exe。"}
+    target = host_port.strip().replace("：", ":")
+    code = re.sub(r"\s+", "", pairing_code.strip())
+    if ":" not in target or not code:
+        return {
+            "ok": False,
+            "paired": False,
+            "connected": False,
+            "message": "请在安卓手机点【无线调试 → 使用配对码配对设备】，同时填入弹窗里的【IP:配对端口】与【6位配对码】！",
+        }
+    host, _, port_s = target.rpartition(":")
+    try:
+        port_n = int(port_s)
+    except ValueError:
+        return {"ok": False, "paired": False, "connected": False, "message": f"配对端口无效：{port_s!r}"}
+
+    if _is_self_endpoint(host, port_n, local_ip, mesh_port):
+        return {
+            "ok": False,
+            "paired": False,
+            "connected": False,
+            "message": f"⚠️ {target} 是这台电脑的地址！请填手机【配对弹窗】里的手机 IP:配对端口。",
+        }
+
+    try:
+        _rc, out = _run_cmd_text([adb, "pair", target, code], timeout=10.0)
+        paired = "successfully paired" in out.lower()
+        if not paired:
+            reachable = ping_lan_host(host)
+            if not reachable:
+                msg = f"❌ 配对失败：无法访问手机 IP ({host})，请检查是否同一 Wi-Fi（若路由器开启 AP 隔离请改用手机热点）。"
+            else:
+                msg = f"❌ 配对未成功（{out or '请保持手机配对码弹窗打开不要关闭，核对配对端口与6位配对码'}）。"
+            return {"ok": False, "paired": False, "connected": False, "phone_ip": host, "message": msg}
+
+        # Pairing succeeded! Immediately probe mDNS for the phone's main Wireless Debugging connect port:
+        if local_ip:
+            for svc in discover_adb_mdns_services(local_ip, timeout=1.8):
+                if svc.kind == "connect" and svc.ip == host:
+                    conn_ok, conn_msg = connect_wireless_adb(f"{host}:{svc.port}", adb_bin=adb, local_ip=local_ip, mesh_port=mesh_port)
+                    if conn_ok:
+                        return {
+                            "ok": True,
+                            "paired": True,
+                            "connected": True,
+                            "phone_ip": host,
+                            "connect_target": f"{host}:{svc.port}",
+                            "message": f"🎉 配对并自动连接成功 ({host}:{svc.port})！",
+                        }
+        return {
+            "ok": True,
+            "paired": True,
+            "connected": False,
+            "phone_ip": host,
+            "message": f"✅ 配对成功！现在请看手机【无线调试】主界面的 IP:连接端口（{host}:xxxxx），填入下方连接框点【连接】即可（以后无需再配对）！",
+        }
+    except Exception as exc:
+        return {"ok": False, "paired": False, "connected": False, "message": f"无线配对异常: {exc}"}
+
+
+def enable_usb_to_wireless_adb(
+    adb_bin: Optional[str] = None,
+    local_ip: str = "",
+    mesh_port: int = 8765,
+) -> tuple[bool, str]:
+    """Switch a temporarily USB-plugged Android phone to TCP/IP 5555 wireless mode in 1 click."""
+    adb = adb_bin or find_adb_binary()
+    if not adb:
+        return False, "未找到 adb.exe。"
+    devs = [d for d in list_adb_devices(adb) if ":" not in d.serial]
+    if not devs:
+        return False, "未检测到 USB 数据线连接的安卓手机（请插线并允许 USB 调试，或使用上方免插线 6 位配对码）。"
+    usb_serial = devs[0].serial
+    phone_ip = ""
+    try:
+        for cmd in (
+            [adb, "-s", usb_serial, "shell", "ip", "-f", "inet", "addr", "show", "wlan0"],
+            [adb, "-s", usb_serial, "shell", "ip", "route"],
+        ):
+            _rc, txt = _run_cmd_text(cmd, timeout=4.0)
+            m = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)", txt) or re.search(r"src\s+(\d+\.\d+\.\d+\.\d+)", txt)
+            if m and not m.group(1).startswith("127."):
+                phone_ip = m.group(1)
+                break
+        _run_cmd_text([adb, "-s", usb_serial, "tcpip", "5555"], timeout=5.0)
+        time.sleep(1.1)
+        if phone_ip:
+            ok, msg = connect_wireless_adb(f"{phone_ip}:5555", adb_bin=adb, local_ip=local_ip, mesh_port=mesh_port)
+            if ok:
+                return True, f"🎉 已开启无线模式并连接 {phone_ip}:5555，现在可以拔掉 USB 数据线了！"
+            return False, f"已开启端口 5555，但连接 {phone_ip}:5555 失败：{msg}"
+        return True, "✅ 已开启手机 5555 无线端口，请在下方输入 手机Wi-Fi_IP:5555 连接。"
+    except Exception as exc:
+        return False, f"USB 转无线异常: {exc}"
+
+
+class WirelessADBQRPairer:
+    """Android 11+ Zero-Typing `WIFI:T:ADB;S:...;P:...;;` QR Pairing & Clash-Proof mDNS Auto-Connector."""
+
+    def __init__(
+        self,
+        local_ip: str,
+        mesh_port: int = 8765,
+        adb_bin: Optional[str] = None,
+        on_connected: Optional[Callable[[str, str], None]] = None,
+        on_status: Optional[Callable[[str], None]] = None,
+    ) -> None:
+        self.local_ip = local_ip
+        self.mesh_port = mesh_port
+        self.adb_bin = adb_bin or find_adb_binary()
+        self.on_connected = on_connected
+        self.on_status = on_status
+        self.service_name = f"skydive_{secrets.token_hex(3)}"
+        self.password = str(secrets.randbelow(900000) + 100000)
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._paired_ips: set[str] = set()
+        self._connected_targets: set[str] = set()
+
+    @property
+    def qr_payload(self) -> str:
+        """Exact QR string expected by Android `开发者选项 -> 无线调试 -> 使用二维码配对设备`."""
+        return f"WIFI:T:ADB;S:{self.service_name};P:{self.password};;"
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        if not self.adb_bin or not self.local_ip or self.local_ip.startswith("127."):
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._watch_loop, name="adb-wifi-qr-mdns", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _watch_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                services = discover_adb_mdns_services(self.local_ip, timeout=1.5)
+                for svc in services:
+                    if self._stop.is_set():
+                        return
+                    target = f"{svc.ip}:{svc.port}"
+                    if svc.kind == "pairing" and target not in self._paired_ips:
+                        # Match our QR service name or attempt pairing on newly announced pairing port
+                        if self.service_name in svc.instance or len(services) == 1:
+                            self._paired_ips.add(target)
+                            if self.on_status:
+                                self.on_status(f"📡 发现手机扫码配对请求 ({target})，正在自动配对…")
+                            res = pair_wireless_adb(
+                                target,
+                                self.password,
+                                local_ip=self.local_ip,
+                                mesh_port=self.mesh_port,
+                                adb_bin=self.adb_bin,
+                            )
+                            if res.get("connected") and self.on_connected:
+                                ct = str(res.get("connect_target", ""))
+                                self._connected_targets.add(ct)
+                                self.on_connected(ct, str(res.get("message", "")))
+                            elif self.on_status:
+                                self.on_status(str(res.get("message", "")))
+                    elif svc.kind == "connect" and target not in self._connected_targets:
+                        online_serials = {d.serial for d in list_adb_devices(self.adb_bin)}
+                        if target in online_serials:
+                            self._connected_targets.add(target)
+                            continue
+                        ok, msg = connect_wireless_adb(
+                            target,
+                            adb_bin=self.adb_bin,
+                            local_ip=self.local_ip,
+                            mesh_port=self.mesh_port,
+                        )
+                        self._connected_targets.add(target)
+                        if ok and self.on_connected:
+                            self.on_connected(target, msg)
+            except Exception:
+                pass
+            self._stop.wait(1.6)
+
+
+def ensure_windows_firewall_rule(port: int = 8765, interactive_uac: bool = False) -> tuple[bool, str]:
+    """Ensure Windows Defender Firewall allows inbound LAN TCP on `port` & UDP 5353 across Public/Private."""
+    if sys.platform != "win32":
+        return True, "Non-Windows platform (no netsh firewall rule required)."
+    rule_name = f"Nano-Skydive SDP Mesh ({port})"
+    check_rc, check_out = _run_cmd_text(
+        ["netsh", "advfirewall", "firewall", "show", "rule", f"name={rule_name}"],
+        timeout=4.0,
+    )
+    if check_rc == 0 and str(port) in check_out:
+        return True, f"防火墙规则已就绪 ({rule_name})。"
+
+    add_args = f'advfirewall firewall add rule name="{rule_name}" dir=in action=allow protocol=TCP localport={port} profile=any'
+    dir_rc, _ = _run_cmd_text(
+        ["netsh", "advfirewall", "firewall", "add", "rule", f"name={rule_name}", "dir=in", "action=allow", "protocol=TCP", f"localport={port}", "profile=any"],
+        timeout=4.0,
+    )
+    if dir_rc == 0:
+        return True, f"✅ 已自动放行 Windows 防火墙端口 TCP {port}。"
+
+    if interactive_uac:
+        try:
+            rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", "netsh", add_args, None, 0)
+            if int(rc) > 32:
+                return True, f"✅ 已请求管理员权限放行防火墙端口 TCP {port}（全部网络配置）。"
+        except Exception as exc:
+            return False, f"请求防火墙放行失败: {exc}"
+    return False, f"提示：若手机浏览器打不开 http://<电脑IP>:{port}，可点【🛡️ 放行防火墙】一键开启公用/专用网络入站权限。"
+
+
+def diagnose_wireless_environment(
+    local_ip: str,
+    mesh_port: int = 8765,
+    target_phone_ip: str = "",
+    adb_bin: Optional[str] = None,
+) -> dict[str, Any]:
+    """Run an all-in-one LAN, Wi-Fi neighbor, HTTP socket, Firewall, Clash-TUN, and ADB health check."""
+    adb = adb_bin or find_adb_binary()
+    purged = purge_stale_adb_transports({local_ip} if local_ip else set(), mesh_port, adb)
+    neighbors = list_lan_neighbor_ips(local_ip)
+    adb_devs = list_adb_devices(adb)
+    mdns_svcs = discover_adb_mdns_services(local_ip, timeout=1.0)
+
+    port_listening = False
+    try:
+        with socket.create_connection((local_ip or "127.0.0.1", mesh_port), timeout=1.0):
+            port_listening = True
+    except Exception:
+        port_listening = False
+
+    phone_clean = target_phone_ip.strip().split(":")[0] if target_phone_ip.strip() else (neighbors[0] if neighbors else "")
+    phone_ping_ok = ping_lan_host(phone_clean) if phone_clean else None
+
+    tips: list[str] = []
+    if local_ip.startswith("127."):
+        tips.append("❌ 未检测到电脑 Wi-Fi 局域网 IP，请先连接 Wi-Fi。")
+    else:
+        tips.append(f"✅ 电脑 Wi-Fi IP: {local_ip}:{mesh_port}（服务监听={'正常' if port_listening else '未就绪'}）")
+    if purged:
+        tips.append(f"🧹 已自动清理错误/离线 ADB 记录: {', '.join(purged)}")
+    if neighbors:
+        tips.append(f"📡 发现同 Wi-Fi 活跃设备 IP: {', '.join(neighbors)}")
+    if phone_clean and phone_ping_ok is True:
+        tips.append(f"✅ 电脑与 {phone_clean} 局域网互通正常（无路由器 AP 隔离）")
+    elif phone_clean and phone_ping_ok is False:
+        tips.append(f"⚠️ 无法 Ping 通 {phone_clean}：请确认同 Wi-Fi，若校园/公司路由有 AP 隔离请改开手机热点！")
+    if mdns_svcs:
+        s_desc = ", ".join(f"{s.kind}={s.ip}:{s.port}" for s in mdns_svcs)
+        tips.append(f"🔍 已嗅探到安卓无线调试广播: {s_desc}")
+    if adb_devs:
+        tips.append(f"📱 当前已连安卓 ADB 设备: {', '.join(d.serial for d in adb_devs)}")
+
+    return {
+        "local_ip": local_ip,
+        "mesh_port": mesh_port,
+        "port_listening": port_listening,
+        "neighbors": neighbors,
+        "phone_ip_tested": phone_clean,
+        "phone_ping_ok": phone_ping_ok,
+        "mdns_services": [
+            {"kind": s.kind, "ip": s.ip, "port": s.port, "instance": s.instance}
+            for s in mdns_svcs
+        ],
+        "adb_devices": [d.serial for d in adb_devs],
+        "summary": " | ".join(tips),
+        "tips": tips,
+    }
 
 
 def format_adb_ascii_text(text: str) -> str:
@@ -414,15 +985,7 @@ class ADBAndroidActor:
     def _shell(self, shell_cmd: str, timeout: float = 5.0) -> tuple[int, str]:
         if self._shell_runner is not None:
             return self._shell_runner(shell_cmd, timeout)
-        proc = subprocess.run(
-            [self.adb_bin, "-s", self.serial, "shell", shell_cmd],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            creationflags=_CREATE_NO_WINDOW,
-        )
-        out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()
-        return proc.returncode, out
+        return _run_cmd_text([self.adb_bin, "-s", self.serial, "shell", shell_cmd], timeout=timeout)
 
     def set_clipboard(self, text: str) -> bool:
         code, _ = self._shell(f"cmd clipboard set-text {shlex.quote(text)}")

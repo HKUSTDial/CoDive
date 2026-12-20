@@ -41,9 +41,15 @@ from .grounder import VisualGrounder
 from .mobile_adb import (
     ADBAndroidActor,
     ADBAndroidStreamer,
+    WirelessADBQRPairer,
     connect_wireless_adb,
+    diagnose_wireless_environment,
+    enable_usb_to_wireless_adb,
     find_adb_binary,
     list_adb_devices,
+    list_lan_neighbor_ips,
+    pair_wireless_adb,
+    purge_stale_adb_transports,
 )
 from .mobile_cockpit_html import build_pwa_manifest_json, render_mobile_cockpit_html
 from .protocol import AgentState, CollabMode, Config, MonitorRect, OverlayEvent, ScreenFrame
@@ -530,12 +536,20 @@ class SkydiveMeshHub:
         self._feed_seq: int = 0
         self._recent_feed: list[dict[str, Any]] = []
         self._remote_partner_clicks: dict[str, list[tuple[float, float]]] = {"pc": [], "phone": []}
+        self._last_mobile_client_ip: str = ""
+        self.adb_qr_pairer: Optional[WirelessADBQRPairer] = None
         self.on_phone_frame_Listeners: list[Callable[[bytes, int, int], None]] = []
         self.on_hub_state_listeners: list[Callable[[dict[str, Any]], None]] = []
 
     @property
     def pairing_url(self) -> str:
         return f"http://{self.lan_ip}:{self.port}/?token={self.token}"
+
+    @property
+    def adb_qr_payload(self) -> str:
+        if self.adb_qr_pairer is not None:
+            return self.adb_qr_pairer.qr_payload
+        return ""
 
     def pairing_qr_svg(self, module_px: int = 5) -> str:
         return encode_qr_svg(self.pairing_url, module_px=module_px)
@@ -634,10 +648,18 @@ class SkydiveMeshHub:
         else:
             devices.append({"id": "phone", "label": "Android Phone (Offline)", "kind": "none", "online": False})
 
+        hint_ip = self._last_mobile_client_ip
+        if not hint_ip:
+            peers = list_lan_neighbor_ips(self.lan_ip)
+            if peers:
+                hint_ip = peers[0]
+
         return {
             "v": SDP_VERSION,
             "type": "STATE_SYNC",
             "pairing_url": self.pairing_url,
+            "adb_qr_payload": self.adb_qr_payload,
+            "detected_phone_ip": hint_ip,
             "agent_state": self._agent_state.value,
             "status_reason": self._status_reason,
             "collab_mode": self.pc_actor.collab_mode.value,
@@ -742,7 +764,19 @@ class SkydiveMeshHub:
         if self._server.sockets:
             self.port = int(self._server.sockets[0].getsockname()[1])
         if self.auto_adb:
+            purge_stale_adb_transports({self.lan_ip}, self.port)
             self._try_discover_adb_once()
+            self.adb_qr_pairer = WirelessADBQRPairer(
+                local_ip=self.lan_ip,
+                mesh_port=self.port,
+                on_connected=lambda _serial, msg: (
+                    self._try_discover_adb_once(),
+                    self.record_feed("cmd", "📱 ADB", msg),
+                    self._raw_emit_overlay(OverlayEvent("toast", {"text": msg[:56], "duration": 4.5})),
+                ),
+                on_status=lambda msg: self.record_feed("cmd", "📡 配对", msg),
+            )
+            self.adb_qr_pairer.start()
         self._input_queues = {
             "pc": asyncio.Queue(),
             "phone": asyncio.Queue(),
@@ -757,6 +791,9 @@ class SkydiveMeshHub:
         print(f"[SDP/1.0 Mesh] Android & Multi-Device Cockpit live at: {self.pairing_url}")
 
     async def stop(self) -> None:
+        if self.adb_qr_pairer is not None:
+            self.adb_qr_pairer.stop()
+            self.adb_qr_pairer = None
         for t in self._bg_tasks:
             t.cancel()
         self._bg_tasks.clear()
@@ -827,7 +864,9 @@ class SkydiveMeshHub:
                     Headers([("Content-Type", "text/plain; charset=utf-8")]),
                     b"Invalid SDP/1.0 pairing token.",
                 )
-            html_bytes = render_mobile_cockpit_html(default_token=req_tok)
+            # Same-LAN direct browser visit (`http://<LAN_IP>:8765` with no ?token=): inject active token automatically!
+            embed_tok = req_tok or self.token
+            html_bytes = render_mobile_cockpit_html(default_token=embed_tok)
             return Response(
                 200,
                 "OK",
@@ -847,6 +886,14 @@ class SkydiveMeshHub:
         authed = bool(not self.token or (url_token and secrets.compare_digest(url_token, self.token)))
         client = _ConnectedClient(conn=conn, authenticated=authed)
         self._clients[conn] = client
+        try:
+            r_addr = getattr(conn, "remote_address", None)
+            if isinstance(r_addr, tuple) and len(r_addr) >= 1:
+                rip = str(r_addr[0])
+                if rip and not rip.startswith("127.") and rip != self.lan_ip:
+                    self._last_mobile_client_ip = rip
+        except Exception:
+            pass
 
         try:
             if authed:
@@ -1001,12 +1048,28 @@ class SkydiveMeshHub:
             self.vault.clear()
         elif mtype == "REMOTE_INPUT":
             self._enqueue_remote_input(msg, source=client.device_id, conn=client.conn)
+        elif mtype == "ADB_PAIR":
+            hp = str(msg.get("host_port", "")).strip()
+            code = str(msg.get("code", "")).strip()
+            res = await asyncio.to_thread(pair_wireless_adb, hp, code, self.lan_ip, self.port)
+            if res.get("connected"):
+                await asyncio.to_thread(self._try_discover_adb_once)
+            await client.conn.send(json.dumps({"type": "ADB_RESULT", **res}, ensure_ascii=False))
         elif mtype == "ADB_CONNECT":
             hp = str(msg.get("host_port", "")).strip()
-            ok, detail = await asyncio.to_thread(connect_wireless_adb, hp)
+            ok, detail = await asyncio.to_thread(connect_wireless_adb, hp, None, self.lan_ip, self.port)
             if ok:
                 await asyncio.to_thread(self._try_discover_adb_once)
             await client.conn.send(json.dumps({"type": "ADB_RESULT", "ok": ok, "message": detail}, ensure_ascii=False))
+        elif mtype == "ADB_USB_TO_WIFI":
+            ok, detail = await asyncio.to_thread(enable_usb_to_wireless_adb, None, self.lan_ip, self.port)
+            if ok:
+                await asyncio.to_thread(self._try_discover_adb_once)
+            await client.conn.send(json.dumps({"type": "ADB_RESULT", "ok": ok, "message": detail}, ensure_ascii=False))
+        elif mtype == "ADB_DIAGNOSE":
+            target_ip = str(msg.get("target_ip", "")).strip() or self._last_mobile_client_ip
+            diag = await asyncio.to_thread(diagnose_wireless_environment, self.lan_ip, self.port, target_ip)
+            await client.conn.send(json.dumps({"type": "ADB_RESULT", "ok": True, "message": diag["summary"], "diag": diag}, ensure_ascii=False))
         elif mtype == "ACTION_RESULT":
             req_id = str(msg.get("req_id", ""))
             fut = self._pending_rpcs.pop(req_id, None)
@@ -1066,6 +1129,7 @@ class SkydiveMeshHub:
 
     async def execute_human_remote_input(self, msg: dict[str, Any], source: str = "phone") -> dict[str, Any]:
         """Execute direct human cross-device touch/mouse/key operation (<10ms LAN dispatch)."""
+        self.guard.record_remote_human_activity()
         target = normalize_device_id(str(msg.get("target", "pc")), default="pc")
         op = str(msg.get("op", "click")).lower().strip()
         tool_name = op

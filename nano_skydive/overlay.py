@@ -6,6 +6,7 @@ import ctypes
 import math
 import queue
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -828,31 +829,37 @@ class SkydiveOverlay(QWidget):
 
 
 class _QRWidget(QWidget):
-    """Pure-QPainter crisp vector QR widget for offline LAN Android pairing."""
+    """Pure-QPainter crisp vector QR widget (ISO 4-module quiet zone) supporting live payload switching."""
 
-    def __init__(self, url: str, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, payload: str, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setFixedSize(124, 124)
+        self.setFixedSize(140, 140)
+        self._matrix: list[list[bool]] = []
+        self.set_payload(payload)
+
+    def set_payload(self, payload: str) -> None:
         try:
-            self._matrix = encode_qr_matrix(url)
+            self._matrix = encode_qr_matrix(payload) if payload else []
         except Exception:
             self._matrix = []
+        self.update()
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
         p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         p.fillRect(self.rect(), QColor(255, 255, 255))
         if not self._matrix:
             p.end()
             return
         n = len(self._matrix)
-        quiet = 2
+        quiet = 4
         cell = self.width() / float(n + quiet * 2)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(15, 23, 42))
         for r, row in enumerate(self._matrix):
             for c, dark in enumerate(row):
                 if dark:
-                    p.drawRect(QRectF((c + quiet) * cell, (r + quiet) * cell, cell + 0.35, cell + 0.35))
+                    p.drawRect(QRectF((c + quiet) * cell, (r + quiet) * cell, cell + 0.3, cell + 0.3))
         p.end()
 
 
@@ -938,7 +945,7 @@ class _PhoneMirrorCanvas(QWidget):
 
 
 class SkydiveMeshPanel(QWidget):
-    """Floating PC Multi-Device Synergy Drawer: QR Pairing + Live Android Mirror + Shared Vault."""
+    """Floating PC Multi-Device Synergy Drawer: Dual-QR Wireless Pairing + Android Mirror + Shared Vault."""
 
     def __init__(self, hub, monitor_geo, exclude_from_capture: bool = True) -> None:
         super().__init__(None)
@@ -946,6 +953,7 @@ class SkydiveMeshPanel(QWidget):
         self._exclude_from_capture = exclude_from_capture
         self._ui_q: queue.Queue[tuple[str, object]] = queue.Queue()
         self._drag_offset: Optional[QPoint] = None
+        self._qr_mode = "web"  # "web" | "adb"
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -953,20 +961,20 @@ class SkydiveMeshPanel(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setFixedSize(376, 560)
-        self.move(monitor_geo.x() + monitor_geo.width() - 398, max(50, monitor_geo.y() + monitor_geo.height() - 680))
+        self.setFixedSize(412, 668)
+        self.move(monitor_geo.x() + monitor_geo.width() - 432, max(28, monitor_geo.y() + monitor_geo.height() - 778))
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         card = QFrame(self)
         card.setStyleSheet(
-            "QFrame { background: rgba(15, 23, 42, 244); border: 1.5px solid rgba(56, 189, 248, 200); border-radius: 18px; }"
+            "QFrame { background: rgba(15, 23, 42, 246); border: 1.5px solid rgba(56, 189, 248, 205); border-radius: 18px; }"
         )
         outer.addWidget(card)
 
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(13, 11, 13, 12)
-        lay.setSpacing(8)
+        lay.setContentsMargins(13, 10, 13, 11)
+        lay.setSpacing(6)
 
         # Header
         hdr = QHBoxLayout()
@@ -981,59 +989,128 @@ class SkydiveMeshPanel(QWidget):
         hdr.addWidget(close_b)
         lay.addLayout(hdr)
 
-        # QR + URL row
+        # Dual-QR Switcher Tabs (Web Cockpit QR vs Android 11+ Wireless Debugging QR)
+        qr_tabs = QHBoxLayout()
+        qr_tabs.setSpacing(6)
+        self.qr_web_btn = QPushButton("🌐 浏览器扫码控电脑")
+        self.qr_adb_btn = QPushButton("🤖 无线调试扫码配对")
+        for b in (self.qr_web_btn, self.qr_adb_btn):
+            b.setFixedHeight(26)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.qr_web_btn.clicked.connect(lambda: self._switch_qr_mode("web"))
+        self.qr_adb_btn.clicked.connect(lambda: self._switch_qr_mode("adb"))
+        qr_tabs.addWidget(self.qr_web_btn)
+        qr_tabs.addWidget(self.qr_adb_btn)
+        lay.addLayout(qr_tabs)
+
+        # QR + Guidance Column
         qr_row = QHBoxLayout()
         qr_row.setSpacing(10)
         self.qr_widget = _QRWidget(self.hub.pairing_url, self)
         qr_row.addWidget(self.qr_widget)
 
         info_col = QVBoxLayout()
-        info_col.setSpacing(5)
-        lbl = QLabel("安卓相机/微信/Chrome 扫码即连：\n语音/打字指挥 · 触控电脑 · 双端同步")
-        lbl.setWordWrap(True)
-        lbl.setStyleSheet("color: #cbd5e1; font-size: 11px; border: none; background: transparent;")
-        info_col.addWidget(lbl)
+        info_col.setSpacing(4)
+        self.qr_desc_lbl = QLabel()
+        self.qr_desc_lbl.setWordWrap(True)
+        self.qr_desc_lbl.setStyleSheet("color: #cbd5e1; font-size: 11px; border: none; background: transparent;")
+        info_col.addWidget(self.qr_desc_lbl)
 
         self.url_lbl = QLabel(self.hub.pairing_url)
         self.url_lbl.setWordWrap(True)
         self.url_lbl.setStyleSheet("color: #7dd3fc; font-size: 11px; font-weight: bold; border: none; background: transparent;")
         info_col.addWidget(self.url_lbl)
 
-        copy_btn = QPushButton("📋 复制手机接入链接")
-        copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        copy_btn.setFixedHeight(28)
-        copy_btn.setStyleSheet("QPushButton { background: #0284c7; color: #fff; border-radius: 7px; font-size: 11px; font-weight: bold; border: none; }")
-        copy_btn.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.hub.pairing_url))
-        info_col.addWidget(copy_btn)
+        self.copy_btn = QPushButton("📋 复制手机浏览器链接")
+        self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_btn.setFixedHeight(26)
+        self.copy_btn.setStyleSheet("QPushButton { background: #0284c7; color: #fff; border-radius: 7px; font-size: 11px; font-weight: bold; border: none; }")
+        self.copy_btn.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.hub.pairing_url))
+        info_col.addWidget(self.copy_btn)
         qr_row.addLayout(info_col, stretch=1)
         lay.addLayout(qr_row)
 
-        # Wireless ADB connect row
+        inp_css = (
+            "QLineEdit { background: #020617; color: #f8fafc; border: 1px solid #334155; "
+            "border-radius: 7px; padding: 0 7px; font-size: 11px; }"
+            "QLineEdit:focus { border: 1px solid #38bdf8; }"
+        )
+
+        # Row 1: Android 11+ First-Time 6-Digit Pairing (`adb pair`)
+        pair_row = QHBoxLayout()
+        pair_row.setSpacing(5)
+        self.pair_host_inp = QLineEdit()
+        self.pair_host_inp.setPlaceholderText("①首次配对 IP:配对端口 (弹窗内)")
+        self.pair_host_inp.setFixedHeight(27)
+        self.pair_host_inp.setStyleSheet(inp_css)
+        self.pair_code_inp = QLineEdit()
+        self.pair_code_inp.setPlaceholderText("6位配对码")
+        self.pair_code_inp.setFixedWidth(74)
+        self.pair_code_inp.setFixedHeight(27)
+        self.pair_code_inp.setStyleSheet(inp_css)
+        self.pair_code_inp.returnPressed.connect(self._pair_adb)
+        pair_btn = QPushButton("🔗 配对")
+        pair_btn.setFixedHeight(27)
+        pair_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        pair_btn.setStyleSheet("QPushButton { background: #0284c7; color: #fff; border-radius: 7px; padding: 0 9px; font-size: 11px; font-weight: bold; border: none; }")
+        pair_btn.clicked.connect(self._pair_adb)
+        pair_row.addWidget(self.pair_host_inp, stretch=1)
+        pair_row.addWidget(self.pair_code_inp)
+        pair_row.addWidget(pair_btn)
+        lay.addLayout(pair_row)
+
+        # Row 2: Wireless ADB Connect (`adb connect`)
         adb_row = QHBoxLayout()
+        adb_row.setSpacing(5)
         self.adb_inp = QLineEdit()
-        self.adb_inp.setPlaceholderText("安卓无线调试 IP:端口 (如 192.168.0.108:5555)")
-        self.adb_inp.setFixedHeight(28)
-        self.adb_inp.setStyleSheet("QLineEdit { background: #020617; color: #f8fafc; border: 1px solid #334155; border-radius: 7px; padding: 0 8px; font-size: 11px; }")
-        adb_btn = QPushButton("无线连安卓")
-        adb_btn.setFixedHeight(28)
+        self.adb_inp.setPlaceholderText("②无线连接 IP:端口 (无线调试主界面)")
+        self.adb_inp.setFixedHeight(27)
+        self.adb_inp.setStyleSheet(inp_css)
+        self.adb_inp.returnPressed.connect(self._connect_adb)
+        adb_btn = QPushButton("⚡ 连接安卓")
+        adb_btn.setFixedHeight(27)
         adb_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        adb_btn.setStyleSheet("QPushButton { background: #059669; color: #fff; border-radius: 7px; padding: 0 9px; font-size: 11px; font-weight: bold; border: none; }")
+        adb_btn.setStyleSheet("QPushButton { background: #059669; color: #fff; border-radius: 7px; padding: 0 10px; font-size: 11px; font-weight: bold; border: none; }")
         adb_btn.clicked.connect(self._connect_adb)
         adb_row.addWidget(self.adb_inp, stretch=1)
         adb_row.addWidget(adb_btn)
         lay.addLayout(adb_row)
 
+        # Row 3: USB->Wi-Fi 1-Click, Network Doctor, Firewall Allow
+        tools_row = QHBoxLayout()
+        tools_row.setSpacing(5)
+        tool_css = "QPushButton { background: #1e293b; color: #cbd5e1; border-radius: 7px; font-size: 11px; font-weight: bold; border: 1px solid #334155; }"
+        for b_txt, cb in (
+            ("🔌 USB转无线", self._usb_to_wifi),
+            ("🩺 网络自检", self._diagnose_net),
+            ("🛡️ 放行防火墙", self._allow_firewall),
+        ):
+            tb = QPushButton(b_txt)
+            tb.setFixedHeight(25)
+            tb.setCursor(Qt.CursorShape.PointingHandCursor)
+            tb.setStyleSheet(tool_css)
+            tb.clicked.connect(cb)
+            tools_row.addWidget(tb)
+        lay.addLayout(tools_row)
+
+        # Live Status / Diagnostic Banner
+        self.status_lbl = QLabel("💡 手机与电脑连同一 Wi-Fi：上方可浏览器扫码控电脑，或填手机无线调试配对码+端口接入手机画面。")
+        self.status_lbl.setWordWrap(True)
+        self.status_lbl.setStyleSheet("color: #38bdf8; font-size: 11px; border: none; background: rgba(2,6,23,160); border-radius: 6px; padding: 4px 7px;")
+        lay.addWidget(self.status_lbl)
+
         # Live Android Mirror Canvas
         self.mirror = _PhoneMirrorCanvas(self._dispatch_phone_input, self)
+        self.mirror.setMinimumHeight(210)
         lay.addWidget(self.mirror, stretch=1)
 
         # Android Nav buttons
         nav_row = QHBoxLayout()
         for label, nav_op in (("◀ 返回", "back"), ("● 桌面", "home"), ("■ 最近任务", "recents")):
             nb = QPushButton(label)
-            nb.setFixedHeight(27)
+            nb.setFixedHeight(26)
             nb.setCursor(Qt.CursorShape.PointingHandCursor)
-            nb.setStyleSheet("QPushButton { background: #1e293b; color: #e2e8f0; border-radius: 7px; font-size: 11px; font-weight: bold; border: 1px solid #334155; }")
+            nb.setStyleSheet(tool_css)
             nb.clicked.connect(lambda _, op=nav_op: self._dispatch_phone_input({"target": "phone", "op": "mobile_nav", "button": op}))
             nav_row.addWidget(nb)
         lay.addLayout(nav_row)
@@ -1042,17 +1119,20 @@ class SkydiveMeshPanel(QWidget):
         v_row = QHBoxLayout()
         self.vault_inp = QLineEdit()
         self.vault_inp.setPlaceholderText("同步文字/链接到手机共享舱…")
-        self.vault_inp.setFixedHeight(28)
-        self.vault_inp.setStyleSheet("QLineEdit { background: #020617; color: #f8fafc; border: 1px solid #334155; border-radius: 7px; padding: 0 8px; font-size: 11px; }")
+        self.vault_inp.setFixedHeight(27)
+        self.vault_inp.setStyleSheet(inp_css)
         self.vault_inp.returnPressed.connect(self._push_vault)
         v_btn = QPushButton("⚡ 同步双端")
-        v_btn.setFixedHeight(28)
+        v_btn.setFixedHeight(27)
         v_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         v_btn.setStyleSheet("QPushButton { background: #4f46e5; color: #fff; border-radius: 7px; padding: 0 9px; font-size: 11px; font-weight: bold; border: none; }")
         v_btn.clicked.connect(self._push_vault)
         v_row.addWidget(self.vault_inp, stretch=1)
         v_row.addWidget(v_btn)
         lay.addLayout(v_row)
+
+        self._switch_qr_mode("web")
+        self._prefill_neighbor_ip()
 
         self.hub.on_phone_frame_Listeners.append(lambda jpg, _w, _h: self._ui_q.put(("frame", jpg)))
         self.hub.on_hub_state_listeners.append(lambda snap: self._ui_q.put(("state", snap)))
@@ -1061,9 +1141,43 @@ class SkydiveMeshPanel(QWidget):
         self._poll_timer.timeout.connect(self._drain_ui_q)
         self._poll_timer.start(45)
 
+    def _prefill_neighbor_ip(self) -> None:
+        from .mobile_adb import list_lan_neighbor_ips
+
+        peers = list_lan_neighbor_ips(self.hub.lan_ip)
+        if peers:
+            p0 = peers[0]
+            if not self.pair_host_inp.text():
+                self.pair_host_inp.setText(f"{p0}:")
+            if not self.adb_inp.text():
+                self.adb_inp.setText(f"{p0}:")
+            self.status_lbl.setText(f"📡 检测到同 Wi-Fi 设备 {p0}（已自动预填 IP，补全手机【无线调试】端口号即可配对/连接）")
+
+    def _switch_qr_mode(self, mode: str) -> None:
+        self._qr_mode = mode
+        active_css = "QPushButton { background: #0284c7; color: #fff; border-radius: 7px; font-size: 11px; font-weight: bold; border: 1px solid #7dd3fc; }"
+        idle_css = "QPushButton { background: #1e293b; color: #94a3b8; border-radius: 7px; font-size: 11px; font-weight: bold; border: 1px solid #334155; }"
+        if mode == "adb":
+            self.qr_web_btn.setStyleSheet(idle_css)
+            self.qr_adb_btn.setStyleSheet(active_css)
+            payload = self.hub.adb_qr_payload or f"WIFI:T:ADB;S:skydive;P:123456;;"
+            self.qr_widget.set_payload(payload)
+            self.qr_desc_lbl.setText("打开安卓手机：\n【设置 → 开发者选项 → 无线调试 → 使用二维码配对设备】\n扫此码即可免输 IP 自动完成配对与连接！")
+            self.url_lbl.setText("若路由器屏蔽局域网广播，请用下方 6 位配对码连接")
+            self.copy_btn.hide()
+        else:
+            self.qr_web_btn.setStyleSheet(active_css)
+            self.qr_adb_btn.setStyleSheet(idle_css)
+            self.qr_widget.set_payload(self.hub.pairing_url)
+            self.qr_desc_lbl.setText("安卓微信 / Chrome / 系统相机扫码即连：\n免装 App 开启语音下令 · 触控电脑 · 双端共享舱")
+            self.url_lbl.setText(self.hub.pairing_url)
+            self.copy_btn.show()
+
     def _drain_ui_q(self) -> None:
         latest_frame: Optional[bytes] = None
         latest_state: Optional[dict] = None
+        latest_msg: Optional[str] = None
+        latest_ip_fill: Optional[str] = None
         while True:
             try:
                 kind, payload = self._ui_q.get_nowait()
@@ -1071,24 +1185,100 @@ class SkydiveMeshPanel(QWidget):
                     latest_frame = payload  # type: ignore[assignment]
                 elif kind == "state":
                     latest_state = payload  # type: ignore[assignment]
+                elif kind == "msg":
+                    latest_msg = str(payload)
+                elif kind == "fill_ip":
+                    latest_ip_fill = str(payload)
             except queue.Empty:
                 break
         if latest_frame is not None:
             self.mirror.set_jpeg_frame(latest_frame)
         if latest_state is not None:
-            self.url_lbl.setText(str(latest_state.get("pairing_url", self.hub.pairing_url)))
+            if self._qr_mode == "web":
+                url = str(latest_state.get("pairing_url", self.hub.pairing_url))
+                self.url_lbl.setText(url)
+                self.qr_widget.set_payload(url)
+            elif self._qr_mode == "adb" and latest_state.get("adb_qr_payload"):
+                self.qr_widget.set_payload(str(latest_state["adb_qr_payload"]))
+            det_ip = str(latest_state.get("detected_phone_ip", "")).strip()
+            if det_ip:
+                if not self.pair_host_inp.text():
+                    self.pair_host_inp.setText(f"{det_ip}:")
+                if not self.adb_inp.text():
+                    self.adb_inp.setText(f"{det_ip}:")
+        if latest_ip_fill:
+            cur = self.adb_inp.text().strip()
+            if not cur or cur.endswith(":"):
+                self.adb_inp.setText(f"{latest_ip_fill}:")
+                self.adb_inp.setFocus()
+        if latest_msg is not None:
+            self.status_lbl.setText(latest_msg)
+
+    def _run_bg(self, label: str, fn: Callable[[], None]) -> None:
+        self.status_lbl.setText(label)
+        threading.Thread(target=fn, daemon=True).start()
+
+    def _pair_adb(self) -> None:
+        hp = self.pair_host_inp.text().strip()
+        code = self.pair_code_inp.text().strip()
+        if not hp or not code:
+            self.status_lbl.setText("⚠️ 请同时填入手机【使用配对码配对设备】弹窗里的 IP:配对端口 和 6位配对码！")
+            return
+        from .mobile_adb import pair_wireless_adb
+
+        def _work() -> None:
+            res = pair_wireless_adb(hp, code, local_ip=self.hub.lan_ip, mesh_port=self.hub.port)
+            if res.get("connected"):
+                self.hub._try_discover_adb_once()
+            elif res.get("paired") and res.get("phone_ip"):
+                self._ui_q.put(("fill_ip", str(res["phone_ip"])))
+            self._ui_q.put(("msg", str(res.get("message", ""))))
+
+        self._run_bg(f"🔗 正在与 {hp} 进行无线配对…", _work)
 
     def _connect_adb(self) -> None:
         hp = self.adb_inp.text().strip()
         if not hp:
+            self.status_lbl.setText("⚠️ 请填入手机【无线调试】主界面显示的 手机IP:连接端口！")
             return
         from .mobile_adb import connect_wireless_adb
 
-        ok, msg = connect_wireless_adb(hp)
-        if ok:
-            self.hub._try_discover_adb_once()
-        self.adb_inp.setText("")
-        self.adb_inp.setPlaceholderText(msg[:48])
+        def _work() -> None:
+            ok, msg = connect_wireless_adb(hp, local_ip=self.hub.lan_ip, mesh_port=self.hub.port)
+            if ok:
+                self.hub._try_discover_adb_once()
+            self._ui_q.put(("msg", msg))
+
+        self._run_bg(f"⚡ 正在无线连接安卓手机 {hp}…", _work)
+
+    def _usb_to_wifi(self) -> None:
+        from .mobile_adb import enable_usb_to_wireless_adb
+
+        def _work() -> None:
+            ok, msg = enable_usb_to_wireless_adb(local_ip=self.hub.lan_ip, mesh_port=self.hub.port)
+            if ok:
+                self.hub._try_discover_adb_once()
+            self._ui_q.put(("msg", msg))
+
+        self._run_bg("🔌 正在将 USB 手机一键切换为 5555 无线模式…", _work)
+
+    def _diagnose_net(self) -> None:
+        target = self.adb_inp.text().strip() or self.pair_host_inp.text().strip()
+        from .mobile_adb import diagnose_wireless_environment
+
+        def _work() -> None:
+            diag = diagnose_wireless_environment(self.hub.lan_ip, self.hub.port, target_phone_ip=target)
+            if diag.get("adb_devices"):
+                self.hub._try_discover_adb_once()
+            self._ui_q.put(("msg", str(diag.get("summary", ""))))
+
+        self._run_bg("🩺 正在自检局域网 IP、路由器 AP 隔离、mDNS 与 ADB 状态…", _work)
+
+    def _allow_firewall(self) -> None:
+        from .mobile_adb import ensure_windows_firewall_rule
+
+        ok, msg = ensure_windows_firewall_rule(port=self.hub.port, interactive_uac=True)
+        self.status_lbl.setText(msg)
 
     def _dispatch_phone_input(self, payload: dict) -> None:
         loop = getattr(self.hub, "_loop", None)

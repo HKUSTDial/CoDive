@@ -63,6 +63,12 @@ class Config:
     frame_diff_threshold: float = 2.5
     heartbeat_frame_sec: float = 5.0
     takeover_threshold_px: int = 140
+    human_yield_sec: float = field(
+        default_factory=lambda: float(os.getenv("NANO_SKYDIVE_YIELD_SEC", "2.0"))
+    )
+    phantom_cursor: bool = field(
+        default_factory=lambda: os.getenv("NANO_SKYDIVE_PHANTOM_CURSOR", "true").lower() not in ("0", "false", "no")
+    )
     dry_run: bool = field(
         default_factory=lambda: os.getenv("NANO_SKYDIVE_DRY_RUN", "false").lower() in ("1", "true", "yes")
     )
@@ -190,11 +196,10 @@ def build_system_prompt(mode: CollabMode, streaming_protocol: bool = False, mult
             "wait to see the user perform it on the next screenshot, correct gently if they misclicked, and emit DONE: only when they finish the goal)."
         ),
         CollabMode.COLLAB: (
-            "ACTIVE MODE: WORK WITH ME (HUMAN-FIRST CO-PILOT — NEVER RUN AHEAD OR MONOPOLIZE THE MOUSE!). "
-            "Execute ONLY ONE small atomic stage per turn (e.g. open the search page via `open_url` with zero mouse movement, "
-            "or apply 1 filter, or scroll 1 screen), then IMMEDIATELY stop emitting `ACT:` (or call `checkpoint_user`) and emit "
-            "a brief `SAY:` handing control back to the user so they can freely browse, click items they like, or tell you the next step. "
-            "Only emit `DONE:` when the user says they are satisfied or the final step is explicitly completed."
+            "ACTIVE MODE: WORK WITH ME (PROACTIVE HUMAN-AWARE CO-PILOT — ZERO MANUAL CONFIRMATION!). "
+            "Execute ONE clear logical stage per turn so the user can observe comfortably and jump in with their mouse whenever they want. "
+            "Do NOT stop and ask the user to click 'continue' — if the user does not intervene, keep progressing across turns automatically until the entire goal is finished (`DONE:`). "
+            "Whenever the user clicks or selects an item on screen, adapt immediately to their choice and complete the remaining work."
         ),
         CollabMode.IMITATE: (
             "ACTIVE MODE: IMITATE & AUTOMATE (infer the repetitive/next pattern from the user's demonstrated click/key trajectory "

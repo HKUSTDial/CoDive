@@ -65,7 +65,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mesh-port", type=int, help="TCP port for SDP/1.0 HTTP + WebSocket Hub (default: 8765).")
     p.add_argument("--mesh-token", help="Pairing token for SDP/1.0 Mobile Cockpit (auto-generated if omitted).")
     p.add_argument("--adb-connect", help="Connect to an Android phone over Wireless ADB (e.g. 192.168.0.108:5555).")
+    p.add_argument("--adb-pair", nargs=2, metavar=("IP_PORT", "CODE"), help="Pair Android 11+ Wireless Debugging (ip:pair_port 6_digit_code).")
     p.add_argument("--no-adb", action="store_true", help="Disable automatic USB/Wireless ADB Android discovery.")
+    p.add_argument("--yield-sec", type=float, help="Seconds to return mouse permission to human on movement before auto-resuming (default: 2.0).")
+    p.add_argument("--no-phantom-cursor", action="store_true", help="Disable instant cursor snap-back after AI clicks.")
     return p
 
 
@@ -127,6 +130,10 @@ def load_config(argv: Optional[list[str]] = None) -> tuple[Config, argparse.Name
         cfg.adb_connect = args.adb_connect
     if args.no_adb:
         cfg.adb_enabled = False
+    if args.yield_sec is not None:
+        cfg.human_yield_sec = max(0.3, float(args.yield_sec))
+    if args.no_phantom_cursor:
+        cfg.phantom_cursor = False
 
     cfg.__post_init__()
     return cfg, args
@@ -185,6 +192,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     guard = SafetyGuard(
         takeover_threshold_px=cfg.takeover_threshold_px,
+        human_yield_sec=cfg.human_yield_sec,
         on_state_change=on_state_change,
         on_interrupt=on_interrupt,
     )
@@ -201,13 +209,22 @@ def main(argv: Optional[list[str]] = None) -> int:
         confirm_callback=_terminal_confirm,
         verify_execution=cfg.verify_execution,
         thumb_fn=streamer.quick_thumb,
+        phantom_cursor=cfg.phantom_cursor,
     )
     grounder = VisualGrounder(cfg, streamer)
 
     mesh_hub: Optional[SkydiveMeshHub] = None
-    if cfg.mesh_enabled:
+    if cfg.mesh_enabled or getattr(args, "adb_pair", None):
+        from .mesh import detect_lan_ipv4
+        from .mobile_adb import pair_wireless_adb
+
+        lan_ip = detect_lan_ipv4()
+        if getattr(args, "adb_pair", None):
+            p_hp, p_code = args.adb_pair
+            pres = pair_wireless_adb(p_hp, p_code, local_ip=lan_ip, mesh_port=cfg.mesh_port)
+            print(f"[ADB Pair] {p_hp} -> {pres.get('message')}")
         if cfg.adb_connect:
-            ok, msg = connect_wireless_adb(cfg.adb_connect)
+            ok, msg = connect_wireless_adb(cfg.adb_connect, local_ip=lan_ip, mesh_port=cfg.mesh_port)
             print(f"[ADB Connect] {cfg.adb_connect} -> {msg} (ok={ok})")
         mesh_hub = SkydiveMeshHub(
             config=cfg,

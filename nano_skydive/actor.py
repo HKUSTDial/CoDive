@@ -113,10 +113,12 @@ class SafetyGuard:
     def __init__(
         self,
         takeover_threshold_px: int = 140,
+        human_yield_sec: float = 2.0,
         on_state_change: Optional[Callable[[AgentState, str], None]] = None,
         on_interrupt: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.takeover_threshold_px = takeover_threshold_px
+        self.human_yield_sec = max(0.3, float(human_yield_sec))
         self.on_state_change = on_state_change
         self.on_interrupt = on_interrupt
         self._lock = threading.Lock()
@@ -124,15 +126,18 @@ class SafetyGuard:
         self._paused = False
         self._stopped = False
         self._epoch = 0
+        self._task_epoch = 0
         self._expected_pos: Optional[tuple[int, int]] = None
         self._tug_hits: int = 0
         self._ai_grace_until: float = 0.0
         self._last_esc_ts: float = 0.0
-        self.gentle_yield_on_move: bool = False
+        self.gentle_yield_on_move: bool = True
         self.on_collab_continue: Optional[Callable[[], None]] = None
         self._last_raw_pos: Optional[tuple[float, float]] = None
         self._last_human_move_ts: float = 0.0
         self._last_human_click_ts: float = 0.0
+        self._last_human_scroll_ts: float = 0.0
+        self._last_yield_ts: float = 0.0
         self._recent_human_clicks: list[tuple[int, int]] = []
         self._mouse_listener: Optional[mouse.Listener] = None
         self._key_listener: Optional[keyboard.Listener] = None
@@ -151,10 +156,16 @@ class SafetyGuard:
         with self._lock:
             return self._epoch
 
+    @property
+    def current_task_epoch(self) -> int:
+        with self._lock:
+            return self._task_epoch
+
     def interrupt(self, reason: str = "User interrupted") -> int:
         """Cancel all in-flight and queued actions from the previous instruction epoch."""
         with self._lock:
             self._epoch += 1
+            self._task_epoch += 1
             ep = self._epoch
             if self._activity == AgentState.ACTING:
                 self._activity = AgentState.WATCHING
@@ -170,6 +181,7 @@ class SafetyGuard:
             if self._stopped:
                 return
             self._epoch += 1
+            self._task_epoch += 1
             if not self._paused:
                 self._paused = True
                 emit = True
@@ -196,6 +208,7 @@ class SafetyGuard:
         emit = False
         with self._lock:
             self._epoch += 1
+            self._task_epoch += 1
             if not self._stopped:
                 self._stopped = True
                 emit = True
@@ -211,7 +224,12 @@ class SafetyGuard:
             self._paused = False
             self._activity = AgentState.IDLE
             self._epoch += 1
+            self._task_epoch += 1
             self._expected_pos = None
+            self._last_human_move_ts = 0.0
+            self._last_human_click_ts = 0.0
+            self._last_human_scroll_ts = 0.0
+            self._last_yield_ts = 0.0
 
     def set_state(self, new_state: AgentState, reason: str = "") -> None:
         """Update activity state without ever unlocking human PAUSED or STOPPED latches."""
@@ -246,11 +264,36 @@ class SafetyGuard:
             self._expected_pos = None
             self._tug_hits = 0
 
-    def human_active_recently(self, window_sec: float = 1.35) -> bool:
-        """Return True if the human physically moved or clicked the mouse within `window_sec`."""
+    def human_active_recently(self, window_sec: Optional[float] = None) -> bool:
+        """Return True if the human physically moved, clicked, or scrolled the mouse within `window_sec`."""
+        win = self.human_yield_sec if window_sec is None else float(window_sec)
         with self._lock:
-            last_ts = max(self._last_human_move_ts, self._last_human_click_ts)
-        return last_ts > 0.0 and (time.monotonic() - last_ts) < window_sec
+            last_ts = max(
+                self._last_human_move_ts,
+                self._last_human_click_ts,
+                self._last_human_scroll_ts,
+                self._last_yield_ts,
+            )
+        return last_ts > 0.0 and (time.monotonic() - last_ts) < win
+
+    def human_active_remaining(self, quiet_sec: Optional[float] = None) -> float:
+        """Seconds remaining before the human's 2s mouse-control lease expires (0.0 when idle)."""
+        win = self.human_yield_sec if quiet_sec is None else float(quiet_sec)
+        with self._lock:
+            last_ts = max(
+                self._last_human_move_ts,
+                self._last_human_click_ts,
+                self._last_human_scroll_ts,
+                self._last_yield_ts,
+            )
+        if last_ts <= 0.0:
+            return 0.0
+        return max(0.0, win - (time.monotonic() - last_ts))
+
+    def record_remote_human_activity(self) -> None:
+        """Extend the 2s human-yield lease when the user touches/scrolls via the Android Mobile Cockpit."""
+        with self._lock:
+            self._last_human_click_ts = time.monotonic()
 
     def drain_human_clicks(self) -> list[tuple[int, int]]:
         with self._lock:
@@ -258,21 +301,20 @@ class SafetyGuard:
             self._recent_human_clicks.clear()
             return clicks
 
-    def yield_to_human(self, reason: str = "已让出鼠标控制权") -> int:
-        """Collab courtesy yield: abort active AI cursor move immediately WITHOUT locking F9 PAUSED."""
+    def yield_to_human(self, reason: str = "检测到你操作鼠标 — 停手 2s 后自动继续") -> int:
+        """Temporary courtesy yield: abort active AI cursor action immediately WITHOUT killing task or locking F9."""
         emit = False
         with self._lock:
             if self._stopped:
                 return self._epoch
             self._epoch += 1
             ep = self._epoch
+            self._last_yield_ts = time.monotonic()
             self._expected_pos = None
             self._tug_hits = 0
             if not self._paused and self._activity != AgentState.GUIDING:
                 self._activity = AgentState.GUIDING
                 emit = True
-        if self.on_interrupt:
-            self.on_interrupt(reason)
         if emit and self.on_state_change:
             self.on_state_change(AgentState.GUIDING, reason)
         return ep
@@ -295,11 +337,26 @@ class SafetyGuard:
                 return True, "INTERRUPTED by newer user instruction."
         return False, ""
 
+    def should_abort_task(self, task_epoch: Optional[int] = None) -> tuple[bool, str]:
+        """Check whether the overarching task was stopped, F9-paused, or overridden by a new user instruction."""
+        with self._lock:
+            if self._stopped:
+                return True, "STOPPED by emergency kill switch."
+            if self._paused:
+                return True, "PAUSED due to human control lock."
+            if task_epoch is not None and task_epoch != self._task_epoch:
+                return True, "INTERRUPTED by newer user instruction."
+        return False, ""
+
     def start_listeners(self) -> None:
         if self._mouse_listener is not None:
             return
         try:
-            self._mouse_listener = mouse.Listener(on_move=self._on_mouse_move, on_click=self._on_mouse_click)
+            self._mouse_listener = mouse.Listener(
+                on_move=self._on_mouse_move,
+                on_click=self._on_mouse_click,
+                on_scroll=self._on_mouse_scroll,
+            )
             self._key_listener = keyboard.Listener(on_press=self._on_key_press)
             self._mouse_listener.daemon = True
             self._key_listener.daemon = True
@@ -359,6 +416,13 @@ class SafetyGuard:
             if len(self._recent_human_clicks) > 12:
                 self._recent_human_clicks = self._recent_human_clicks[-12:]
 
+    def _on_mouse_scroll(self, _x: float, _y: float, _dx: float, _dy: float) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if now < self._ai_grace_until:
+                return
+            self._last_human_scroll_ts = now
+
     def _on_key_press(self, key: Any) -> None:
         now = time.monotonic()
         if key == keyboard.Key.esc:
@@ -388,13 +452,14 @@ class DesktopActor:
         confirm_callback: Optional[Callable[[str], bool]] = None,
         verify_execution: bool = False,
         thumb_fn: Optional[Callable[[], np.ndarray]] = None,
+        phantom_cursor: bool = True,
     ) -> None:
         self.mapper = mapper
         self.guard = guard
         self.emit_overlay = emit_overlay
         self.dry_run = dry_run
         self._collab_mode = collab_mode
-        self.guard.gentle_yield_on_move = collab_mode == CollabMode.COLLAB
+        self.phantom_cursor = phantom_cursor
         self.confirm_sensitive = confirm_sensitive
         self.confirm_callback = confirm_callback
         self.verify_execution = verify_execution
@@ -409,7 +474,6 @@ class DesktopActor:
     @collab_mode.setter
     def collab_mode(self, mode: CollabMode) -> None:
         self._collab_mode = mode
-        self.guard.gentle_yield_on_move = mode == CollabMode.COLLAB
 
     def execute(self, name: str, args: dict[str, Any], epoch: Optional[int] = None) -> dict[str, Any]:
         act_epoch = self.guard.current_epoch if epoch is None else epoch
@@ -455,32 +519,41 @@ class DesktopActor:
         )
         saved_human_pos: Optional[tuple[int, int]] = None
         if not self.dry_run and touches_mouse:
-            if self._collab_mode == CollabMode.COLLAB:
-                # Courtesy check: NEVER yank the physical mouse while the human's hand is moving it!
-                if self.guard.human_active_recently(1.35):
-                    time.sleep(0.35)
-                    if self.guard.human_active_recently(0.55):
-                        self.guard.yield_to_human("检测到你正在使用鼠标，已主动避让")
-                        return {"status": "yielded_to_human", "reason": "Human is actively moving mouse; yielded cursor control."}
+            # Proactive courtesy check across ALL modes (Auto / Act / Collab / Imitate):
+            # Never yank the mouse while the human's hand is moving, clicking, or scrolling!
+            if self.guard.human_active_recently(0.65):
+                time.sleep(0.20)
+                if self.guard.human_active_recently(0.40):
+                    self.guard.yield_to_human(f"检测到你正在操作鼠标 — 归还权限 {self.guard.human_yield_sec:.0f}s")
+                    return {
+                        "status": "yielded_to_human",
+                        "yielded": True,
+                        "reason": "Human is actively using mouse; yielded cursor control.",
+                    }
+            if (self.phantom_cursor and name in ("click", "type_text", "scroll")) or self._collab_mode == CollabMode.COLLAB:
                 try:
                     pos = self._mouse.position
                     saved_human_pos = (int(pos[0]), int(pos[1]))
                 except Exception:
                     saved_human_pos = None
-            elif self.guard.human_active_recently(0.30):
-                time.sleep(0.35)
 
         before_thumb = self._safe_thumb() if (self.verify_execution and not self.dry_run and name != "wait") else None
         self.guard.set_state(AgentState.ACTING, name)
         try:
-            result = self._dispatch_input(name, args, act_epoch)
-            if saved_human_pos is not None and result.get("status") == "ok" and not self.guard.human_active_recently(0.25):
+            result = self._dispatch_input(name, args, act_epoch, saved_human_pos=saved_human_pos)
+            if (
+                saved_human_pos is not None
+                and not result.get("_cursor_restored")
+                and result.get("status") == "ok"
+                and not self.guard.human_active_recently(0.20)
+            ):
                 try:
-                    self.guard.mark_ai_cursor(saved_human_pos[0], saved_human_pos[1], grace_sec=0.30)
+                    self.guard.mark_ai_cursor(saved_human_pos[0], saved_human_pos[1], grace_sec=0.22)
                     self._mouse.position = saved_human_pos
                     self.guard.clear_ai_cursor()
                 except Exception:
                     pass
+            result.pop("_cursor_restored", None)
             if self.guard.state == AgentState.ACTING:
                 self.guard.set_state(AgentState.WATCHING)
             if before_thumb is not None and result.get("status") == "ok":
@@ -541,12 +614,18 @@ class DesktopActor:
         sx, sy = self.mapper.to_screen(norm_x, norm_y)
         lx, ly = sx - self.mapper.monitor.left, sy - self.mapper.monitor.top
         if not self.dry_run:
-            self.guard.mark_ai_cursor(sx, sy, grace_sec=0.35)
+            self.guard.mark_ai_cursor(sx, sy, grace_sec=0.25)
             self._mouse.position = (sx, sy)
-            time.sleep(0.045)
+            time.sleep(0.014 if self.phantom_cursor else 0.040)
         return sx, sy, lx, ly
 
-    def _dispatch_input(self, name: str, args: dict[str, Any], epoch: int) -> dict[str, Any]:
+    def _dispatch_input(
+        self,
+        name: str,
+        args: dict[str, Any],
+        epoch: int,
+        saved_human_pos: Optional[tuple[int, int]] = None,
+    ) -> dict[str, Any]:
         if name == "click":
             sx, sy, lx, ly = self._move_cursor(args["x"], args["y"])
             btn_name = str(args.get("button", "left")).lower()
@@ -596,13 +675,23 @@ class DesktopActor:
             return {"status": "ok", "dry_run": self.dry_run, "screen_xy": [sx, sy], "held_ms": dur_ms}
 
         if name == "type_text":
+            restored_early = False
             if args.get("x") is not None and args.get("y") is not None:
                 _, _, lx, ly = self._move_cursor(args["x"], args["y"])
                 self.emit_overlay(OverlayEvent("ripple", {"x": lx, "y": ly, "label": "focus & type"}))
                 if not self.dry_run:
                     self._mouse.click(mouse.Button.left, 1)
+                    time.sleep(0.025)
+                    # Phantom cursor: snap physical cursor back to user's hand BEFORE typing keystrokes!
+                    if saved_human_pos is not None and not self.guard.human_active_recently(0.15):
+                        try:
+                            self.guard.mark_ai_cursor(saved_human_pos[0], saved_human_pos[1], grace_sec=0.22)
+                            self._mouse.position = saved_human_pos
+                            restored_early = True
+                        except Exception:
+                            pass
                     self.guard.clear_ai_cursor()
-                    time.sleep(0.10)
+                    time.sleep(0.05)
             else:
                 self.guard.clear_ai_cursor()
             if bool(args.get("clear_first", False)) and not self.dry_run:
@@ -632,7 +721,7 @@ class DesktopActor:
                     self._kb.tap(keyboard.Key.enter)
             else:
                 typed = len(text)
-            return {"status": "ok", "dry_run": self.dry_run, "typed_chars": typed}
+            return {"status": "ok", "dry_run": self.dry_run, "typed_chars": typed, "_cursor_restored": restored_early}
 
         if name == "hotkey":
             self.guard.clear_ai_cursor()

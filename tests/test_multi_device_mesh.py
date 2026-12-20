@@ -33,8 +33,12 @@ from nano_skydive.mesh import (
 from nano_skydive.mobile_adb import (
     ADBAndroidActor,
     ADBAndroidStreamer,
+    WirelessADBQRPairer,
+    connect_wireless_adb,
     format_adb_ascii_text,
+    pair_wireless_adb,
     parse_adb_devices_output,
+    parse_mdns_adb_packet,
 )
 from nano_skydive.protocol import AgentState, CollabMode, Config, MonitorRect, OverlayEvent, ScreenFrame
 from nano_skydive.qr_mini import encode_qr_matrix, encode_qr_svg
@@ -383,7 +387,44 @@ def test_pyqt6_mesh_panel_and_command_bar_badge() -> None:
     )
     bar.update_mesh_badge(connected_count=1, phone_online=True)
     assert "协同(1)" in bar.mesh_btn.text()
+    panel._switch_qr_mode("adb")
+    panel._switch_qr_mode("web")
     frame = pc_streamer.capture_stream_frame(force=True)
     panel.mirror.set_jpeg_frame(frame.jpeg_bytes)
     panel.close()
     bar.close()
+
+
+def test_wireless_adb_self_loop_guard_qr_payload_and_mdns_parser() -> None:
+    # 1. Prevent accidental self-loop connecting ADB to PC's own SDP port (192.168.0.106:8765)
+    ok, msg = connect_wireless_adb("192.168.0.106:8765", adb_bin="adb", local_ip="192.168.0.106", mesh_port=8765)
+    assert ok is False and "当前这台电脑的地址" in msg
+
+    pres = pair_wireless_adb("192.168.0.106:8765", "123456", local_ip="192.168.0.106", mesh_port=8765, adb_bin="adb")
+    assert pres["ok"] is False and "这台电脑的地址" in pres["message"]
+
+    # 2. Android 11+ Wireless Debugging QR payload format (`WIFI:T:ADB;S:...;P:...;;`)
+    pairer = WirelessADBQRPairer(local_ip="192.168.0.106", mesh_port=8765, adb_bin="adb")
+    qr_str = pairer.qr_payload
+    assert qr_str.startswith("WIFI:T:ADB;S:skydive_") and qr_str.endswith(";;")
+    mat = encode_qr_matrix(qr_str)
+    assert len(mat) >= 29
+
+    # 3. Raw mDNS SRV + A packet parser for `_adb-tls-pairing._tcp.local`
+    def _enc_name(name: str) -> bytes:
+        return b"".join(bytes([len(p)]) + p.encode("utf-8") for p in name.split(".")) + b"\x00"
+
+    hdr = struct.pack(">HHHHHH", 0, 0x8400, 0, 2, 0, 0)
+    srv_name = _enc_name("skydive_abc._adb-tls-pairing._tcp.local")
+    srv_target = _enc_name("android.local")
+    srv_rdata = struct.pack(">HHH", 0, 0, 37421) + srv_target
+    rr_srv = srv_name + struct.pack(">HHIH", 33, 1, 120, len(srv_rdata)) + srv_rdata
+
+    a_rdata = bytes([192, 168, 0, 103])
+    rr_a = srv_target + struct.pack(">HHIH", 1, 1, 120, 4) + a_rdata
+
+    parsed = parse_mdns_adb_packet(hdr + rr_srv + rr_a, sender_ip="192.168.0.103")
+    assert len(parsed) == 1
+    assert parsed[0].kind == "pairing"
+    assert parsed[0].ip == "192.168.0.103"
+    assert parsed[0].port == 37421
