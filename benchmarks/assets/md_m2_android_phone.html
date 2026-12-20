@@ -1,0 +1,39 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"/>
+<style>
+  * { box-sizing: border-box; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+  body { margin: 0; background: #0b1120; color: #f8fafc; padding: 20px 16px; user-select: none; }
+  h2 { color: #38bdf8; font-size: 20px; margin: 10px 0 20px; }
+  .star-btn {
+    width: 100%; height: 84px; border-radius: 16px; border: 2px solid #f59e0b;
+    background: #1e293b; color: #fde68a; font-size: 18px; font-weight: 800; cursor: pointer; margin-bottom: 24px;
+  }
+  .star-btn.active { background: #b45309; color: #ffffff; border-color: #fef08a; }
+  .arch-btn {
+    width: 100%; height: 88px; border-radius: 16px; border: 2px solid #34d399;
+    background: #065f46; color: #ffffff; font-size: 19px; font-weight: 800; cursor: pointer;
+  }
+  .arch-btn.done { background: #10b981; color: #022c22; }
+  .status { margin-top: 22px; font-size: 16px; color: #a7f3d0; font-weight: 700; text-align: center; }
+</style></head><body>
+  <div style="color:#94a3b8;font-size:13px;">5G · Android 手机端素材夹</div>
+  <h2>📱 萌宠表情同步助手</h2>
+  <button id="starBtn" class="star-btn" onclick="toggleStar()">⭐ 标记手机收藏 (未收藏)</button>
+  <button id="archBtn" class="arch-btn" onclick="doArchive()">📥 确认同步归档</button>
+  <div id="stTxt" class="status">等待双端协同操作…</div>
+<script>
+  window.__m2Phone = { starred: false, archived: false };
+  function toggleStar() {
+    window.__m2Phone.starred = true;
+    const b = document.getElementById("starBtn");
+    b.classList.add("active");
+    b.textContent = "⭐ 已标记手机收藏！";
+    document.getElementById("stTxt").textContent = "已由用户在电脑镜像端点击收藏";
+  }
+  function doArchive() {
+    window.__m2Phone.archived = true;
+    const b = document.getElementById("archBtn");
+    b.classList.add("done");
+    b.textContent = "✅ 已完成手机同步归档！";
+    document.getElementById("stTxt").textContent = "🎉 手机端归档完毕";
+  }
+</script></body></html>

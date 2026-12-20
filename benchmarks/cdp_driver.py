@@ -179,9 +179,9 @@ class CDPBrowserSession:
         resp = await asyncio.wait_for(fut, timeout=15.0)
         return resp.get("result", {})
 
-    def _call_coro(self, coro: Any) -> Any:
+    def _call_coro(self, coro: Any, timeout: float = 18.0) -> Any:
         fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return fut.result(timeout=18.0)
+        return fut.result(timeout=timeout)
 
     def cmd(self, method: str, params: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         return self._call_coro(self._send_cmd(method, params))
@@ -225,9 +225,25 @@ class CDPBrowserSession:
         return Image.open(io.BytesIO(raw)).convert("RGB")
 
     def close(self) -> None:
-        try:
+        async def _graceful_close() -> None:
+            if self._recv_task is not None and not self._recv_task.done():
+                self._recv_task.cancel()
+            for fut in list(self._pending.values()):
+                if not fut.done():
+                    fut.cancel()
+            self._pending.clear()
             if self._ws is not None:
-                self._call_coro(self._ws.close())
+                try:
+                    await self._ws.close()
+                except Exception:
+                    pass
+            cur = asyncio.current_task()
+            for task in asyncio.all_tasks():
+                if task is not cur and not task.done():
+                    task.cancel()
+
+        try:
+            self._call_coro(_graceful_close(), timeout=3.0)
         except Exception:
             pass
         try:
@@ -239,7 +255,7 @@ class CDPBrowserSession:
                 subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True, timeout=5.0)
             except Exception:
                 pass
-        time.sleep(0.25)
+        time.sleep(0.20)
         shutil.rmtree(self.prof_dir, ignore_errors=True)
 
 
@@ -537,6 +553,15 @@ class CDPDesktopActor:
                 ok, info = self.on_launch_app(app_name)
                 return {"status": "ok", "app": app_name, "launched": info} if ok else {"status": "error", "error": info}
             return {"status": "error", "error": f"launch_app handler not bound for {app_name}"}
+
+        if name == "mobile_nav":
+            btn = str(args.get("button", "home")).lower().strip()
+            self.cdp.eval_js(f"window.dispatchEvent(new CustomEvent('android_nav', {{detail: {json.dumps(btn)}}}));")
+            if btn == "back":
+                self.cdp.eval_js("if (window.__onAndroidBack) window.__onAndroidBack();")
+            elif btn == "home":
+                self.cdp.eval_js("if (window.__onAndroidHome) window.__onAndroidHome();")
+            return {"status": "ok", "button": btn}
 
         return {"status": "error", "error": f"Unknown tool: {name}"}
 

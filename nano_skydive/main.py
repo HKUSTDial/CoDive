@@ -15,10 +15,14 @@ from dotenv import load_dotenv
 
 from .actor import DesktopActor, SafetyGuard
 from .audio import VoiceListener
+from .background import BackgroundWorkspace, WorkspaceRoutedActor, WorkspaceRoutedStreamer
 from .brain import DemoBrain, GeminiLiveBrain, OpenAICompatBrain, OpenAIRealtimeBrain, ToolDispatcher
+from .coords import VALID_COORD_PROFILES, infer_coord_profile, recommended_max_frame_dim
 from .grounder import VisualGrounder
 from .imitate import TrajectoryRecorder
-from .overlay import NullOverlay, SkydiveCommandBar, SkydiveOverlay
+from .mesh import MultiDeviceDispatcher, SkydiveMeshHub
+from .mobile_adb import connect_wireless_adb
+from .overlay import NullOverlay, SkydiveBackgroundPopup, SkydiveCommandBar, SkydiveMeshPanel, SkydiveOverlay
 from .protocol import AgentState, CollabMode, Config, OverlayEvent
 from .screen import CoordinateMapper, ScreenStreamer, enable_dpi_awareness
 
@@ -58,6 +62,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--monitor", type=int, help="Target monitor index (1 = primary monitor).")
     p.add_argument("--fps", type=float, help="Screen streaming frame rate (default: 1.0 FPS).")
     p.add_argument("--no-confirm", action="store_true", help="Skip confirmation hold on sensitive actions.")
+    p.add_argument("--mesh", action="store_true", help="Enable SDP/1.0 Multi-Device Synergy Hub (Android Phone <-> PC).")
+    p.add_argument("--no-mesh", action="store_true", help="Disable SDP/1.0 Multi-Device Synergy Hub.")
+    p.add_argument("--mesh-port", type=int, help="TCP port for SDP/1.0 HTTP + WebSocket Hub (default: 8765).")
+    p.add_argument("--mesh-token", help="Pairing token for SDP/1.0 Mobile Cockpit (auto-generated if omitted).")
+    p.add_argument("--adb-connect", help="Connect to an Android phone over Wireless ADB (e.g. 192.168.0.108:5555).")
+    p.add_argument("--adb-pair", nargs=2, metavar=("IP_PORT", "CODE"), help="Pair Android 11+ Wireless Debugging (ip:pair_port 6_digit_code).")
+    p.add_argument("--no-adb", action="store_true", help="Disable automatic USB/Wireless ADB Android discovery.")
+    p.add_argument("--yield-sec", type=float, help="Seconds to return mouse permission to human on movement before auto-resuming (default: 2.0).")
+    p.add_argument("--no-phantom-cursor", action="store_true", help="Disable instant cursor snap-back after AI clicks.")
+    p.add_argument("--background", action="store_true", help="Run PC tasks in zero-interference Background Workspace (default).")
+    p.add_argument("--foreground", action="store_true", help="Operate directly on foreground Windows desktop instead of Background Workspace.")
+    p.add_argument("--no-auto-popup", action="store_true", help="Do not automatically pop up Background Workspace preview on completion.")
+    p.add_argument(
+        "--coord-space",
+        choices=list(VALID_COORD_PROFILES),
+        help="Coordinate harness space: auto (default), norm_1000 (Qwen), image_px (GPT/Terra/DeepSeek), claude_px (720p/WXGA), norm_1 (Kimi), vp_1080p, vp_720p, gemini_yx.",
+    )
     return p
 
 
@@ -107,8 +128,35 @@ def load_config(argv: Optional[list[str]] = None) -> tuple[Config, argparse.Name
         cfg.fps = args.fps
     if args.no_confirm:
         cfg.confirm_sensitive = False
+    if args.mesh or args.adb_connect:
+        cfg.mesh_enabled = True
+    if args.no_mesh:
+        cfg.mesh_enabled = False
+    if args.mesh_port is not None:
+        cfg.mesh_port = args.mesh_port
+    if args.mesh_token is not None:
+        cfg.mesh_token = args.mesh_token
+    if args.adb_connect:
+        cfg.adb_connect = args.adb_connect
+    if args.no_adb:
+        cfg.adb_enabled = False
+    if args.yield_sec is not None:
+        cfg.human_yield_sec = max(0.3, float(args.yield_sec))
+    if args.no_phantom_cursor:
+        cfg.phantom_cursor = False
+    if args.background:
+        cfg.background_mode = True
+    if args.foreground:
+        cfg.background_mode = False
+    if args.no_auto_popup:
+        cfg.auto_popup_on_done = False
+    if args.coord_space:
+        cfg.coord_space = args.coord_space
 
     cfg.__post_init__()
+    active_model = cfg.gemini_model if cfg.provider == "gemini" else cfg.openai_model
+    resolved_coord = infer_coord_profile(active_model, cfg.provider, cfg.coord_space)
+    cfg.max_frame_dim = recommended_max_frame_dim(resolved_coord, cfg.max_frame_dim)
     return cfg, args
 
 
@@ -126,14 +174,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     enable_dpi_awareness()
     cfg, args = load_config(argv)
 
-    streamer = ScreenStreamer(
+    fg_streamer = ScreenStreamer(
         monitor_index=cfg.monitor_index,
         max_dim=cfg.max_frame_dim,
         jpeg_quality=cfg.jpeg_quality,
         diff_threshold=cfg.frame_diff_threshold,
         heartbeat_sec=cfg.heartbeat_frame_sec,
     )
-    mapper = CoordinateMapper(streamer.monitor_rect)
+    fg_mapper = CoordinateMapper(fg_streamer.monitor_rect)
     ui_cmd_queue: queue.Queue[str] = queue.Queue()
 
     app = None
@@ -142,29 +190,129 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         app = QApplication.instance() or QApplication(sys.argv[:1])
         exclude_capture = not (args.capture_overlay or cfg.demo_mode)
-        overlay: Any = SkydiveOverlay(streamer.monitor_rect, exclude_from_capture=exclude_capture)
+        overlay: Any = SkydiveOverlay(fg_streamer.monitor_rect, exclude_from_capture=exclude_capture)
+        overlay._bg_mode_active = cfg.background_mode
         overlay.show()
     else:
         overlay = NullOverlay()
 
+    emit_sink: list[Callable[[OverlayEvent], None]] = [overlay.push]
+
+    def emit_overlay(ev: OverlayEvent) -> None:
+        emit_sink[0](ev)
+
     def on_state_change(state: AgentState, reason: str) -> None:
-        overlay.push(OverlayEvent("state", {"state": state, "reason": reason}))
+        emit_overlay(OverlayEvent("state", {"state": state, "reason": reason}))
         if state in (AgentState.PAUSED, AgentState.STOPPED):
-            overlay.push(OverlayEvent("stop_speech", {}))
+            emit_overlay(OverlayEvent("stop_speech", {}))
         if reason:
             print(f"[State -> {state.value}] {reason}")
 
     def on_interrupt(reason: str) -> None:
-        overlay.push(OverlayEvent("stop_speech", {}))
-        overlay.push(OverlayEvent("toast", {"text": f"Interrupted: {reason}"}))
+        emit_overlay(OverlayEvent("stop_speech", {}))
+        emit_overlay(OverlayEvent("toast", {"text": f"Interrupted: {reason}"}))
 
     guard = SafetyGuard(
         takeover_threshold_px=cfg.takeover_threshold_px,
+        human_yield_sec=cfg.human_yield_sec,
         on_state_change=on_state_change,
         on_interrupt=on_interrupt,
     )
     guard.on_collab_continue = lambda: ui_cmd_queue.put("/continue")
+    guard.on_toggle_popup = lambda: emit_overlay(OverlayEvent("toggle_bg_popup", {}))
     guard.start_listeners()
+
+    fg_actor = DesktopActor(
+        mapper=fg_mapper,
+        guard=guard,
+        emit_overlay=emit_overlay,
+        dry_run=cfg.dry_run,
+        collab_mode=cfg.collab_mode,
+        confirm_sensitive=cfg.confirm_sensitive,
+        confirm_callback=_terminal_confirm,
+        verify_execution=cfg.verify_execution,
+        thumb_fn=fg_streamer.quick_thumb,
+        phantom_cursor=cfg.phantom_cursor,
+    )
+    bg_workspace = BackgroundWorkspace(
+        guard=guard,
+        emit_overlay=emit_overlay,
+        dry_run=cfg.dry_run,
+    )
+    actor: Any = WorkspaceRoutedActor(
+        fg_actor=fg_actor,
+        bg_workspace=bg_workspace,
+        background_mode=cfg.background_mode,
+    )
+    streamer: Any = WorkspaceRoutedStreamer(
+        fg_streamer=fg_streamer,
+        bg_workspace=bg_workspace,
+        use_bg_fn=lambda: actor.effective_background_active,
+    )
+    if cfg.background_mode and not cfg.dry_run:
+        bg_workspace.start_warmup()
+    grounder = VisualGrounder(cfg, streamer)
+
+    mesh_hub: Optional[SkydiveMeshHub] = None
+    if cfg.mesh_enabled or getattr(args, "adb_pair", None):
+        from .mesh import detect_lan_ipv4
+        from .mobile_adb import pair_wireless_adb
+
+        lan_ip = detect_lan_ipv4()
+        if getattr(args, "adb_pair", None):
+            p_hp, p_code = args.adb_pair
+            pres = pair_wireless_adb(p_hp, p_code, local_ip=lan_ip, mesh_port=cfg.mesh_port)
+            print(f"[ADB Pair] {p_hp} -> {pres.get('message')}")
+        if cfg.adb_connect:
+            ok, msg = connect_wireless_adb(cfg.adb_connect, local_ip=lan_ip, mesh_port=cfg.mesh_port)
+            print(f"[ADB Connect] {cfg.adb_connect} -> {msg} (ok={ok})")
+        mesh_hub = SkydiveMeshHub(
+            config=cfg,
+            pc_streamer=streamer,
+            pc_actor=actor,
+            guard=guard,
+            ui_cmd_queue=ui_cmd_queue,
+            emit_overlay=overlay.push,
+            host=cfg.mesh_host,
+            port=cfg.mesh_port,
+            token=cfg.mesh_token or None,
+            stream_fps=cfg.mesh_fps,
+            auto_adb=cfg.adb_enabled,
+        )
+        emit_sink[0] = mesh_hub.emit_overlay
+        mesh_hub.on_hub_state_listeners.append(
+            lambda snap: overlay.push(
+                OverlayEvent(
+                    "mesh_badge",
+                    {
+                        "count": snap.get("connected_clients", 0),
+                        "phone_online": any(d.get("id") == "phone" and d.get("online") for d in snap.get("devices", [])),
+                    },
+                )
+            )
+        )
+        dispatcher: ToolDispatcher = MultiDeviceDispatcher(
+            actor=actor,
+            grounder=grounder,
+            emit_overlay=emit_overlay,
+            hub=mesh_hub,
+            coord_profile=infer_coord_profile(
+                cfg.gemini_model if cfg.provider == "gemini" else cfg.openai_model,
+                cfg.provider,
+                cfg.coord_space,
+            ),
+        )
+    else:
+        dispatcher = ToolDispatcher(
+            actor=actor,
+            grounder=grounder,
+            emit_overlay=emit_overlay,
+            coord_profile=infer_coord_profile(
+                cfg.gemini_model if cfg.provider == "gemini" else cfg.openai_model,
+                cfg.provider,
+                cfg.coord_space,
+            ),
+        )
 
     provider = cfg.provider.lower().strip()
     uses_vad_listener = provider in ("openai_compat", "mock") or not cfg.voice_enabled
@@ -184,61 +332,73 @@ def main(argv: Optional[list[str]] = None) -> int:
         if uses_vad_listener:
             voice_listener = VoiceListener(
                 on_transcript=lambda txt: ui_cmd_queue.put(txt),
-                on_barge_in=lambda: guard.interrupt("Voice barge-in"),
-                on_status=lambda txt, spk: overlay.push(OverlayEvent("voice_status", {"text": txt, "speaking": spk})),
+                on_barge_in=lambda: emit_overlay(OverlayEvent("stop_speech", {})),
+                on_status=lambda txt, spk: emit_overlay(OverlayEvent("voice_status", {"text": txt, "speaking": spk})),
                 is_tts_playing=lambda: bool(overlay.command_bar and overlay.command_bar.is_speaking()),
             )
+
+        mesh_panel: Optional[SkydiveMeshPanel] = None
+        toggle_mesh_cb: Optional[Callable[[], None]] = None
+        if mesh_hub is not None:
+            mesh_panel = SkydiveMeshPanel(
+                hub=mesh_hub,
+                monitor_geo=overlay.geometry(),
+                exclude_from_capture=not (args.capture_overlay or cfg.demo_mode),
+            )
+            overlay.attach_mesh_panel(mesh_panel)
+            toggle_mesh_cb = lambda: mesh_panel.hide() if (mesh_panel and mesh_panel.isVisible()) else (mesh_panel.show() if mesh_panel else None)
+
+        bg_popup = SkydiveBackgroundPopup(
+            bg_workspace=bg_workspace,
+            monitor_geo=overlay.geometry(),
+            auto_popup_on_done=cfg.auto_popup_on_done,
+            exclude_from_capture=not (args.capture_overlay or cfg.demo_mode),
+        )
+        overlay.attach_bg_popup(bg_popup)
 
         bar = SkydiveCommandBar(
             monitor_geo=overlay.geometry(),
             initial_mode=cfg.collab_mode,
-            on_submit_command=lambda cmd: ui_cmd_queue.put(cmd),
+            on_submit_command=lambda cmd: mesh_hub.submit_command(cmd, source="pc") if mesh_hub else ui_cmd_queue.put(cmd),
             on_toggle_mic=lambda on: voice_listener.set_enabled(on) if voice_listener else None,
             on_toggle_tts=toggle_tts,
             on_toggle_pause=toggle_pause,
             on_quit=lambda: guard.emergency_stop("Closed from floating bar"),
+            on_toggle_mesh=toggle_mesh_cb,
+            on_toggle_bg_mode=lambda en: actor.set_background_mode(en, source="pc"),
+            on_toggle_popup=bg_popup.toggle_popup,
+            background_mode=cfg.background_mode,
             exclude_from_capture=not (args.capture_overlay or cfg.demo_mode),
             mic_active=auto_mic if uses_vad_listener else cfg.voice_enabled,
             tts_active=cfg.voice_enabled,
         )
         overlay.attach_command_bar(bar)
         bar.show()
+        # Keep Multi-Device Continuity panel tucked away until explicitly opened or `--adb-connect`/`--adb-pair` passed
+        if mesh_panel is not None and (cfg.adb_connect or getattr(args, "adb_pair", None)):
+            mesh_panel.show()
         if voice_listener and auto_mic:
             voice_listener.start()
 
-    actor = DesktopActor(
-        mapper=mapper,
-        guard=guard,
-        emit_overlay=overlay.push,
-        dry_run=cfg.dry_run,
-        collab_mode=cfg.collab_mode,
-        confirm_sensitive=cfg.confirm_sensitive,
-        confirm_callback=_terminal_confirm,
-        verify_execution=cfg.verify_execution,
-        thumb_fn=streamer.quick_thumb,
-    )
-    grounder = VisualGrounder(cfg, streamer)
-    dispatcher = ToolDispatcher(actor=actor, grounder=grounder, emit_overlay=overlay.push)
-
     recorder = TrajectoryRecorder(
-        streamer=streamer,
-        mapper=mapper,
+        streamer=fg_streamer,
+        mapper=fg_mapper,
         ignore_rect_fn=lambda: overlay.command_bar.physical_rect() if getattr(overlay, "command_bar", None) else None,
-        on_proactive_offer=lambda summary, _steps: overlay.push(OverlayEvent("proactive_offer", {"summary": summary})),
+        on_proactive_offer=lambda summary, _steps: emit_overlay(OverlayEvent("proactive_offer", {"summary": summary})),
     )
     if app is not None and not args.demo_once and not cfg.initial_task:
         recorder.start_passive_watch()
 
-    has_ui_input = (app is not None and not args.no_bar) or (sys.stdin is not None and sys.stdin.isatty())
+    has_ui_input = (app is not None and not args.no_bar) or (sys.stdin is not None and sys.stdin.isatty()) or (mesh_hub is not None)
     auto_exit = 0.6 if (args.demo_once or (cfg.demo_mode and not has_ui_input)) else None
     if provider == "mock" or cfg.demo_mode:
-        brain: Any = DemoBrain(cfg, streamer, dispatcher, guard, overlay.push, auto_exit_sec=auto_exit, ui_queue=ui_cmd_queue)
+        brain: Any = DemoBrain(cfg, streamer, dispatcher, guard, emit_overlay, auto_exit_sec=auto_exit, ui_queue=ui_cmd_queue, mesh_hub=mesh_hub)
     elif provider == "openai_compat":
-        brain = OpenAICompatBrain(cfg, streamer, dispatcher, guard, overlay.push, ui_queue=ui_cmd_queue, recorder=recorder)
+        brain = OpenAICompatBrain(cfg, streamer, dispatcher, guard, emit_overlay, ui_queue=ui_cmd_queue, recorder=recorder, mesh_hub=mesh_hub)
     elif provider == "openai":
-        brain = OpenAIRealtimeBrain(cfg, streamer, dispatcher, guard, overlay.push, ui_queue=ui_cmd_queue)
+        brain = OpenAIRealtimeBrain(cfg, streamer, dispatcher, guard, emit_overlay, ui_queue=ui_cmd_queue, mesh_hub=mesh_hub)
     else:
-        brain = GeminiLiveBrain(cfg, streamer, dispatcher, guard, overlay.push, ui_queue=ui_cmd_queue)
+        brain = GeminiLiveBrain(cfg, streamer, dispatcher, guard, emit_overlay, ui_queue=ui_cmd_queue, mesh_hub=mesh_hub)
 
     exit_code = 0
     worker_done = threading.Event()
@@ -282,6 +442,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         if voice_listener is not None:
             voice_listener.stop()
         guard.stop_listeners()
+        bg_workspace.close()
         overlay.close()
 
     if worker_err:

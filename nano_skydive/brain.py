@@ -22,6 +22,7 @@ from google.genai import types
 
 from .actor import DesktopActor, SafetyGuard
 from .audio import AudioDuplex, synthesize_tts_mp3
+from .coords import CoordinateHarness, infer_coord_profile
 from .grounder import VisualGrounder
 from .imitate import DemoStep, LearnerStepWatcher, TrajectoryRecorder, build_imitation_prompt
 from .protocol import (
@@ -88,10 +89,17 @@ class ActionStreamParser:
 
 
 class ToolDispatcher:
-    """Bridges tool/streamed actions -> honest System-2 VisualGrounder -> interruptible DesktopActor."""
+    """Bridges tool/streamed actions -> Multi-Model CoordinateHarness -> System-2 Grounder -> Actor."""
 
-    def __init__(self, actor: DesktopActor, grounder: VisualGrounder, emit_overlay: Callable[[OverlayEvent], None]) -> None:
+    def __init__(
+        self,
+        actor: DesktopActor,
+        grounder: VisualGrounder,
+        emit_overlay: Callable[[OverlayEvent], None],
+        coord_profile: str = "norm_1000",
+    ) -> None:
         self.actor, self.grounder, self.emit_overlay = actor, grounder, emit_overlay
+        self.coord_harness = CoordinateHarness(profile=coord_profile)
 
     async def dispatch(self, name: str, raw_args: Optional[dict[str, Any]], epoch: Optional[int] = None) -> dict[str, Any]:
         act_epoch = self.actor.guard.current_epoch if epoch is None else epoch
@@ -99,7 +107,7 @@ class ToolDispatcher:
         if aborted:
             return {"status": "interrupted", "reason": why}
 
-        args = dict(raw_args or {})
+        args = self.coord_harness.normalize_tool_args(name, dict(raw_args or {}), device="pc")
         grounding_meta: dict[str, Any] = {}
         if self.grounder.enabled and name in ("click", "long_press", "type_text") and args.get("target") and args.get("x") is not None and args.get("y") is not None:
             gres = await self.grounder.refine(str(args["target"]), float(args["x"]), float(args["y"]))
@@ -196,6 +204,23 @@ def _annotate_missed_point_jpeg(jpeg_bytes: bytes, norm_x: float, norm_y: float)
         return jpeg_bytes
 
 
+def _stamp_device_badge_jpeg(jpeg_bytes: bytes, label: str, rgb: tuple[int, int, int]) -> bytes:
+    """Stamp a tiny corner device badge IN-PLACE without altering image dimensions or 0..1000 coordinates."""
+    if not jpeg_bytes:
+        return jpeg_bytes
+    try:
+        img = Image.open(io.BytesIO(jpeg_bytes)).convert("RGB")
+        draw = ImageDraw.Draw(img)
+        bw = min(img.width - 8, max(108, len(label) * 8 + 18))
+        draw.rectangle((4, 4, 4 + bw, 24), fill=(15, 23, 42), outline=rgb, width=2)
+        draw.text((11, 8), label, fill=rgb)
+        out = io.BytesIO()
+        img.save(out, format="JPEG", quality=85)
+        return out.getvalue()
+    except Exception:
+        return jpeg_bytes
+
+
 def _extract_primary_xy(action_entry: dict[str, Any]) -> Optional[tuple[float, float]]:
     a = action_entry.get("args") or {}
     if a.get("x") is not None and a.get("y") is not None:
@@ -212,6 +237,79 @@ _COLLAB_PHRASES = (
 _TEACH_PHRASES = ("手把手教我", "教我怎么", "别替我点", "实时指引", "teach me how")
 
 
+_PURE_STOP_PHRASES = {
+    "停", "停下", "停止", "停一下", "等等", "等一下", "别动", "别点了", "算了", "取消",
+    "stop", "wait", "hold on", "cancel", "abort", "pause",
+}
+_OVERRIDE_TOKENS = (
+    "别", "不要", "不对", "不是", "改成", "换成", "改搜", "换一", "重新", "错了", "停", "等等", "取消", "算了",
+    "stop", "wait", "hold on", "cancel", "instead", "change to", "switch to", "no,", "not that", "wrong",
+)
+_APPEND_PREFIXES = (
+    "然后", "接着", "顺便", "再", "还有", "另外", "同时", "并且", "之后",
+    "then ", "and ", "also ", "after that", "next ",
+)
+
+
+def classify_followup_intent(text: str, was_running: bool) -> str:
+    """Classify incoming user utterance while a task is active: 'abort' | 'append' | 'redirect' | 'new'."""
+    clean = text.strip()
+    low = clean.lower().rstrip("。.!！?？,，")
+    if low in _PURE_STOP_PHRASES:
+        return "abort"
+    if not was_running:
+        return "new"
+    if any(tok in low for tok in _OVERRIDE_TOKENS):
+        return "redirect"
+    if any(low.startswith(p) for p in _APPEND_PREFIXES) or len(clean) <= 36:
+        return "append"
+    return "redirect"
+
+
+class ContinuousPerceptionBuffer:
+    """Rolling ~5 FPS background video buffer providing <1ms latest-frame access & fast settle detection."""
+
+    def __init__(self, streamer: ScreenStreamer, fps: float = 5.0) -> None:
+        self.streamer = streamer
+        self.interval = 1.0 / max(1.0, float(fps))
+        self._latest_frame: Optional[ Any ] = None
+        self._latest_ts: float = 0.0
+        self._last_diff: float = 100.0
+        self._task: Optional[asyncio.Task[None]] = None
+
+    def start(self, stop_event: asyncio.Event) -> None:
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._loop(stop_event), name="skydive-rolling-video")
+
+    def stop(self) -> None:
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+        self._task = None
+
+    async def _loop(self, stop_event: asyncio.Event) -> None:
+        while not stop_event.is_set():
+            try:
+                f = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
+                if f is not None:
+                    self._latest_frame = f
+                    self._latest_ts = time.monotonic()
+                    self._last_diff = f.diff_score
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                pass
+            await asyncio.sleep(self.interval)
+
+    async def grab_fresh(self, max_age_sec: float = 0.22) -> Any:
+        if self._latest_frame is not None and (time.monotonic() - self._latest_ts) <= max_age_sec:
+            return self._latest_frame
+        f = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
+        if f is not None:
+            self._latest_frame = f
+            self._latest_ts = time.monotonic()
+        return f
+
+
 def infer_effective_collab_mode(task_text: str, configured_mode: CollabMode) -> CollabMode:
     """In AUTO mode, automatically promote '一步步来/和我一起' to COLLAB and '手把手教我' to TEACH."""
     if configured_mode != CollabMode.AUTO:
@@ -224,16 +322,37 @@ def infer_effective_collab_mode(task_text: str, configured_mode: CollabMode) -> 
     return CollabMode.AUTO
 
 
-def _handle_runtime_command(text: str, actor: DesktopActor, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None]) -> bool:
+def _handle_runtime_command(
+    text: str,
+    actor: DesktopActor,
+    guard: SafetyGuard,
+    emit_overlay: Callable[[OverlayEvent], None],
+    mesh_hub: Optional[Any] = None,
+) -> bool:
     """Handle live slash commands (/mode act|teach|collab|auto, /pause, /resume) without restarting."""
     low = text.strip().lower()
     if low.startswith("/mode "):
         m_str = low.split(None, 1)[1].strip()
         if m_str in ("auto", "act", "teach", "collab", "imitate"):
-            actor.collab_mode = CollabMode(m_str)
-            emit_overlay(OverlayEvent("toast", {"text": f"Mode -> {m_str.upper()}"}))
+            new_mode = CollabMode(m_str)
+            if mesh_hub is not None:
+                mesh_hub.sync_collab_mode(new_mode, source="pc")
+            else:
+                actor.collab_mode = new_mode
+                emit_overlay(OverlayEvent("toast", {"text": f"Mode -> {m_str.upper()}"}))
             print(f"[Mode] Switched collaboration mode to {m_str.upper()}")
             return True
+    if low in ("/bg", "/bg on", "/background"):
+        if hasattr(actor, "set_background_mode"):
+            actor.set_background_mode(True, source="cmd")
+        return True
+    if low in ("/bg off", "/foreground"):
+        if hasattr(actor, "set_background_mode"):
+            actor.set_background_mode(False, source="cmd")
+        return True
+    if low == "/popup":
+        emit_overlay(OverlayEvent("toggle_bg_popup", {}))
+        return True
     if low == "/pause":
         guard.pause("Paused via command")
         return True
@@ -284,8 +403,9 @@ def build_openai_realtime_session_update(config: Config) -> dict[str, Any]:
 class GeminiLiveBrain:
     """Bidirectional Gemini Live Audio+Video brain, plus streaming text-mode fallback for `--text-only`."""
 
-    def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None], ui_queue: Optional[queue.Queue[str]] = None) -> None:
+    def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None], ui_queue: Optional[queue.Queue[str]] = None, mesh_hub: Optional[Any] = None) -> None:
         self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay, self.ui_queue = config, streamer, dispatcher, guard, emit_overlay, ui_queue
+        self.mesh_hub = mesh_hub
         self.last_trace: list[dict[str, Any]] = []
         self.audio = AudioDuplex(input_rate=16000, output_rate=24000, enabled=config.voice_enabled)
         self._bg_tasks: set[asyncio.Task[Any]] = set()
@@ -294,9 +414,16 @@ class GeminiLiveBrain:
         if not self.config.gemini_api_key:
             raise RuntimeError("GEMINI_API_KEY is missing. Set it in .env or run with --demo.")
 
+        if self.mesh_hub is not None:
+            await self.mesh_hub.start()
+
         # Native-audio Live models reject TEXT-only modality; use streaming Gemini VLM for --text-only (P0-4)
         if not self.config.voice_enabled and "native-audio" in self.config.gemini_model:
-            await self._run_text_streaming(stop_event)
+            try:
+                await self._run_text_streaming(stop_event)
+            finally:
+                if self.mesh_hub is not None:
+                    await self.mesh_hub.stop()
             return
 
         client = genai.Client(api_key=self.config.gemini_api_key, http_options={"api_version": "v1beta"})
@@ -331,6 +458,8 @@ class GeminiLiveBrain:
                         raise t.exception()  # type: ignore[misc]
         finally:
             self.audio.stop()
+            if self.mesh_hub is not None:
+                await self.mesh_hub.stop()
 
     async def _run_text_streaming(self, stop_event: asyncio.Event) -> None:
         client = genai.Client(api_key=self.config.gemini_api_key)
@@ -477,8 +606,9 @@ class GeminiLiveBrain:
 class OpenAIRealtimeBrain:
     """GA `gpt-realtime` bidirectional voice + vision WebSocket brain with non-blocking tool execution."""
 
-    def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None], ui_queue: Optional[queue.Queue[str]] = None) -> None:
+    def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None], ui_queue: Optional[queue.Queue[str]] = None, mesh_hub: Optional[Any] = None) -> None:
         self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay, self.ui_queue = config, streamer, dispatcher, guard, emit_overlay, ui_queue
+        self.mesh_hub = mesh_hub
         self.last_trace: list[dict[str, Any]] = []
         self.audio = AudioDuplex(input_rate=24000, output_rate=24000, enabled=config.voice_enabled)
         self._bg_tasks: set[asyncio.Task[Any]] = set()
@@ -486,6 +616,9 @@ class OpenAIRealtimeBrain:
     async def run(self, stop_event: asyncio.Event) -> None:
         if not self.config.openai_api_key:
             raise RuntimeError("OPENAI_API_KEY is missing. Set it in .env or run with --demo.")
+
+        if self.mesh_hub is not None:
+            await self.mesh_hub.start()
 
         url = f"wss://api.openai.com/v1/realtime?model={self.config.openai_model}"
         headers = {"Authorization": f"Bearer {self.config.openai_api_key}"}
@@ -516,6 +649,8 @@ class OpenAIRealtimeBrain:
                         raise t.exception()  # type: ignore[misc]
         finally:
             self.audio.stop()
+            if self.mesh_hub is not None:
+                await self.mesh_hub.stop()
 
     async def _send_frame(self, ws: Any, frame_bytes: bytes) -> None:
         b64 = base64.b64encode(frame_bytes).decode("ascii")
@@ -620,6 +755,7 @@ class OpenAICompatBrain:
         recorder: Optional[TrajectoryRecorder] = None,
         learner_timeout_sec: float = 18.0,
         learner_trigger_fn: Optional[Callable[[], Optional[tuple[float, float]]]] = None,
+        mesh_hub: Optional[Any] = None,
     ) -> None:
         self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay, self.ui_queue = (
             config, streamer, dispatcher, guard, emit_overlay, ui_queue
@@ -627,26 +763,42 @@ class OpenAICompatBrain:
         self.recorder = recorder
         self.learner_timeout_sec = learner_timeout_sec
         self.learner_trigger_fn = learner_trigger_fn
+        self.mesh_hub = mesh_hub
         self.last_trace: list[dict[str, Any]] = []
         self._unfinished_goal: str = ""
         self._completed_steps: list[str] = []
         self._collab_session_active: bool = False
+        self._followup_queue: list[str] = []
+        self._task_lock = asyncio.Lock()
+        self.perception = ContinuousPerceptionBuffer(streamer, fps=5.0)
+        resolved_profile = infer_coord_profile(config.openai_model, config.provider, config.coord_space)
+        if hasattr(self.dispatcher, "coord_harness"):
+            self.dispatcher.coord_harness.profile = resolved_profile
 
-    def _collect_partner_clicks_norm(self) -> list[tuple[float, float]]:
-        raw = self.guard.drain_human_clicks()
-        if not raw:
-            return []
-        ignore = self.recorder.ignore_rect_fn() if (self.recorder and self.recorder.ignore_rect_fn) else None
-        out: list[tuple[float, float]] = []
-        mapper = self.dispatcher.actor.mapper
-        for sx, sy in raw:
-            if ignore and ignore[0] <= sx <= ignore[2] and ignore[1] <= sy <= ignore[3]:
-                continue
-            out.append(mapper.to_norm(sx, sy))
-        return out[-6:]
+    def _collect_partner_clicks_norm(self) -> list[Any]:
+        out: list[Any] = []
+        actor_obj = self.dispatcher.actor
+        if getattr(actor_obj, "effective_background_active", False) and hasattr(actor_obj, "bg_workspace"):
+            for bx, by in actor_obj.bg_workspace.drain_popup_clicks():
+                out.append((bx, by))
+        else:
+            raw = self.guard.drain_human_clicks()
+            ignore = self.recorder.ignore_rect_fn() if (self.recorder and self.recorder.ignore_rect_fn) else None
+            mapper = actor_obj.mapper
+            for sx, sy in raw:
+                if ignore and ignore[0] <= sx <= ignore[2] and ignore[1] <= sy <= ignore[3]:
+                    continue
+                out.append(mapper.to_norm(sx, sy))
+        if self.mesh_hub is not None:
+            rem = self.mesh_hub.drain_remote_partner_clicks()
+            for rx, ry in rem.get("pc", []):
+                out.append((rx, ry))
+            for rx, ry in rem.get("phone", []):
+                out.append({"device": "phone", "xy": (rx, ry)})
+        return out[-8:]
 
     def compose_redirected_goal(
-        self, new_instruction: str, was_in_flight: bool, partner_clicks: Optional[list[tuple[float, float]]] = None
+        self, new_instruction: str, was_in_flight: bool, partner_clicks: Optional[list[Any]] = None
     ) -> str:
         """Merge a mid-task human intervention/redirect (plus user's own mouse clicks!) with ongoing mission."""
         clean_new = new_instruction.strip()
@@ -669,16 +821,35 @@ class OpenAICompatBrain:
             "while still preserving any remaining parts of the mission that were not cancelled."
         )
 
+    @staticmethod
+    async def _cancel_and_await(task: Optional[asyncio.Task[Any]]) -> None:
+        """Strictly serialize cancellation so old task actions & finally-blocks NEVER interleave with a new turn."""
+        if task is None or task.done():
+            return
+        task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=1.5)
+        except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            pass
+
     async def run(self, stop_event: asyncio.Event) -> None:
         base_url = self.config.openai_base_url.rstrip("/")
         headers = {"Content-Type": "application/json"}
         if self.config.openai_api_key:
             headers["Authorization"] = f"Bearer {self.config.openai_api_key}"
+        if self.mesh_hub is not None:
+            await self.mesh_hub.start()
+        self.perception.start(stop_event)
         self.guard.set_state(AgentState.WATCHING, f"Ready ({self.config.openai_model})")
 
         if self.config.initial_task:
-            await self.run_task(self.config.initial_task, base_url, headers, stop_event)
-            stop_event.set()
+            try:
+                await self.run_task(self.config.initial_task, base_url, headers, stop_event)
+            finally:
+                self.perception.stop()
+                if self.mesh_hub is not None:
+                    await self.mesh_hub.stop()
+                stop_event.set()
             return
 
         print(f"[Nano-Skydive] Ready ({self.config.openai_model}). Use floating desktop bar, 🎙️ mic, 👣 示范, or terminal:")
@@ -696,6 +867,7 @@ class OpenAICompatBrain:
                 if low == "/clear_context":
                     self._unfinished_goal = ""
                     self._completed_steps.clear()
+                    self._followup_queue.clear()
                     self._collab_session_active = False
                     self.emit_overlay(OverlayEvent("collab_resumed", {}))
                     continue
@@ -706,8 +878,7 @@ class OpenAICompatBrain:
                     if self.guard.state == AgentState.PAUSED:
                         self.guard.resume("Resumed via Collab continue")
                     self.guard.interrupt("Collab continue next stage")
-                    if active_task and not active_task.done():
-                        active_task.cancel()
+                    await self._cancel_and_await(active_task)
                     p_clicks = self._collect_partner_clicks_norm()
                     self.emit_overlay(OverlayEvent("collab_resumed", {}))
                     cont_prompt = self.compose_redirected_goal(
@@ -723,8 +894,8 @@ class OpenAICompatBrain:
                     if self.recorder is not None:
                         self.recorder.start_recording()
                         self.emit_overlay(OverlayEvent("coach", {
-                            "title": "👣 轨迹示范录制中",
-                            "text": "请直接去操作软件（先点这里、后点那里…），完成后点下方【⚡ AI接力】！",
+                            "title": "示范录制中",
+                            "text": "请直接点击操作，完成后点下方【● 接力】",
                             "accent": "magenta",
                             "duration": 60.0,
                         }))
@@ -735,27 +906,42 @@ class OpenAICompatBrain:
                     if self.guard.state == AgentState.PAUSED:
                         self.guard.resume("Resumed for trajectory imitation")
                     self.guard.interrupt("Start trajectory imitation")
-                    if active_task and not active_task.done():
-                        active_task.cancel()
+                    await self._cancel_and_await(active_task)
                     steps = self.recorder.stop_recording() if (self.recorder and self.recorder.recording) else (self.recorder.get_steps() if self.recorder else [])
                     if not steps:
-                        self.emit_overlay(OverlayEvent("toast", {"text": "未录到操作轨迹，请先点【👣 示范】操作几步"}))
+                        self.emit_overlay(OverlayEvent("toast", {"text": "未录到操作轨迹，请先点【示范】操作几步"}))
                         continue
                     traj_jpg = self.recorder.render_annotated_trajectory_jpeg(steps) if self.recorder else None
                     active_task = asyncio.create_task(self.run_imitation(steps, traj_jpg, hint, base_url, headers, stop_event))
                     continue
 
-                if _handle_runtime_command(task_str, self.dispatcher.actor, self.guard, self.emit_overlay):
+                if _handle_runtime_command(task_str, self.dispatcher.actor, self.guard, self.emit_overlay, mesh_hub=self.mesh_hub):
                     if task_str.strip().lower().startswith("/mode ") and self.dispatcher.actor.collab_mode != CollabMode.COLLAB:
                         self._collab_session_active = False
                         self.emit_overlay(OverlayEvent("collab_resumed", {}))
                     continue
+
                 was_running = bool(active_task and not active_task.done())
+                intent = classify_followup_intent(task_str, was_running=was_running)
+
+                if intent == "abort":
+                    self._followup_queue.clear()
+                    self.guard.interrupt("User requested stop")
+                    await self._cancel_and_await(active_task)
+                    self.guard.set_state(AgentState.WATCHING, "已停止当前动作")
+                    self.emit_overlay(OverlayEvent("toast", {"text": "已立即停止当前任务"}))
+                    continue
+
+                if intent == "append" and was_running:
+                    self._followup_queue.append(task_str.strip())
+                    self.emit_overlay(OverlayEvent("toast", {"text": f"已追加连续指令: {task_str.strip()[:28]}"}))
+                    continue
+
                 if self.guard.state == AgentState.PAUSED:
                     self.guard.resume("Resumed by new user instruction")
                 self.guard.interrupt("New user instruction")
-                if was_running and active_task is not None:
-                    active_task.cancel()
+                await self._cancel_and_await(active_task)
+                self._followup_queue.clear()
                 p_clicks = self._collect_partner_clicks_norm() if (self._collab_session_active or self._unfinished_goal) else []
                 self.emit_overlay(OverlayEvent("collab_resumed", {}))
                 inferred = infer_effective_collab_mode(task_str, self.dispatcher.actor.collab_mode)
@@ -774,28 +960,73 @@ class OpenAICompatBrain:
                     )
                 )
         finally:
-            if active_task and not active_task.done():
-                active_task.cancel()
+            self.perception.stop()
+            await self._cancel_and_await(active_task)
             reader.cancel()
             ui_reader.cancel()
+            if self.mesh_hub is not None:
+                await self.mesh_hub.stop()
 
-    async def _wait_for_ui_settle(self, epoch: int, min_sec: float = 0.40, max_sec: float = 1.45) -> None:
-        """Wait for newly opened windows, browser omniboxes, or page loads to visually stabilize."""
+    async def _wait_for_human_mouse_idle(
+        self, task_epoch: int, pre_window_sec: float = 0.0
+    ) -> tuple[bool, bool]:
+        """Yield cursor permission while human moves/clicks/scrolls; in Background Mode only Pop-Up interaction yields!"""
+        rem_fn = getattr(self.dispatcher.actor, "human_active_remaining", self.guard.human_active_remaining)
+        if pre_window_sec > 0.0:
+            t_pre = time.monotonic() + pre_window_sec
+            while time.monotonic() < t_pre:
+                if self.guard.should_abort_task(task_epoch)[0]:
+                    return False, False
+                if rem_fn() > 0.0:
+                    break
+                await asyncio.sleep(0.08)
+
+        human_intervened = False
+        last_ui_ts = 0.0
+        while True:
+            if self.guard.should_abort_task(task_epoch)[0]:
+                return False, human_intervened
+            rem = rem_fn()
+            if rem <= 0.0:
+                break
+            human_intervened = True
+            now = time.monotonic()
+            if (now - last_ui_ts) >= 0.25:
+                last_ui_ts = now
+                msg = f"🤝 你正在操作工作台 · 停手 {rem:.1f}s 后自动继续"
+                self.guard.set_state(AgentState.GUIDING, msg)
+                self.emit_overlay(OverlayEvent("state", {"state": AgentState.GUIDING, "reason": msg}))
+            await asyncio.sleep(min(0.10, max(0.04, rem)))
+
+        if human_intervened:
+            self.guard.set_state(AgentState.WATCHING, "停手 2s · AI 自动继续")
+            self.emit_overlay(OverlayEvent("toast", {"text": "🤝 已检测到你停手，AI 自动根据最新画面继续…", "duration": 2.2}))
+        return True, human_intervened
+
+    async def _wait_for_ui_settle(
+        self, epoch: int, min_sec: float = 0.14, max_sec: float = 0.65, target_device: str = "pc"
+    ) -> None:
+        """Fast adaptive UI settle (~140ms-650ms) backed by quick thumbnails."""
         t0 = time.monotonic()
         await asyncio.sleep(min_sec)
         if self.guard.should_abort(epoch)[0]:
             return
+        active_streamer = (
+            self.mesh_hub.get_streamer(target_device)
+            if (self.mesh_hub is not None and target_device == "phone")
+            else self.streamer
+        )
         try:
-            prev = await asyncio.to_thread(self.streamer.quick_thumb)
+            prev = await asyncio.to_thread(active_streamer.quick_thumb)
         except Exception:
             return
         while (time.monotonic() - t0) < max_sec:
             if self.guard.should_abort(epoch)[0]:
                 return
-            await asyncio.sleep(0.22)
+            await asyncio.sleep(0.11)
             try:
-                cur = await asyncio.to_thread(self.streamer.quick_thumb)
-                if float(np.mean(np.abs(cur - prev))) < 1.1:
+                cur = await asyncio.to_thread(active_streamer.quick_thumb)
+                if float(np.mean(np.abs(cur - prev))) < 1.2:
                     return
                 prev = cur
             except Exception:
@@ -830,7 +1061,28 @@ class OpenAICompatBrain:
         demo_map_jpeg: Optional[bytes] = None,
         force_collab_stage: bool = False,
     ) -> None:
-        epoch = self.guard.current_epoch
+        async with self._task_lock:
+            await self._run_task_locked(
+                task=task,
+                base_url=base_url,
+                headers=headers,
+                stop_event=stop_event,
+                raw_goal=raw_goal,
+                demo_map_jpeg=demo_map_jpeg,
+                force_collab_stage=force_collab_stage,
+            )
+
+    async def _run_task_locked(
+        self,
+        task: str,
+        base_url: str,
+        headers: dict[str, str],
+        stop_event: asyncio.Event,
+        raw_goal: Optional[str] = None,
+        demo_map_jpeg: Optional[bytes] = None,
+        force_collab_stage: bool = False,
+    ) -> None:
+        task_epoch = self.guard.current_task_epoch
         self.last_trace = []
         if not self._unfinished_goal:
             self._unfinished_goal = raw_goal or task
@@ -852,45 +1104,111 @@ class OpenAICompatBrain:
         is_teach_mode = effective_mode == CollabMode.TEACH
         is_collab_mode = effective_mode == CollabMode.COLLAB
         self._collab_session_active = is_collab_mode
+        has_phone_init = bool(self.mesh_hub is not None and self.mesh_hub.has_device("phone"))
+        bg_active_init = bool(getattr(self.dispatcher.actor, "effective_background_active", False))
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": build_system_prompt(effective_mode, streaming_protocol=use_stream_act)}
+            {
+                "role": "system",
+                "content": build_system_prompt(
+                    effective_mode,
+                    streaming_protocol=use_stream_act,
+                    multi_device=has_phone_init,
+                    background_mode=bg_active_init,
+                ),
+            }
         ]
         tools = [{"type": "function", "function": s} for s in TOOL_SCHEMAS]
         last_action_logs: list[dict[str, Any]] = []
         last_learner_obs: Optional[dict[str, Any]] = None
-        prev_xy_sig: Optional[tuple[str, float, float]] = None
+        prev_xy_sig: Optional[tuple[str, str, float, float]] = None
         idle_streak = 0
 
         async with httpx.AsyncClient(timeout=60.0) as client:
             try:
                 for step in range(max(1, self.config.max_steps)):
-                    if stop_event.is_set() or self.guard.should_abort(epoch)[0]:
+                    if stop_event.is_set() or self.guard.should_abort_task(task_epoch)[0]:
                         return
+                    ok_idle, human_intervened = await self._wait_for_human_mouse_idle(task_epoch)
+                    if not ok_idle or stop_event.is_set() or self.guard.should_abort_task(task_epoch)[0]:
+                        return
+                    epoch = self.guard.current_epoch
+                    partner_clicks = self._collect_partner_clicks_norm() if step > 0 else []
+                    was_yielded = any(
+                        al.get("result", {}).get("status") == "yielded_to_human" for al in last_action_logs
+                    )
+                    human_note = ""
+                    if human_intervened or partner_clicks or was_yielded:
+                        c_info = f" and clicked/tapped at normalized coords {partner_clicks}" if partner_clicks else ""
+                        human_note = (
+                            f"\n🤝 LIVE HUMAN INTERVENTION: The human partner briefly operated the mouse{c_info}, "
+                            f"then paused for {self.guard.human_yield_sec:.1f}s so you can continue. "
+                            "Inspect the fresh screenshot carefully, respect whatever item/state they selected, and continue the remaining work!"
+                        )
+                    has_phone = bool(self.mesh_hub is not None and self.mesh_hub.has_device("phone"))
+                    bg_active_now = bool(getattr(self.dispatcher.actor, "effective_background_active", False))
+
+                    # Fold any streaming additive follow-up clauses spoken/typed while previous action ran!
+                    if self._followup_queue:
+                        appended = "；".join(self._followup_queue)
+                        self._followup_queue.clear()
+                        task = f"{task}\n[LIVE APPENDED USER FOLLOW-UP]: {appended}"
+                        self._unfinished_goal = f"{self._unfinished_goal} + {appended}"
+
                     for m in messages:
                         if m.get("role") == "user" and isinstance(m.get("content"), list):
-                            m["content"] = [c for c in m["content"] if c.get("type") != "image_url"]
-                    frame = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
+                            m["content"] = [
+                                c for c in m["content"]
+                                if c.get("type") != "image_url" and not str(c.get("text", "")).startswith("[LIVE SCREEN ")
+                            ]
+                    frame = await (self.perception.grab_fresh(0.18) if step == 0 else asyncio.to_thread(self.streamer.capture_stream_frame, True))
+                    c_harness = getattr(self.dispatcher, "coord_harness", None)
+                    if frame is not None and c_harness is not None:
+                        c_harness.update_sent_image_size("pc", frame.width, frame.height)
                     raw_jpg = frame.jpeg_bytes if frame else b""
+                    raw_phone_jpg = b""
+                    if has_phone and self.mesh_hub is not None:
+                        p_frame = await asyncio.to_thread(self.mesh_hub.get_streamer("phone").capture_stream_frame, True)
+                        if p_frame is not None and c_harness is not None:
+                            c_harness.update_sent_image_size("phone", p_frame.width, p_frame.height)
+                        raw_phone_jpg = p_frame.jpeg_bytes if p_frame else b""
+
+                    messages[0]["content"] = build_system_prompt(
+                        effective_mode,
+                        streaming_protocol=use_stream_act,
+                        multi_device=has_phone,
+                        background_mode=bg_active_now,
+                        coord_hint=c_harness.prompt_hint(has_phone=has_phone) if c_harness is not None else "",
+                    )
+
                     stagnation_note = ""
-                    if last_action_logs and raw_jpg:
+                    if last_action_logs:
                         last_a = last_action_logs[-1]
+                        last_dev = str((last_a.get("result") or {}).get("device") or (last_a.get("args") or {}).get("device") or "pc")
                         lxy = _extract_primary_xy(last_a)
                         no_change = last_a.get("result", {}).get("verified_change") is False
                         repeated_xy = bool(
-                            lxy and prev_xy_sig and prev_xy_sig[0] == last_a["tool"]
-                            and math.hypot(lxy[0] - prev_xy_sig[1], lxy[1] - prev_xy_sig[2]) < 24.0
+                            lxy and prev_xy_sig and prev_xy_sig[0] == last_dev and prev_xy_sig[1] == last_a["tool"]
+                            and math.hypot(lxy[0] - prev_xy_sig[2], lxy[1] - prev_xy_sig[3]) < 24.0
                         )
                         if lxy and (no_change or repeated_xy):
-                            raw_jpg = _annotate_missed_point_jpeg(raw_jpg, lxy[0], lxy[1])
+                            if last_dev == "phone" and raw_phone_jpg:
+                                raw_phone_jpg = _annotate_missed_point_jpeg(raw_phone_jpg, lxy[0], lxy[1])
+                            elif raw_jpg:
+                                raw_jpg = _annotate_missed_point_jpeg(raw_jpg, lxy[0], lxy[1])
                             stagnation_note = (
-                                f"\n⚠️ STAGNATION ALERT: Your previous `{last_a['tool']}` at ({lxy[0]:.0f}, {lxy[1]:.0f}) "
-                                "had NO visual effect or repeated a failed coordinate (marked with a RED ✕ on the screenshot)! "
+                                f"\n⚠️ STAGNATION ALERT: Your previous `{last_a['tool']}` on device={last_dev!r} at ({lxy[0]:.0f}, {lxy[1]:.0f}) "
+                                "had NO visual effect or repeated a failed coordinate (marked with a RED ✕ on that device's screenshot)! "
                                 "Do NOT repeat that same coordinate — look where the target element actually is relative to the RED ✕ and adjust!"
                             )
                         if lxy:
-                            prev_xy_sig = (last_a["tool"], lxy[0], lxy[1])
+                            prev_xy_sig = (last_dev, last_a["tool"], lxy[0], lxy[1])
+
+                    if has_phone:
+                        raw_jpg = _stamp_device_badge_jpeg(raw_jpg, 'DEVICE="pc"', (56, 189, 248))
+                        raw_phone_jpg = _stamp_device_badge_jpeg(raw_phone_jpg, 'DEVICE="phone"', (16, 185, 129))
 
                     b64 = base64.b64encode(raw_jpg).decode("ascii") if raw_jpg else ""
+                    b64_phone = base64.b64encode(raw_phone_jpg).decode("ascii") if raw_phone_jpg else ""
                     if step == 0:
                         prompt = task
                     elif is_teach_mode and last_learner_obs is not None:
@@ -906,22 +1224,33 @@ class OpenAICompatBrain:
                         fb = json.dumps(last_action_logs, ensure_ascii=False)
                         prompt = (
                             f"Original user goal: {task}\n"
-                            f"Previous step execution results: {fb}{stagnation_note}\n"
-                            "Inspect the updated screenshot carefully. If a click missed or the target window just opened, "
-                            "emit the next ACT: steps needed to finish the goal. Emit DONE: <summary> ONLY when the entire goal is visibly accomplished on screen."
+                            f"Previous step execution results: {fb}{stagnation_note}{human_note}\n"
+                            "Inspect the updated screenshot(s) carefully. If a click missed or the target window/app just opened, "
+                            "emit the next ACT: steps needed to finish the goal. Emit DONE: <summary> ONLY when the entire goal is visibly accomplished."
                         )
                     else:
                         prompt = (
-                            f"Original user goal: {task}\n"
+                            f"Original user goal: {task}{human_note}\n"
                             "No action or DONE: was emitted on the last turn. Inspect the screen now: "
                             "if the entire goal is visibly finished, reply with DONE: <summary>; otherwise emit the next ACT: line."
                         )
+
+                    if self.mesh_hub is not None:
+                        vault_ctx = self.mesh_hub.vault.format_for_prompt()
+                        if vault_ctx:
+                            prompt = f"{prompt}\n\n{vault_ctx}"
 
                     user_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
                     if step == 0 and demo_map_jpeg:
                         b64_demo = base64.b64encode(demo_map_jpeg).decode("ascii")
                         user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_demo}"}})
-                    user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+                    if has_phone and b64_phone:
+                        user_parts.append({"type": "text", "text": '[LIVE SCREEN 1 — device="pc" (Desktop PC, normalized 0..1000)]:'})
+                        user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+                        user_parts.append({"type": "text", "text": '[LIVE SCREEN 2 — device="phone" (Android Phone, normalized 0..1000)]:'})
+                        user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_phone}"}})
+                    else:
+                        user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
                     messages.append({"role": "user", "content": user_parts})
 
                     if use_stream_act:
@@ -940,23 +1269,23 @@ class OpenAICompatBrain:
                             self.emit_overlay(OverlayEvent("collab_resumed", {}))
                             if is_teach_mode:
                                 self.emit_overlay(OverlayEvent("clear", {}))
+                            elif getattr(self.dispatcher.actor, "effective_background_active", False):
+                                done_line = next(
+                                    (t.get("text", "") for t in reversed(self.last_trace) if t.get("kind") in ("done", "say") and t.get("text")),
+                                    "后台任务已完成",
+                                )
+                                self.emit_overlay(OverlayEvent("bg_task_done", {"summary": str(done_line)}))
                             return
-                        if is_collab_mode:
-                            # Stage-by-stage Co-Pilot Handoff: yield mouse 100% back to the human after 1 stage!
-                            if action_logs:
-                                await self._wait_for_ui_settle(epoch, min_sec=0.35, max_sec=1.1)
-                            yielded_mid = any(al.get("result", {}).get("status") == "yielded_to_human" for al in action_logs)
-                            say_lines = [e["text"] for e in self.last_trace if e.get("kind") == "say"]
-                            handoff_msg = (
-                                "检测到你正在移动鼠标，AI 已主动停手避让！"
-                                if yielded_mid
-                                else (say_lines[-1] if say_lines else "本步操作已完成，现在交给你浏览或点选。")
+                        saw_explicit_checkpoint = any(al["tool"] == "checkpoint_user" for al in action_logs)
+                        if saw_explicit_checkpoint:
+                            cp_lbl = next(
+                                (str(al.get("args", {}).get("label", "")) for al in reversed(action_logs) if al["tool"] == "checkpoint_user"),
+                                "请完成此关键确认后点击继续。",
                             )
-                            self.guard.drain_human_clicks()  # Start fresh click tracking during human's turn
-                            self.guard.set_state(AgentState.GUIDING, "协作交棒：鼠标归你")
+                            self.guard.set_state(AgentState.GUIDING, "等待人工关键确认")
                             self.emit_overlay(OverlayEvent("collab_handoff", {
-                                "title": "🤝 协作交棒 · 鼠标完全归你",
-                                "text": handoff_msg,
+                                "title": "🤝 关键节点请确认",
+                                "text": cp_lbl,
                             }))
                             return
                         if is_teach_mode and action_logs:
@@ -984,7 +1313,14 @@ class OpenAICompatBrain:
                             await asyncio.sleep(0.9)
                         else:
                             idle_streak = 0
-                            await self._wait_for_ui_settle(epoch)
+                            settle_dev = getattr(self.dispatcher, "last_target_device", "pc")
+                            await self._wait_for_ui_settle(epoch, target_device=settle_dev)
+                            if is_collab_mode:
+                                # Proactive zero-confirm pacing: give human a comfortable window to touch mouse;
+                                # if they move mouse, yields 2s automatically; if not, continues seamlessly!
+                                ok_c, _ = await self._wait_for_human_mouse_idle(task_epoch, pre_window_sec=0.65)
+                                if not ok_c:
+                                    return
                     else:
                         resp = await client.post(
                             f"{base_url}/chat/completions",
@@ -1084,6 +1420,8 @@ class OpenAICompatBrain:
                     self.last_trace.append({"kind": "say", "ts": time.monotonic(), "text": ev["text"]})
                     print(f"[AI] {ev['text']}")
                     self.emit_overlay(OverlayEvent("toast", {"text": ev["text"][:64]}))
+                    if self.mesh_hub is not None:
+                        self.mesh_hub.record_feed("say", "🤖 Dive", ev["text"])
                     if teach_coach:
                         self.emit_overlay(OverlayEvent("coach", {
                             "title": f"🎓 新人实时教学指引 · Step {step_num}",
@@ -1094,6 +1432,8 @@ class OpenAICompatBrain:
                 elif kind == "done":
                     saw_done = True
                     self.last_trace.append({"kind": "done", "ts": time.monotonic(), "text": ev["text"]})
+                    if self.mesh_hub is not None and ev["text"]:
+                        self.mesh_hub.record_feed("done", "✓ 完成", ev["text"])
                     if ev["text"] and not said_any:
                         said_any = True
                         print(f"[DONE] {ev['text']}")
@@ -1155,10 +1495,20 @@ class OpenAICompatBrain:
 class DemoBrain:
     """Safe dry-run visual showcase & interactive REPL (Act / Teach / Work-with-me / Listen)."""
 
-    def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None], auto_exit_sec: Optional[float] = None, ui_queue: Optional[queue.Queue[str]] = None) -> None:
+    def __init__(self, config: Config, streamer: ScreenStreamer, dispatcher: ToolDispatcher, guard: SafetyGuard, emit_overlay: Callable[[OverlayEvent], None], auto_exit_sec: Optional[float] = None, ui_queue: Optional[queue.Queue[str]] = None, mesh_hub: Optional[Any] = None) -> None:
         self.config, self.streamer, self.dispatcher, self.guard, self.emit_overlay, self.auto_exit_sec, self.ui_queue = config, streamer, dispatcher, guard, emit_overlay, auto_exit_sec, ui_queue
+        self.mesh_hub = mesh_hub
 
     async def run(self, stop_event: asyncio.Event) -> None:
+        if self.mesh_hub is not None:
+            await self.mesh_hub.start()
+        try:
+            await self._run_body(stop_event)
+        finally:
+            if self.mesh_hub is not None:
+                await self.mesh_hub.stop()
+
+    async def _run_body(self, stop_event: asyncio.Event) -> None:
         self.guard.set_state(AgentState.WATCHING, "Demo Showcase (Safe Dry-Run)")
         frame = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
         if frame:

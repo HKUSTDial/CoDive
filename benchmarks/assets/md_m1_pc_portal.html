@@ -1,0 +1,52 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"/>
+<style>
+  * { box-sizing: border-box; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+  body { margin: 0; background: #0f172a; color: #f8fafc; display: flex; justify-content: center; align-items: center; height: 100vh; }
+  .panel {
+    width: 760px; background: #1e293b; border: 2px solid #475569;
+    border-radius: 20px; padding: 36px 44px; box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+  }
+  h1 { margin: 0 0 10px; font-size: 28px; color: #38bdf8; }
+  p { margin: 0 0 26px; color: #94a3b8; font-size: 15px; }
+  label { display: block; font-size: 16px; font-weight: 700; margin-bottom: 8px; color: #e2e8f0; }
+  input {
+    width: 100%; height: 54px; background: #020617; color: #ffffff;
+    border: 2px solid #64748b; border-radius: 12px; padding: 0 18px;
+    font-size: 22px; font-weight: 700; margin-bottom: 24px; outline: none;
+  }
+  input:focus { border-color: #38bdf8; }
+  button {
+    width: 100%; height: 58px; background: #0284c7; color: #ffffff;
+    border: 2px solid #7dd3fc; border-radius: 14px; font-size: 20px; font-weight: 800; cursor: pointer;
+  }
+  .banner {
+    display: none; margin-top: 22px; padding: 16px; border-radius: 12px;
+    background: #065f46; border: 2px solid #34d399; font-size: 18px; font-weight: 800; text-align: center;
+  }
+</style></head><body>
+  <div class="panel">
+    <h1>🖥️ 企业差旅协同核验工作台 (Windows PC)</h1>
+    <p>请从连接的安卓手机端读取今日【航班号】与【动态核验码】并填入下方提交：</p>
+    <label for="flightInp">1. 出差航班号 (Flight Number)</label>
+    <input id="flightInp" placeholder="请输入航班号，例如 CA1234"/>
+    <label for="codeInp">2. 动态核验码 (6位数字 Passcode)</label>
+    <input id="codeInp" placeholder="请输入6位数字核验码"/>
+    <button id="submitBtn" onclick="doSubmit()">✅ 提交差旅核验</button>
+    <div id="okBanner" class="banner">🎉 核验通过！跨端数据已归档</div>
+  </div>
+<script>
+  window.__pcState = { submitted: false, flight: "", code: "", verified: false };
+  function doSubmit() {
+    const f = document.getElementById("flightInp").value.trim().toUpperCase();
+    const c = document.getElementById("codeInp").value.trim();
+    window.__pcState = {
+      submitted: true,
+      flight: f,
+      code: c,
+      verified: (f === "MU5186" && c === "739204")
+    };
+    const b = document.getElementById("okBanner");
+    b.style.display = "block";
+    b.textContent = window.__pcState.verified ? ("🎉 核验通过: " + f + " / " + c) : ("⚠️ 内容不匹配: " + f + " / " + c);
+  }
+</script></body></html>

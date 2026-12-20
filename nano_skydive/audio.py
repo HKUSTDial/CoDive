@@ -135,7 +135,9 @@ class VoiceListener:
         self._active = False
         self._stream: Optional[sd.RawInputStream] = None
         self._q: queue.Queue[bytes] = queue.Queue()
+        self._asr_q: queue.Queue[Optional[bytes]] = queue.Queue()
         self._worker: Optional[threading.Thread] = None
+        self._asr_worker: Optional[threading.Thread] = None
 
     def set_enabled(self, enabled: bool) -> None:
         if enabled and not self._active:
@@ -158,14 +160,17 @@ class VoiceListener:
             )
             self._stream.start()
             self._worker = threading.Thread(target=self._vad_loop, name="skydive-vad", daemon=True)
+            self._asr_worker = threading.Thread(target=self._asr_loop, name="skydive-asr", daemon=True)
             self._worker.start()
-            self.on_status("🎙️ 语音聆听中：直接开口说话即可（支持随时插话打断）…", False)
+            self._asr_worker.start()
+            self.on_status("语音已开启：直接说话，支持流式连续指令与随时打断…", False)
         except Exception as exc:
             self._active = False
             self.on_status(f"麦克风启动失败: {exc}", False)
 
     def stop(self) -> None:
         self._active = False
+        self._asr_q.put_nowait(None)
         if self._stream is not None:
             try:
                 self._stream.stop()
@@ -173,7 +178,25 @@ class VoiceListener:
             except Exception:
                 pass
             self._stream = None
-        self.on_status("输入指令回车执行，或点左侧 🎙️ 直接开口说话…", False)
+        self.on_status("输入指令，或开口说话…", False)
+
+    def _asr_loop(self) -> None:
+        """Decoupled streaming clause transcriber so microphone capture never drops frames during HTTP ASR."""
+        while self._active:
+            try:
+                pcm_data = self._asr_q.get(timeout=0.2)
+            except Exception:
+                continue
+            if pcm_data is None or not self._active:
+                break
+            text = transcribe_pcm16(pcm_data, self.sample_rate)
+            if not self._active:
+                break
+            if text:
+                self.on_status(f"已听清: {text}", False)
+                self.on_transcript(text)
+            else:
+                self.on_status("语音聆听中…", False)
 
     def _vad_loop(self) -> None:
         preroll: collections.deque[bytes] = collections.deque(maxlen=6)  # ~360ms pre-roll
@@ -221,21 +244,15 @@ class VoiceListener:
                 else:
                     silence_frames = 0
 
-                # ~0.66s post-speech silence or 15s max utterance
-                if silence_frames >= 11 or len(utterance) >= self.sample_rate * 2 * 15:
+                # ~0.48s clause pause or 7.5s continuous streaming slice -> enqueue ASR without blocking mic!
+                if silence_frames >= 8 or len(utterance) >= int(self.sample_rate * 2 * 7.5):
                     pcm_data = bytes(utterance)
+                    utterance.clear()
                     speaking = False
                     onset_hits = 0
                     silence_frames = 0
-                    self.on_status("🎙️ 正在识别语音…", False)
-                    text = transcribe_pcm16(pcm_data, self.sample_rate)
-                    if not self._active:
-                        break
-                    if text:
-                        self.on_status(f"🎙️ 已识别: {text}  (继续开口可随时打断)", False)
-                        self.on_transcript(text)
-                    else:
-                        self.on_status("🎙️ 未听清，请直接再说一遍…", False)
+                    self.on_status("识别中…", False)
+                    self._asr_q.put_nowait(pcm_data)
 
 
 def transcribe_pcm16(pcm_bytes: bytes, sample_rate: int = 16000) -> str:

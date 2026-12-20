@@ -113,10 +113,12 @@ class SafetyGuard:
     def __init__(
         self,
         takeover_threshold_px: int = 140,
+        human_yield_sec: float = 2.0,
         on_state_change: Optional[Callable[[AgentState, str], None]] = None,
         on_interrupt: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.takeover_threshold_px = takeover_threshold_px
+        self.human_yield_sec = max(0.3, float(human_yield_sec))
         self.on_state_change = on_state_change
         self.on_interrupt = on_interrupt
         self._lock = threading.Lock()
@@ -124,15 +126,19 @@ class SafetyGuard:
         self._paused = False
         self._stopped = False
         self._epoch = 0
+        self._task_epoch = 0
         self._expected_pos: Optional[tuple[int, int]] = None
         self._tug_hits: int = 0
         self._ai_grace_until: float = 0.0
         self._last_esc_ts: float = 0.0
-        self.gentle_yield_on_move: bool = False
+        self.gentle_yield_on_move: bool = True
         self.on_collab_continue: Optional[Callable[[], None]] = None
+        self.on_toggle_popup: Optional[Callable[[], None]] = None
         self._last_raw_pos: Optional[tuple[float, float]] = None
         self._last_human_move_ts: float = 0.0
         self._last_human_click_ts: float = 0.0
+        self._last_human_scroll_ts: float = 0.0
+        self._last_yield_ts: float = 0.0
         self._recent_human_clicks: list[tuple[int, int]] = []
         self._mouse_listener: Optional[mouse.Listener] = None
         self._key_listener: Optional[keyboard.Listener] = None
@@ -151,10 +157,16 @@ class SafetyGuard:
         with self._lock:
             return self._epoch
 
+    @property
+    def current_task_epoch(self) -> int:
+        with self._lock:
+            return self._task_epoch
+
     def interrupt(self, reason: str = "User interrupted") -> int:
         """Cancel all in-flight and queued actions from the previous instruction epoch."""
         with self._lock:
             self._epoch += 1
+            self._task_epoch += 1
             ep = self._epoch
             if self._activity == AgentState.ACTING:
                 self._activity = AgentState.WATCHING
@@ -170,6 +182,7 @@ class SafetyGuard:
             if self._stopped:
                 return
             self._epoch += 1
+            self._task_epoch += 1
             if not self._paused:
                 self._paused = True
                 emit = True
@@ -196,6 +209,7 @@ class SafetyGuard:
         emit = False
         with self._lock:
             self._epoch += 1
+            self._task_epoch += 1
             if not self._stopped:
                 self._stopped = True
                 emit = True
@@ -211,7 +225,12 @@ class SafetyGuard:
             self._paused = False
             self._activity = AgentState.IDLE
             self._epoch += 1
+            self._task_epoch += 1
             self._expected_pos = None
+            self._last_human_move_ts = 0.0
+            self._last_human_click_ts = 0.0
+            self._last_human_scroll_ts = 0.0
+            self._last_yield_ts = 0.0
 
     def set_state(self, new_state: AgentState, reason: str = "") -> None:
         """Update activity state without ever unlocking human PAUSED or STOPPED latches."""
@@ -246,11 +265,36 @@ class SafetyGuard:
             self._expected_pos = None
             self._tug_hits = 0
 
-    def human_active_recently(self, window_sec: float = 1.35) -> bool:
-        """Return True if the human physically moved or clicked the mouse within `window_sec`."""
+    def human_active_recently(self, window_sec: Optional[float] = None) -> bool:
+        """Return True if the human physically moved, clicked, or scrolled the mouse within `window_sec`."""
+        win = self.human_yield_sec if window_sec is None else float(window_sec)
         with self._lock:
-            last_ts = max(self._last_human_move_ts, self._last_human_click_ts)
-        return last_ts > 0.0 and (time.monotonic() - last_ts) < window_sec
+            last_ts = max(
+                self._last_human_move_ts,
+                self._last_human_click_ts,
+                self._last_human_scroll_ts,
+                self._last_yield_ts,
+            )
+        return last_ts > 0.0 and (time.monotonic() - last_ts) < win
+
+    def human_active_remaining(self, quiet_sec: Optional[float] = None) -> float:
+        """Seconds remaining before the human's 2s mouse-control lease expires (0.0 when idle)."""
+        win = self.human_yield_sec if quiet_sec is None else float(quiet_sec)
+        with self._lock:
+            last_ts = max(
+                self._last_human_move_ts,
+                self._last_human_click_ts,
+                self._last_human_scroll_ts,
+                self._last_yield_ts,
+            )
+        if last_ts <= 0.0:
+            return 0.0
+        return max(0.0, win - (time.monotonic() - last_ts))
+
+    def record_remote_human_activity(self) -> None:
+        """Extend the 2s human-yield lease when the user touches/scrolls via the Android Mobile Cockpit."""
+        with self._lock:
+            self._last_human_click_ts = time.monotonic()
 
     def drain_human_clicks(self) -> list[tuple[int, int]]:
         with self._lock:
@@ -258,21 +302,20 @@ class SafetyGuard:
             self._recent_human_clicks.clear()
             return clicks
 
-    def yield_to_human(self, reason: str = "已让出鼠标控制权") -> int:
-        """Collab courtesy yield: abort active AI cursor move immediately WITHOUT locking F9 PAUSED."""
+    def yield_to_human(self, reason: str = "检测到你操作鼠标 — 停手 2s 后自动继续") -> int:
+        """Temporary courtesy yield: abort active AI cursor action immediately WITHOUT killing task or locking F9."""
         emit = False
         with self._lock:
             if self._stopped:
                 return self._epoch
             self._epoch += 1
             ep = self._epoch
+            self._last_yield_ts = time.monotonic()
             self._expected_pos = None
             self._tug_hits = 0
             if not self._paused and self._activity != AgentState.GUIDING:
                 self._activity = AgentState.GUIDING
                 emit = True
-        if self.on_interrupt:
-            self.on_interrupt(reason)
         if emit and self.on_state_change:
             self.on_state_change(AgentState.GUIDING, reason)
         return ep
@@ -295,11 +338,26 @@ class SafetyGuard:
                 return True, "INTERRUPTED by newer user instruction."
         return False, ""
 
+    def should_abort_task(self, task_epoch: Optional[int] = None) -> tuple[bool, str]:
+        """Check whether the overarching task was stopped, F9-paused, or overridden by a new user instruction."""
+        with self._lock:
+            if self._stopped:
+                return True, "STOPPED by emergency kill switch."
+            if self._paused:
+                return True, "PAUSED due to human control lock."
+            if task_epoch is not None and task_epoch != self._task_epoch:
+                return True, "INTERRUPTED by newer user instruction."
+        return False, ""
+
     def start_listeners(self) -> None:
         if self._mouse_listener is not None:
             return
         try:
-            self._mouse_listener = mouse.Listener(on_move=self._on_mouse_move, on_click=self._on_mouse_click)
+            self._mouse_listener = mouse.Listener(
+                on_move=self._on_mouse_move,
+                on_click=self._on_mouse_click,
+                on_scroll=self._on_mouse_scroll,
+            )
             self._key_listener = keyboard.Listener(on_press=self._on_key_press)
             self._mouse_listener.daemon = True
             self._key_listener.daemon = True
@@ -359,6 +417,13 @@ class SafetyGuard:
             if len(self._recent_human_clicks) > 12:
                 self._recent_human_clicks = self._recent_human_clicks[-12:]
 
+    def _on_mouse_scroll(self, _x: float, _y: float, _dx: float, _dy: float) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if now < self._ai_grace_until:
+                return
+            self._last_human_scroll_ts = now
+
     def _on_key_press(self, key: Any) -> None:
         now = time.monotonic()
         if key == keyboard.Key.esc:
@@ -372,6 +437,8 @@ class SafetyGuard:
                 self.pause("Paused via F9 (press F9 to resume)")
         elif key == getattr(keyboard.Key, "f8", None) and self.on_collab_continue is not None:
             self.on_collab_continue()
+        elif key == getattr(keyboard.Key, "f10", None) and self.on_toggle_popup is not None:
+            self.on_toggle_popup()
 
 
 class DesktopActor:
@@ -388,13 +455,14 @@ class DesktopActor:
         confirm_callback: Optional[Callable[[str], bool]] = None,
         verify_execution: bool = False,
         thumb_fn: Optional[Callable[[], np.ndarray]] = None,
+        phantom_cursor: bool = True,
     ) -> None:
         self.mapper = mapper
         self.guard = guard
         self.emit_overlay = emit_overlay
         self.dry_run = dry_run
         self._collab_mode = collab_mode
-        self.guard.gentle_yield_on_move = collab_mode == CollabMode.COLLAB
+        self.phantom_cursor = phantom_cursor
         self.confirm_sensitive = confirm_sensitive
         self.confirm_callback = confirm_callback
         self.verify_execution = verify_execution
@@ -409,7 +477,6 @@ class DesktopActor:
     @collab_mode.setter
     def collab_mode(self, mode: CollabMode) -> None:
         self._collab_mode = mode
-        self.guard.gentle_yield_on_move = mode == CollabMode.COLLAB
 
     def execute(self, name: str, args: dict[str, Any], epoch: Optional[int] = None) -> dict[str, Any]:
         act_epoch = self.guard.current_epoch if epoch is None else epoch
@@ -428,10 +495,10 @@ class DesktopActor:
 
         # Teach Me mode converts physical input into safe visual guidance pointers (zero OS takeover!)
         if self.collab_mode == CollabMode.TEACH and name in (
-            "click", "long_press", "type_text", "drag", "draw_path", "hotkey", "hold_key", "open_url", "launch_app"
+            "click", "mouse_move", "long_press", "type_text", "paste_text", "drag", "draw_path", "hotkey", "hold_key", "open_url", "launch_app", "window_control"
         ):
-            if name in ("open_url", "launch_app", "hotkey", "hold_key"):
-                detail = args.get("url") or args.get("app") or "+".join(str(k) for k in args.get("keys", []))
+            if name in ("open_url", "launch_app", "hotkey", "hold_key", "window_control"):
+                detail = args.get("url") or args.get("app") or args.get("title") or args.get("action") or "+".join(str(k) for k in args.get("keys", []))
                 lbl = f"Teach Mode: {name} ({detail})"
                 self.emit_overlay(OverlayEvent("toast", {"text": lbl, "duration": 4.0}))
                 return {"status": "guided_only", "mode": "teach", "label": lbl}
@@ -450,37 +517,46 @@ class DesktopActor:
                 self.emit_overlay(OverlayEvent("toast", {"text": f"Safety hold: confirm {name}"}))
                 return {"status": "confirmation_required", "reason": f"Sensitive action '{name}' held for approval."}
 
-        touches_mouse = name in ("click", "long_press", "drag", "draw_path") or (
-            name in ("scroll", "type_text") and args.get("x") is not None and args.get("y") is not None
+        touches_mouse = name in ("click", "mouse_move", "long_press", "drag", "draw_path") or (
+            name in ("scroll", "type_text", "paste_text") and args.get("x") is not None and args.get("y") is not None
         )
         saved_human_pos: Optional[tuple[int, int]] = None
         if not self.dry_run and touches_mouse:
-            if self._collab_mode == CollabMode.COLLAB:
-                # Courtesy check: NEVER yank the physical mouse while the human's hand is moving it!
-                if self.guard.human_active_recently(1.35):
-                    time.sleep(0.35)
-                    if self.guard.human_active_recently(0.55):
-                        self.guard.yield_to_human("检测到你正在使用鼠标，已主动避让")
-                        return {"status": "yielded_to_human", "reason": "Human is actively moving mouse; yielded cursor control."}
+            # Proactive courtesy check across ALL modes (Auto / Act / Collab / Imitate):
+            # Never yank the mouse while the human's hand is moving, clicking, or scrolling!
+            if self.guard.human_active_recently(0.65):
+                time.sleep(0.20)
+                if self.guard.human_active_recently(0.40):
+                    self.guard.yield_to_human(f"检测到你正在操作鼠标 — 归还权限 {self.guard.human_yield_sec:.0f}s")
+                    return {
+                        "status": "yielded_to_human",
+                        "yielded": True,
+                        "reason": "Human is actively using mouse; yielded cursor control.",
+                    }
+            if (self.phantom_cursor and name in ("click", "type_text", "scroll")) or self._collab_mode == CollabMode.COLLAB:
                 try:
                     pos = self._mouse.position
                     saved_human_pos = (int(pos[0]), int(pos[1]))
                 except Exception:
                     saved_human_pos = None
-            elif self.guard.human_active_recently(0.30):
-                time.sleep(0.35)
 
         before_thumb = self._safe_thumb() if (self.verify_execution and not self.dry_run and name != "wait") else None
         self.guard.set_state(AgentState.ACTING, name)
         try:
-            result = self._dispatch_input(name, args, act_epoch)
-            if saved_human_pos is not None and result.get("status") == "ok" and not self.guard.human_active_recently(0.25):
+            result = self._dispatch_input(name, args, act_epoch, saved_human_pos=saved_human_pos)
+            if (
+                saved_human_pos is not None
+                and not result.get("_cursor_restored")
+                and result.get("status") == "ok"
+                and not self.guard.human_active_recently(0.20)
+            ):
                 try:
-                    self.guard.mark_ai_cursor(saved_human_pos[0], saved_human_pos[1], grace_sec=0.30)
+                    self.guard.mark_ai_cursor(saved_human_pos[0], saved_human_pos[1], grace_sec=0.22)
                     self._mouse.position = saved_human_pos
                     self.guard.clear_ai_cursor()
                 except Exception:
                     pass
+            result.pop("_cursor_restored", None)
             if self.guard.state == AgentState.ACTING:
                 self.guard.set_state(AgentState.WATCHING)
             if before_thumb is not None and result.get("status") == "ok":
@@ -541,12 +617,18 @@ class DesktopActor:
         sx, sy = self.mapper.to_screen(norm_x, norm_y)
         lx, ly = sx - self.mapper.monitor.left, sy - self.mapper.monitor.top
         if not self.dry_run:
-            self.guard.mark_ai_cursor(sx, sy, grace_sec=0.35)
+            self.guard.mark_ai_cursor(sx, sy, grace_sec=0.25)
             self._mouse.position = (sx, sy)
-            time.sleep(0.045)
+            time.sleep(0.014 if self.phantom_cursor else 0.040)
         return sx, sy, lx, ly
 
-    def _dispatch_input(self, name: str, args: dict[str, Any], epoch: int) -> dict[str, Any]:
+    def _dispatch_input(
+        self,
+        name: str,
+        args: dict[str, Any],
+        epoch: int,
+        saved_human_pos: Optional[tuple[int, int]] = None,
+    ) -> dict[str, Any]:
         if name == "click":
             sx, sy, lx, ly = self._move_cursor(args["x"], args["y"])
             btn_name = str(args.get("button", "left")).lower()
@@ -596,13 +678,23 @@ class DesktopActor:
             return {"status": "ok", "dry_run": self.dry_run, "screen_xy": [sx, sy], "held_ms": dur_ms}
 
         if name == "type_text":
+            restored_early = False
             if args.get("x") is not None and args.get("y") is not None:
                 _, _, lx, ly = self._move_cursor(args["x"], args["y"])
                 self.emit_overlay(OverlayEvent("ripple", {"x": lx, "y": ly, "label": "focus & type"}))
                 if not self.dry_run:
                     self._mouse.click(mouse.Button.left, 1)
+                    time.sleep(0.025)
+                    # Phantom cursor: snap physical cursor back to user's hand BEFORE typing keystrokes!
+                    if saved_human_pos is not None and not self.guard.human_active_recently(0.15):
+                        try:
+                            self.guard.mark_ai_cursor(saved_human_pos[0], saved_human_pos[1], grace_sec=0.22)
+                            self._mouse.position = saved_human_pos
+                            restored_early = True
+                        except Exception:
+                            pass
                     self.guard.clear_ai_cursor()
-                    time.sleep(0.10)
+                    time.sleep(0.05)
             else:
                 self.guard.clear_ai_cursor()
             if bool(args.get("clear_first", False)) and not self.dry_run:
@@ -632,7 +724,7 @@ class DesktopActor:
                     self._kb.tap(keyboard.Key.enter)
             else:
                 typed = len(text)
-            return {"status": "ok", "dry_run": self.dry_run, "typed_chars": typed}
+            return {"status": "ok", "dry_run": self.dry_run, "typed_chars": typed, "_cursor_restored": restored_early}
 
         if name == "hotkey":
             self.guard.clear_ai_cursor()
@@ -810,6 +902,50 @@ class DesktopActor:
                     return wait_res
             return {"status": "ok", "dry_run": self.dry_run, "url": final_url}
 
+        if name == "mouse_move":
+            sx, sy, lx, ly = self._move_cursor(args["x"], args["y"])
+            self.guard.clear_ai_cursor()
+            return {"status": "ok", "dry_run": self.dry_run, "screen_xy": [sx, sy], "hovered": True}
+
+        if name == "paste_text":
+            if args.get("x") is not None and args.get("y") is not None:
+                _, _, lx, ly = self._move_cursor(args["x"], args["y"])
+                self.emit_overlay(OverlayEvent("ripple", {"x": lx, "y": ly, "label": "focus & paste"}))
+                if not self.dry_run:
+                    self._mouse.click(mouse.Button.left, 1)
+                    time.sleep(0.03)
+                    self.guard.clear_ai_cursor()
+            text = str(args.get("text", ""))
+            if not self.dry_run:
+                if bool(args.get("clear_first", False)):
+                    mod_k = keyboard.Key.cmd if sys.platform == "darwin" else keyboard.Key.ctrl
+                    self._kb.press(mod_k); self._kb.tap("a"); self._kb.release(mod_k)
+                    time.sleep(0.02)
+                    self._kb.tap(keyboard.Key.backspace)
+                    time.sleep(0.02)
+                if text:
+                    if _win32_set_clipboard_unicode(text):
+                        mod_k = keyboard.Key.cmd if sys.platform == "darwin" else keyboard.Key.ctrl
+                        self._kb.press(mod_k); time.sleep(0.015); self._kb.tap("v"); time.sleep(0.015); self._kb.release(mod_k)
+                    else:
+                        for ch in text:
+                            _type_char_cross_platform(self._kb, ch)
+                if bool(args.get("press_enter", False)):
+                    time.sleep(0.05)
+                    self._kb.tap(keyboard.Key.enter)
+            return {"status": "ok", "dry_run": self.dry_run, "pasted_chars": len(text)}
+
+        if name == "window_control":
+            self.guard.clear_ai_cursor()
+            action = str(args.get("action", "focus")).lower().strip()
+            title_q = str(args.get("title", "")).strip()
+            if self.dry_run:
+                return {"status": "ok", "dry_run": True, "action": action, "title": title_q}
+            ok_w, msg_w = _win32_control_window(action, title_q, self.mapper.monitor)
+            if not ok_w:
+                return {"status": "error", "action": action, "title": title_q, "error": msg_w}
+            return {"status": "ok", "dry_run": False, "action": action, "matched_window": msg_w}
+
         if name == "launch_app":
             self.guard.clear_ai_cursor()
             app_raw = str(args.get("app", "")).strip()
@@ -836,6 +972,146 @@ class DesktopActor:
                 return {"status": "interrupted", "reason": why}
             time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
         return {"status": "ok", "waited_ms": ms}
+
+
+def _win32_set_clipboard_unicode(text: str) -> bool:
+    if sys.platform != "win32":
+        return False
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    if not user32.OpenClipboard(0):
+        return False
+    try:
+        user32.EmptyClipboard()
+        raw = (text + "\0").encode("utf-16-le")
+        h_mem = kernel32.GlobalAlloc(0x0002, len(raw))
+        if not h_mem:
+            return False
+        ptr = kernel32.GlobalLock(h_mem)
+        if not ptr:
+            return False
+        ctypes.memmove(ptr, raw, len(raw))
+        kernel32.GlobalUnlock(h_mem)
+        return bool(user32.SetClipboardData(13, h_mem))  # CF_UNICODETEXT = 13
+    finally:
+        user32.CloseClipboard()
+
+
+_WINDOW_APP_ALIASES: dict[str, tuple[str, ...]] = {
+    "微信": ("微信", "wechat", "weixin"),
+    "wechat": ("微信", "wechat", "weixin"),
+    "qq": ("qq",),
+    "飞书": ("飞书", "feishu", "lark"),
+    "钉钉": ("钉钉", "dingtalk"),
+    "浏览器": ("chrome", "edge", "firefox", "brave"),
+    "chrome": ("chrome",),
+    "edge": ("edge", "msedge"),
+    "vscode": ("visual studio code", "code.exe"),
+    "code": ("visual studio code", "code.exe"),
+    "记事本": ("记事本", "notepad"),
+    "notepad": ("记事本", "notepad"),
+    "画图": ("画图", "paint", "mspaint"),
+    "paint": ("画图", "paint", "mspaint"),
+    "ppt": ("powerpoint", "演示文稿", "powerpnt", "wpp"),
+    "powerpoint": ("powerpoint", "演示文稿", "powerpnt", "wpp"),
+    "excel": ("excel", "工作簿"),
+    "word": ("word", "文档", "winword"),
+    "文件管理器": ("文件资源管理器", "资源管理器", "explorer"),
+    "explorer": ("文件资源管理器", "explorer"),
+}
+
+
+def _win32_control_window(action: str, title_query: str, monitor: Any = None) -> tuple[bool, str]:
+    """Execute OS-native window operations (minimize/maximize/restore/focus/close/snap/show_desktop) in ~2ms."""
+    if sys.platform != "win32":
+        return False, "Native window_control currently requires Windows Win32."
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+
+    act = action.lower().strip()
+    if act == "show_desktop":
+        # VK_LWIN (0x5B) + 'D' (0x44)
+        user32.keybd_event(0x5B, 0, 0, 0)
+        user32.keybd_event(0x44, 0, 0, 0)
+        user32.keybd_event(0x44, 0, 2, 0)
+        user32.keybd_event(0x5B, 0, 2, 0)
+        return True, "desktop"
+
+    q = title_query.lower().strip()
+    if not q or q in ("active", "current", "当前", "当前窗口", "foreground"):
+        hwnd = int(user32.GetForegroundWindow())
+        if not hwnd:
+            return False, "No active foreground window found."
+        matched_label = "foreground_window"
+    else:
+        kws = _WINDOW_APP_ALIASES.get(q, (q,))
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        candidates: list[tuple[int, str]] = []
+
+        def _cb(h: int, _lp: int) -> bool:
+            if not user32.IsWindowVisible(h) and act != "restore":
+                return True
+            ln = user32.GetWindowTextLengthW(h)
+            title_val = ""
+            if ln > 0:
+                buf = ctypes.create_unicode_buffer(ln + 1)
+                user32.GetWindowTextW(h, buf, ln + 1)
+                title_val = buf.value
+            proc_name = ""
+            pid = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+            if pid.value:
+                h_proc = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+                if h_proc:
+                    try:
+                        pbuf = ctypes.create_unicode_buffer(512)
+                        plen = ctypes.c_ulong(512)
+                        if kernel32.QueryFullProcessImageNameW(h_proc, 0, pbuf, ctypes.byref(plen)):
+                            proc_name = os.path.basename(pbuf.value).lower()
+                    finally:
+                        kernel32.CloseHandle(h_proc)
+            hay = f"{title_val.lower()} {proc_name}"
+            if (title_val or proc_name) and any(k in hay for k in kws):
+                candidates.append((int(h), title_val or proc_name))
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(_cb), 0)
+        if not candidates:
+            return False, f"No open window matching {title_query!r} found."
+        hwnd, matched_label = candidates[0]
+
+    if act == "minimize":
+        user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+    elif act == "maximize":
+        user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+    elif act == "restore":
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    elif act == "focus":
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)
+        user32.keybd_event(0x12, 0, 0, 0)
+        user32.SetForegroundWindow(hwnd)
+        user32.keybd_event(0x12, 0, 2, 0)
+    elif act == "close":
+        user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+    elif act in ("snap_left", "snap_right"):
+        user32.ShowWindow(hwnd, 9)
+        ml = getattr(monitor, "left", 0)
+        mt = getattr(monitor, "top", 0)
+        mw = getattr(monitor, "width", 1920)
+        mh = getattr(monitor, "height", 1080)
+        x = ml if act == "snap_left" else ml + mw // 2
+        user32.SetWindowPos(hwnd, 0, x, mt, mw // 2, mh - 48, 0x0040)
+    else:
+        return False, f"Unsupported window_control action: {action!r}"
+    return True, matched_label
 
 
 def _win32_lookup_app_path(exe_name: str) -> Optional[str]:

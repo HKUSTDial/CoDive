@@ -11,8 +11,21 @@ import wave
 from pathlib import Path
 
 import edge_tts
-import imageio_ffmpeg
 import numpy as np
+
+
+def _get_ffmpeg_exe() -> str:
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except ImportError:
+        pass
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    for p in Path.home().glob("AppData/Roaming/Python/*/site-packages/imageio_ffmpeg/binaries/ffmpeg*.exe"):
+        return str(p)
+    raise RuntimeError("ffmpeg binary not found")
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_DIR = ROOT / "assets" / "_build_audio"
@@ -28,11 +41,11 @@ SEGMENTS = [
         "scene": "intro_hook",
         "step": 0,
         "speaker": "NARRATOR",
-        "caption": "Most desktop agents still work like batch scripts: give a prompt, wait, and hope it clicks right.",
-        "tts": "Most desktop agents still work like batch scripts: give a prompt, wait, and hope it clicks right.",
+        "caption": "Most GUI agents hijack your physical mouse: give a prompt, wait, and lose control of your screen.",
+        "tts": "Most desktop agents hijack your physical mouse: give a prompt, wait, and lose control of your screen.",
         "sfx": ["pop"],
-        "pad_before": 0.30,
-        "pad_after": 0.22,
+        "pad_before": 0.28,
+        "pad_after": 0.18,
     },
     {
         "scene": "intro_hook",
@@ -41,62 +54,62 @@ SEGMENTS = [
         "caption": "Nano-Skydive is different: talk to your computer, watch it work, and take control anytime.",
         "tts": "Nano-Skydive is different. Talk to your computer, watch it work, and take control anytime.",
         "sfx": ["burst", "ding"],
-        "pad_before": 0.12,
-        "pad_after": 0.22,
+        "pad_before": 0.10,
+        "pad_after": 0.20,
     },
     {
         "scene": "intro_pillars",
         "step": 0,
         "speaker": "NARRATOR",
-        "caption": "Four real-time modes in one ~2,000-line Python kernel: Act, Teach, Work With Me, and Listen.",
-        "tts": "Four real-time modes in one clean Python kernel: Act for me, Teach me, Work with me, and Listen to me.",
+        "caption": "Zero-conflict Background mode, Live Visual Coach, 2-second Auto-Yield, and PC-to-Android Continuity.",
+        "tts": "Featuring a zero-conflict background sandbox, live visual coaching, two-second mouse auto-yield, and PC to Android continuity.",
         "sfx": ["bubbles", "stamp"],
-        "pad_before": 0.18,
-        "pad_after": 0.40,
+        "pad_before": 0.15,
+        "pad_after": 0.35,
     },
-    # ACT 2: LIVE DEMO 1 — Talk & Act (Spreadsheet Revenue Analysis & Chart)
+    # ACT 2: LIVE DEMO 1 — Zero-Interference Background Workspace & F10 Stage Pop-Up
     {
         "scene": "demo1_act",
         "step": 0,
         "speaker": "USER",
-        "caption": '🎙️ User: "Hey Skydive, sum up Q1 to Q4 revenue in this sheet and plot a trend chart."',
-        "tts": "Hey Skydive, sum up Q1 to Q4 revenue in this sheet, and plot a trend chart for me.",
-        "sfx": ["pop"],
-        "pad_before": 0.25,
-        "pad_after": 0.12,
-    },
-    {
-        "scene": "demo1_act",
-        "step": 1,
-        "speaker": "AI",
-        "caption": '🔊 Skydive: "On it—streaming AutoSum across all five regions and inserting your Q1–Q4 trend chart."',
-        "tts": "On it! Streaming AutoSum across all five regions, and inserting your Q1 to Q4 trend chart right now.",
-        "sfx": ["click", "click", "ding"],
-        "pad_before": 0.06,
-        "pad_after": 0.45,
-    },
-    # ACT 3: LIVE DEMO 2 — Teach Me (Real-Time PivotTable Guidance, Zero Takeover)
-    {
-        "scene": "demo2_teach",
-        "step": 0,
-        "speaker": "USER",
-        "caption": '🎙️ User: "Nice! Now teach me how to build a regional PivotTable myself—don\'t click for me."',
-        "tts": "Nice! Now teach me how to build a regional PivotTable myself. Don't click for me.",
+        "caption": '🎙️ User: "Draft a 2-slide Q4 revenue deck in the background while I keep editing this sheet."',
+        "tts": "Hey Dive, draft a two-slide Q4 revenue deck in the background while I keep editing this sheet.",
         "sfx": ["pop"],
         "pad_before": 0.22,
-        "pad_after": 0.14,
+        "pad_after": 0.10,
+    },
+    {
+        "scene": "demo1_act",
+        "step": 1,
+        "speaker": "AI",
+        "caption": '🔊 Dive (Background): "Working in my isolated sandbox—zero mouse conflict! Popping up your preview now."',
+        "tts": "Working in my isolated background sandbox with zero mouse conflict! Popping up your finished slide preview right now.",
+        "sfx": ["click", "click", "ding"],
+        "pad_before": 0.05,
+        "pad_after": 0.38,
+    },
+    # ACT 3: LIVE DEMO 2 — Teach Me (Apple Minimalist Visual Guidance, Zero Takeover)
+    {
+        "scene": "demo2_teach",
+        "step": 0,
+        "speaker": "USER",
+        "caption": '🎙️ User: "Now teach me how to build a regional PivotTable myself—don\'t click for me."',
+        "tts": "Now teach me how to build a regional PivotTable myself. Don't click for me.",
+        "sfx": ["pop"],
+        "pad_before": 0.18,
+        "pad_after": 0.10,
     },
     {
         "scene": "demo2_teach",
         "step": 1,
         "speaker": "AI",
-        "caption": '🔊 Skydive (Teach Mode): "First click PivotTable in the green box, then check Group by Region."',
-        "tts": "Switching to Teach Mode! First, click PivotTable inside the glowing green box, then check Group by Region where the arrow points.",
+        "caption": '🔊 Dive (Teach Mode): "Click PivotTable in the green frame, then select Group by Region."',
+        "tts": "Teach Mode active! First click PivotTable inside the green frame, then click Group by Region where I point.",
         "sfx": ["ding", "pop"],
-        "pad_before": 0.06,
-        "pad_after": 0.48,
+        "pad_before": 0.05,
+        "pad_after": 0.38,
     },
-    # ACT 4: LIVE DEMO 3 — Interrupt Anytime & Work With Me (Real Mid-Word Barge-In!)
+    # ACT 4: LIVE DEMO 3 — Interrupt Anytime & 2s Auto-Yield Co-Pilot
     {
         "scene": "demo3_interrupt",
         "step": 0,
@@ -104,16 +117,16 @@ SEGMENTS = [
         "caption": '🎙️ User: "Export that Line Chart report as a PDF."',
         "tts": "Export that Line Chart report as a PDF.",
         "sfx": ["pop"],
-        "pad_before": 0.22,
-        "pad_after": 0.10,
+        "pad_before": 0.18,
+        "pad_after": 0.08,
     },
     {
         "scene": "demo3_interrupt",
         "step": 1,
         "speaker": "AI_CUT",
-        "caption": '🔊 Skydive: "Sure, exporting the Line Chart PDF to your default—"',
+        "caption": '🔊 Dive: "Sure, exporting the Line Chart PDF to your default—"',
         "tts": "Sure, exporting the Line Chart PDF to your default workspace folder right now.",
-        "truncate_ratio": 0.56,  # Cut off mid-sentence as user barges in!
+        "truncate_ratio": 0.54,
         "sfx": ["click"],
         "pad_before": 0.05,
         "pad_after": 0.02,
@@ -122,32 +135,53 @@ SEGMENTS = [
         "scene": "demo3_interrupt",
         "step": 2,
         "speaker": "USER",
-        "caption": '⚡ User (Barges In!): "Hold on! Switch it to a Bar Chart first, and let me pick the client folder!"',
-        "tts": "Hold on! Switch it to a Bar Chart first, and let me pick the client folder!",
+        "caption": '⚡ User (Barges In!): "Hold on! Switch it to a Bar Chart, and let me pick the client folder!"',
+        "tts": "Hold on! Switch it to a Bar Chart, and let me pick the client folder!",
         "sfx": ["barge", "stamp"],
         "pad_before": 0.02,
-        "pad_after": 0.10,
+        "pad_after": 0.08,
     },
     {
         "scene": "demo3_interrupt",
         "step": 3,
         "speaker": "AI",
-        "caption": '🔊 Skydive: "Cancelled! Switched to Bar Chart and opened the folder picker—your turn to confirm."',
-        "tts": "Cancelled! Switched to a Bar Chart and opened the folder picker. Your turn to choose the folder!",
+        "caption": '🔊 Dive: "Cancelled! Switched to Bar Chart and yielded your mouse—auto-resuming 2 seconds after you click."',
+        "tts": "Cancelled! Switched to a Bar Chart and yielded your mouse. I'll auto-resume two seconds after you pick!",
         "sfx": ["click", "ding"],
-        "pad_before": 0.06,
-        "pad_after": 0.50,
+        "pad_before": 0.05,
+        "pad_after": 0.38,
     },
-    # ACT 5: Storybook Finale & Benchmarks
+    # ACT 5: LIVE DEMO 4 — SDP/1.0 PC <-> Wireless Android Phone Continuity
+    {
+        "scene": "demo4_mesh",
+        "step": 0,
+        "speaker": "USER",
+        "caption": '📱 User: "Grab flight MU5108 and the gate code from my Android Notes and sync it to my PC."',
+        "tts": "Also grab my flight number and gate code from my Android phone notes, and sync it to my PC.",
+        "sfx": ["pop"],
+        "pad_before": 0.18,
+        "pad_after": 0.08,
+    },
+    {
+        "scene": "demo4_mesh",
+        "step": 1,
+        "speaker": "AI",
+        "caption": '🔊 Dive (Continuity): "Read Flight MU5108 Gate B12 over SDP/1.0 in 0.3ms and synced it to your PC Vault!"',
+        "tts": "Read Flight M U 5 1 0 8, Gate B 12 from your Android screen, and synced it to your PC Vault in sub-millisecond latency!",
+        "sfx": ["click", "ding"],
+        "pad_before": 0.05,
+        "pad_after": 0.42,
+    },
+    # ACT 6: Storybook Finale & Benchmarks
     {
         "scene": "finale",
         "step": 0,
         "speaker": "NARRATOR",
-        "caption": "Move your mouse anytime to pause, or double-tap Escape to stop cold. Free & MIT open source.",
-        "tts": "Move your mouse anytime to pause, or double-tap Escape to stop cold. Nano-Skydive is free and open source on GitHub!",
+        "caption": "Apple-minimalist UI, 52/52 tests passing, zero mouse conflict. Free & MIT open source on GitHub!",
+        "tts": "Apple minimalist UI, zero mouse conflict, and seamless mobile continuity. Free and open source on GitHub!",
         "sfx": ["bubbles", "burst", "ding"],
-        "pad_before": 0.25,
-        "pad_after": 1.35,
+        "pad_before": 0.22,
+        "pad_after": 1.25,
     },
 ]
 
@@ -293,7 +327,7 @@ def make_bed_and_sfx(total_samples: int, timeline: list[dict]) -> tuple[np.ndarr
 
 
 async def main() -> None:
-    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    ff = _get_ffmpeg_exe()
     clips = await synth_segments(ff)
 
     timeline: list[dict] = []

@@ -22,8 +22,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from nano_skydive.overlay import SkydiveOverlay
-from nano_skydive.protocol import AgentState, MonitorRect, OverlayEvent
+from nano_skydive.actor import DesktopActor, SafetyGuard
+from nano_skydive.background import BackgroundWorkspace
+from nano_skydive.mesh import SkydiveMeshHub
+from nano_skydive.overlay import SkydiveBackgroundPopup, SkydiveCommandBar, SkydiveMeshPanel, SkydiveOverlay
+from nano_skydive.protocol import AgentState, CollabMode, Config, MonitorRect, OverlayEvent
+from nano_skydive.screen import CoordinateMapper, ScreenStreamer
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "assets" / "_build_audio" / "real_demos"
@@ -264,13 +268,85 @@ class DataSheetWindow(QWidget):
             self.table.setItem(5, c, it)
 
 
-def render_composite(win: DataSheetWindow, overlay: SkydiveOverlay) -> str:
-    """Render both the real PyQt6 Workbook AND the real Nano-Skydive SkydiveOverlay onto one 1360x740 PNG (base64)."""
+def _make_mock_phone_jpeg(synced: bool = False) -> bytes:
+    """Render a crisp 540x1170 Android smartphone screen (Notes + Flight Passcode) as JPEG bytes."""
+    import io
+    from PIL import Image, ImageDraw
+
+    im = Image.new("RGB", (540, 1170), (14, 14, 18))
+    d = ImageDraw.Draw(im)
+    # Status bar
+    d.text((32, 22), "12:24  5G  Wi-Fi", fill=(229, 229, 234))
+    # App card
+    d.rounded_rectangle((28, 86, 512, 520), radius=24, fill=(28, 28, 34), outline=(68, 68, 76), width=2)
+    d.text((54, 118), "Android Notes · Travel Itinerary", fill=(142, 142, 147))
+    d.text((54, 168), "Flight: MU5108 (SHA -> PEK)", fill=(245, 245, 247))
+    d.text((54, 220), "Boarding Gate: B12  ·  16:40", fill=(10, 132, 255))
+    d.rounded_rectangle((50, 284, 490, 386), radius=16, fill=(16, 46, 32), outline=(48, 209, 88), width=2)
+    d.text((72, 322), "Sync Code: SD-9981  [Tap to Share]", fill=(48, 209, 88))
+    if synced:
+        d.rounded_rectangle((46, 560, 494, 650), radius=18, fill=(10, 132, 255))
+        d.text((76, 594), "Shared to PC Vault via SDP/1.0 (0.28ms)", fill=(255, 255, 255))
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=88)
+    return buf.getvalue()
+
+
+def _make_bg_slides_qimage(step: int) -> QImage:
+    """Render a crisp 1280x800 background workspace slide deck preview for the Stage PiP window."""
+    qimg = QImage(1280, 800, QImage.Format.Format_RGB32)
+    qimg.fill(QColor("#0F0F13"))
+    p = QPainter(qimg)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setBrush(QColor("#1C1C22"))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawRect(0, 0, 1280, 52)
+    p.setPen(QColor("#F5F5F7"))
+    p.setFont(QFont("Segoe UI", 12, QFont.Weight.DemiBold))
+    p.drawText(QRectF(22, 0, 620, 52), Qt.AlignmentFlag.AlignVCenter, "Dive Slides Studio  ·  Isolated Background Sandbox (1280×800)")
+    p.setPen(QColor("#30D158"))
+    p.drawText(QRectF(940, 0, 310, 52), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, f"Slide {step} / 2  ·  0px OS Mouse Conflict")
+
+    # White slide card
+    p.setBrush(QColor("#FFFFFF"))
+    p.setPen(QPen(QColor("#E5E5EA"), 2))
+    p.drawRoundedRect(QRectF(180, 104, 960, 610), 18, 18)
+    p.setPen(QColor("#111114"))
+    p.setFont(QFont("Segoe UI", 24, QFont.Weight.Bold))
+    title = "Q1–Q4 Global Revenue Summary ($900K)" if step == 1 else "Executive Takeaways & Regional Growth"
+    p.drawText(QRectF(236, 152, 840, 56), Qt.AlignmentFlag.AlignVCenter, title)
+    p.setPen(QColor("#3A3A3C"))
+    p.setFont(QFont("Segoe UI", 16))
+    bullets = (
+        "• Auto-summed 5 global regions in background workspace\n"
+        "• Q1 $176K -> Q4 $279K (+58.5% YoY acceleration)\n"
+        "• User foreground cursor & active window 100% untouched"
+        if step == 1
+        else "• APAC leads at $295K (+32.8% contribution)\n"
+        "• Ready for 1-click foreground open or F10 co-editing\n"
+        "• Synced across Desktop PC & Wireless Android Phone"
+    )
+    p.drawText(QRectF(242, 248, 820, 360), int(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft), bullets)
+    p.end()
+    return qimg
+
+
+def render_composite(
+    win: DataSheetWindow,
+    overlay: SkydiveOverlay,
+    bar: SkydiveCommandBar | None = None,
+    extra_widgets: list[QWidget] | None = None,
+) -> str:
+    """Render PyQt6 Workbook + Apple-minimalist Spotlight Dock + Stage PiP / Continuity Panel + Dynamic Island HUD."""
     overlay._tick()
     canvas = QImage(1360, 740, QImage.Format.Format_ARGB32_Premultiplied)
     canvas.fill(0)
     win.render(canvas)
     painter = QPainter(canvas)
+    for ew in (extra_widgets or []):
+        ew.render(painter, ew.pos())
+    if bar is not None:
+        bar.render(painter, bar.pos())
     overlay.render(painter, QPointF(0, 0).toPoint())
     painter.end()
 
@@ -303,32 +379,84 @@ def capture_all_demo_states() -> None:
     c_region = center_of(win.btn_region)
     c_export = center_of(win.btn_export)
 
+    # Apple Minimalist Spotlight Dock + Stage PiP + Continuity Phone Mirror
+    import queue as _q
+    cfg = Config(provider="mock", dry_run=True)
+    guard = SafetyGuard()
+    bg_ws = BackgroundWorkspace(guard=guard, emit_overlay=overlay.push, dry_run=True)
+    bar = SkydiveCommandBar(
+        monitor_geo=QRect(0, 0, 1360, 740),
+        initial_mode=CollabMode.AUTO,
+        on_submit_command=lambda _c: None,
+        on_toggle_mic=lambda _m: None,
+        on_toggle_tts=lambda _t: None,
+        on_toggle_pause=lambda: None,
+        on_quit=lambda: None,
+        on_toggle_mesh=lambda: None,
+        on_toggle_bg_mode=lambda _b: None,
+        on_toggle_popup=lambda: None,
+        background_mode=True,
+        exclude_from_capture=False,
+        mic_active=True,
+    )
+    bar.setFixedSize(980, 70)
+    bar.move(190, 660)
+    overlay.attach_command_bar(bar)
+
+    bg_popup = SkydiveBackgroundPopup(bg_workspace=bg_ws, monitor_geo=QRect(0, 0, 1360, 740), exclude_from_capture=False)
+    bg_popup.resize(620, 415)
+    bg_popup.move(716, 232)
+
+    hub = SkydiveMeshHub(
+        cfg,
+        ScreenStreamer(),
+        DesktopActor(CoordinateMapper(MonitorRect(0, 0, 1360, 740)), guard, lambda _e: None, dry_run=True),
+        guard,
+        _q.Queue(),
+        lambda _e: None,
+        auto_adb=False,
+    )
+    mesh_panel = SkydiveMeshPanel(hub=hub, monitor_geo=QRect(0, 0, 1360, 740), exclude_from_capture=False)
+    mesh_panel.setup_box.hide()
+    mesh_panel.header_title.setText("Continuity  ·  Redmi Connected")
+    mesh_panel.setFixedSize(360, 560)
+    mesh_panel.move(972, 92)
+
     frames: dict[str, dict] = {}
 
-    # --- DEMO 1: TALK & ACT ---
+    # --- DEMO 1: ZERO-INTERFERENCE BACKGROUND WORKSPACE + F10 STAGE POP-UP ---
+    overlay._bg_mode_active = True
+    bar.sync_bg_mode(True)
+    bar.sync_mode_pill(CollabMode.ACT)
     overlay.push(OverlayEvent("clear", {}))
-    overlay.push(OverlayEvent("state", {"state": AgentState.WATCHING, "reason": "Listening to user"}))
-    win.populate_table(False)
-    win.chart.mode = "empty"
-    frames["d1_initial"] = {"img": render_composite(win, overlay), "cursor": [680, 380]}
-
-    overlay.push(OverlayEvent("state", {"state": AgentState.ACTING, "reason": "AutoSum Q1-Q4"}))
-    overlay.push(OverlayEvent("ripple", {"x": c_autosum[0], "y": c_autosum[1], "label": "AutoSum"}))
-    overlay.push(OverlayEvent("toast", {"text": "Stream ACT: click('AutoSum Totals')"}))
+    overlay.push(OverlayEvent("state", {"state": AgentState.WATCHING, "reason": "Background Ready"}))
     win.populate_table(True)
-    win.fx_label.setText("fx   =SUM(C2:F6)  ->  Grand Total: $900K (+58.5% Q1->Q4)")
-    frames["d1_autosum"] = {"img": render_composite(win, overlay), "cursor": [round(c_autosum[0] / dpr), round(c_autosum[1] / dpr)]}
-
-    overlay.push(OverlayEvent("ripple", {"x": c_line[0], "y": c_line[1], "label": "Line Chart"}))
-    overlay.push(OverlayEvent("toast", {"text": "Stream ACT: click('Insert Line Chart')"}))
+    win.fx_label.setText("fx   User keeps editing foreground sheet freely — 0px mouse conflict!")
     win.chart.mode = "line"
-    win.chart.update()
-    frames["d1_chart"] = {"img": render_composite(win, overlay), "cursor": [round(c_line[0] / dpr), round(c_line[1] / dpr)]}
+    frames["d1_initial"] = {"img": render_composite(win, overlay, bar), "cursor": [310, 320]}
 
-    # --- DEMO 2: TEACH ME (Zero Mouse Takeover!) ---
+    overlay.push(OverlayEvent("state", {"state": AgentState.ACTING, "reason": "Background Slides · Virtual Cursor"}))
+    bar.set_bg_busy(True)
+    bg_popup.title_lbl.setText("Dive Slides Studio  —  skydive://slides")
+    bg_popup.banner_lbl.setText("Isolated 1280×800 Sandbox · Virtual AI Cursor active")
+    bg_popup.canvas.set_qimage(_make_bg_slides_qimage(1))
+    bg_popup.canvas.update_ai_cursor(520, 380, "Dive · Typing Slide 1", ripple=True)
+    frames["d1_autosum"] = {"img": render_composite(win, overlay, bar, [bg_popup]), "cursor": [310, 320]}
+
+    bar.set_bg_busy(False)
+    overlay.push(OverlayEvent("state", {"state": AgentState.WATCHING, "reason": "Background Deck Ready (F10)"}))
+    bg_popup.banner_lbl.setText("Completed · Auto Pop-Up without stealing focus (F10)")
+    bg_popup.canvas.set_qimage(_make_bg_slides_qimage(2))
+    bg_popup.canvas.update_ai_cursor(680, 440, "Dive · Done", ripple=True)
+    frames["d1_chart"] = {"img": render_composite(win, overlay, bar, [bg_popup]), "cursor": [325, 330]}
+
+    # --- DEMO 2: TEACH ME (Apple Minimalist Visual Coach, Zero Mouse Takeover!) ---
+    overlay._bg_mode_active = False
+    bar.sync_bg_mode(False)
+    bar.sync_mode_pill(CollabMode.TEACH)
     overlay.push(OverlayEvent("clear", {}))
-    overlay.push(OverlayEvent("toast", {"text": "Mode: TEACH ME (Clicks blocked)"}))
-    overlay.push(OverlayEvent("state", {"state": AgentState.GUIDING, "reason": "TEACH ME Mode"}))
+    overlay.push(OverlayEvent("state", {"state": AgentState.GUIDING, "reason": "Teach Mode · Step 1"}))
+    overlay.push(OverlayEvent("coach", {"title": "Teach Mode · Step 1 of 2", "text": "Click PivotTable in the highlighted green frame. Your mouse stays 100% yours."}))
     win.chart.mode = "empty"
     win.chart.update()
     g_piv = win.btn_pivot.geometry()
@@ -338,36 +466,58 @@ def capture_all_demo_states() -> None:
         "w": round((g_piv.width() + 10) * dpr), "h": round((g_piv.height() + 10) * dpr),
         "label": "Step 1: Click PivotTable",
     }))
-    frames["d2_step1"] = {"img": render_composite(win, overlay), "cursor": [920, 520]}
+    frames["d2_step1"] = {"img": render_composite(win, overlay, bar), "cursor": [900, 500]}
 
-    overlay.push(OverlayEvent("pointer", {"x": c_region[0], "y": c_region[1], "label": "Step 2: Check Group by Region"}))
+    overlay.push(OverlayEvent("coach", {"title": "Teach Mode · Step 2 of 2", "text": "Great! Now click Group: Region to finish your regional PivotTable."}))
+    overlay.push(OverlayEvent("pointer", {"x": c_region[0], "y": c_region[1], "label": "Step 2: Group by Region"}))
     win.chart.mode = "pivot"
     win.chart.update()
-    frames["d2_step2"] = {"img": render_composite(win, overlay), "cursor": [920, 520]}
+    frames["d2_step2"] = {"img": render_composite(win, overlay, bar), "cursor": [round(c_region[0] / dpr), round(c_region[1] / dpr)]}
 
-    # --- DEMO 3: INTERRUPT ANYTIME & WORK WITH ME ---
+    # --- DEMO 3: INTERRUPT ANYTIME & 2s AUTO-YIELD CO-PILOT ---
+    bar.sync_mode_pill(CollabMode.COLLAB)
     overlay.push(OverlayEvent("clear", {}))
     win.chart.mode = "line"
     win.chart.update()
-    overlay.push(OverlayEvent("state", {"state": AgentState.ACTING, "reason": "Exporting Line Chart PDF..."}))
+    overlay.push(OverlayEvent("state", {"state": AgentState.ACTING, "reason": "Exporting Line Chart PDF…"}))
     overlay.push(OverlayEvent("ripple", {"x": c_export[0], "y": c_export[1], "label": "Export Line PDF"}))
-    frames["d3_old_plan"] = {"img": render_composite(win, overlay), "cursor": [round(c_export[0] / dpr), round(c_export[1] / dpr)]}
+    frames["d3_old_plan"] = {"img": render_composite(win, overlay, bar), "cursor": [round(c_export[0] / dpr), round(c_export[1] / dpr)]}
 
-    # Instant Barge-In Flash!
-    overlay.push(OverlayEvent("state", {"state": AgentState.WATCHING, "reason": "INTERRUPTED (<5ms) -> Redirecting"}))
-    overlay.push(OverlayEvent("toast", {"text": "Barge-In: Cancelled old export -> Switching to Bar Chart"}))
-    frames["d3_interrupted"] = {"img": render_composite(win, overlay), "cursor": [round(c_export[0] / dpr) - 60, round(c_export[1] / dpr) + 40]}
+    overlay.push(OverlayEvent("state", {"state": AgentState.WATCHING, "reason": "Barge-In (<5ms) · Redirecting"}))
+    overlay.push(OverlayEvent("toast", {"text": "Cancelled old export · Switching to Bar Chart"}))
+    frames["d3_interrupted"] = {"img": render_composite(win, overlay, bar), "cursor": [round(c_export[0] / dpr) - 60, round(c_export[1] / dpr) + 40]}
 
-    # Pivoted to Bar Chart + Work-With-Me Folder Checkpoint!
     win.chart.mode = "bar"
     win.chart.update()
     win.folder_modal.show()
     app.processEvents()
-    overlay.push(OverlayEvent("state", {"state": AgentState.GUIDING, "reason": "WORK WITH ME"}))
+    overlay.push(OverlayEvent("state", {"state": AgentState.GUIDING, "reason": "Mouse Yielded (2.0s Lease)"}))
     overlay.push(OverlayEvent("ripple", {"x": c_bar[0], "y": c_bar[1], "label": "Bar Chart"}))
-    overlay.push(OverlayEvent("pointer", {"x": round(680 * dpr), "y": round(430 * dpr), "label": "Your turn: Confirm Client Folder"}))
-    frames["d3_collab"] = {"img": render_composite(win, overlay), "cursor": [round(c_bar[0] / dpr), round(c_bar[1] / dpr)]}
+    overlay.push(OverlayEvent("pointer", {"x": round(680 * dpr), "y": round(430 * dpr), "label": "Pick folder — auto-resumes in 2s"}))
+    frames["d3_collab"] = {"img": render_composite(win, overlay, bar), "cursor": [680, 355]}
+    win.folder_modal.hide()
 
+    # --- DEMO 4: SDP/1.0 PC <-> WIRELESS ANDROID CONTINUITY ---
+    overlay._bg_mode_active = True
+    bar.sync_bg_mode(True)
+    bar.sync_mode_pill(CollabMode.AUTO)
+    bar.update_mesh_badge(1, True)
+    overlay.push(OverlayEvent("clear", {}))
+    overlay.push(OverlayEvent("state", {"state": AgentState.ACTING, "reason": "Reading Android Notes (SDP/1.0)"}))
+    mesh_panel.mirror.set_jpeg_frame(_make_mock_phone_jpeg(synced=False))
+    mesh_panel.status_lbl.setText("Wireless Android Live  ·  1156×2510  ·  0.28ms RTT")
+    frames["d4_phone_fetch"] = {"img": render_composite(win, overlay, bar, [mesh_panel]), "cursor": [1140, 340]}
+
+    overlay.push(OverlayEvent("state", {"state": AgentState.WATCHING, "reason": "Vault Synced: MU5108 · Gate B12"}))
+    mesh_panel.mirror.set_jpeg_frame(_make_mock_phone_jpeg(synced=True))
+    mesh_panel.vault_inp.setText("Flight MU5108 · Gate B12 · Code SD-9981")
+    win.fx_label.setText("fx   [Synced from Android Vault]  Flight MU5108 · Gate B12 · Passcode SD-9981")
+    frames["d4_pc_synced"] = {"img": render_composite(win, overlay, bar, [mesh_panel]), "cursor": [1140, 420]}
+
+    bg_ws.close()
+    mesh_panel.close()
+    bg_popup.close()
+    bar.close()
     win.close()
     overlay.close()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
