@@ -271,7 +271,7 @@ async def test_sdp_mesh_hub_auth_binary_stream_and_bidirectional_routing() -> No
             r_bad = await http.get(f"http://127.0.0.1:{hub.port}/?token=wrong")
             assert r_bad.status_code == 401
             r_ok = await http.get(f"http://127.0.0.1:{hub.port}/?token=secret99")
-            assert r_ok.status_code == 200 and "Nano-Skydive" in r_ok.text
+            assert r_ok.status_code == 200 and "CoDive" in r_ok.text
             r_qr = await http.get(f"http://127.0.0.1:{hub.port}/qr.svg")
             assert r_qr.status_code == 200 and "<svg" in r_qr.text
 

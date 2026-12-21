@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "nano-skydive"
-version = "0.1.0"
-description = "A <2,000-line minimal open-source implementation of real-time voice + vision desktop computer use (inspired by OpenAI Skydive)."
+name = "codive"
+version = "0.3.0"
+description = "CoDive — A Full-Duplex Computer & Mobile Agent That Works With You (Zero-Conflict Background Sandbox, Live Visual Coach, 2s Mouse Auto-Yield, SDP/1.0 Continuity & 4-Layer RSI)."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
@@ -31,11 +31,13 @@ dev = [
 ]
 
 [project.scripts]
+codive = "nano_skydive.main:main"
+codive-bench = "benchmarks.long_horizon_bench:main"
 nano-skydive = "nano_skydive.main:main"
 nano-skydive-bench = "benchmarks.long_horizon_bench:main"
 
 [tool.setuptools.packages.find]
-include = ["nano_skydive*", "benchmarks*"]
+include = ["codive*", "nano_skydive*", "benchmarks*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

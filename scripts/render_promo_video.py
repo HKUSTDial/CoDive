@@ -47,8 +47,8 @@ async def _render_async(preview_only: bool = False) -> None:
     demo_frames = json.loads((BUILD_DIR / "real_demos" / "demo_frames.json").read_text(encoding="utf-8"))
     total_dur = float(meta["total_duration"])
     wav_path = Path(meta["wav_path"])
-    out_mp4 = ASSETS_DIR / "nano-skydive-promo.mp4"
-    out_gif = ASSETS_DIR / "nano-skydive-preview.gif"
+    out_mp4 = ASSETS_DIR / "codive-promo.mp4"
+    out_gif = ASSETS_DIR / "codive-preview.gif"
     keyframes_dir = BUILD_DIR / "keyframes_hybrid"
     keyframes_dir.mkdir(parents=True, exist_ok=True)
 

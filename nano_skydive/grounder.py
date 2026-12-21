@@ -71,8 +71,8 @@ class VisualGrounder:
         self.strict = config.grounder_strict
         self.provider = config.provider.lower().strip()
         if self.mode == "crop_zoom":
-            custom_g_url = os.getenv("NANO_SKYDIVE_GROUNDER_BASE_URL", "").strip()
-            custom_g_model = os.getenv("NANO_SKYDIVE_GROUNDER_MODEL", "").strip()
+            custom_g_url = (os.getenv("CODIVE_GROUNDER_BASE_URL") or os.getenv("NANO_SKYDIVE_GROUNDER_BASE_URL") or "").strip()
+            custom_g_model = (os.getenv("CODIVE_GROUNDER_MODEL") or os.getenv("NANO_SKYDIVE_GROUNDER_MODEL") or "").strip()
             self.base_url = (custom_g_url or config.openai_base_url).rstrip("/")
             self.model = custom_g_model or (config.gemini_text_model if self.provider == "gemini" else config.openai_model)
         else:

@@ -261,9 +261,9 @@ def transcribe_pcm16(pcm_bytes: bytes, sample_rate: int = 16000) -> str:
         return ""
 
     # 1. Optional custom OpenAI-compatible ASR endpoint (e.g. SiliconFlow FunAudioLLM/SenseVoiceSmall)
-    asr_url = os.getenv("NANO_SKYDIVE_ASR_URL", "").strip()
-    asr_key = os.getenv("NANO_SKYDIVE_ASR_KEY", "").strip()
-    asr_model = os.getenv("NANO_SKYDIVE_ASR_MODEL", "FunAudioLLM/SenseVoiceSmall").strip()
+    asr_url = (os.getenv("CODIVE_ASR_URL") or os.getenv("NANO_SKYDIVE_ASR_URL") or "").strip()
+    asr_key = (os.getenv("CODIVE_ASR_KEY") or os.getenv("NANO_SKYDIVE_ASR_KEY") or "").strip()
+    asr_model = (os.getenv("CODIVE_ASR_MODEL") or os.getenv("NANO_SKYDIVE_ASR_MODEL") or "FunAudioLLM/SenseVoiceSmall").strip()
     if asr_url:
         try:
             wav_buf = io.BytesIO()

@@ -1,4 +1,4 @@
-"""Zero-Install Android Mobile Touch & Voice Cockpit PWA for Nano-Skydive (`SDP/1.0`).
+"""Zero-Install Android Mobile Touch & Voice Cockpit PWA for CoDive (`SDP/1.0`).
 
 Served directly by `SkydiveMeshHub` over LAN HTTP (`http://<PC-LAN-IP>:8765/?token=...`) with zero
 external CDN dependencies (<30ms load time, 60fps canvas binary JPEG renderer, direct touch control,
@@ -12,8 +12,8 @@ import json
 
 def build_pwa_manifest_json() -> bytes:
     manifest = {
-        "name": "Nano-Skydive Mobile Cockpit",
-        "short_name": "Skydive",
+        "name": "CoDive Mobile Cockpit",
+        "short_name": "CoDive",
         "start_url": "/",
         "display": "standalone",
         "background_color": "#0A0A0C",
@@ -33,7 +33,7 @@ def render_mobile_cockpit_html(default_token: str = "", host_label: str = "Windo
 <meta name="mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <link rel="manifest" href="/manifest.json"/>
-<title>Nano-Skydive · 多端协同驾驶舱</title>
+<title>CoDive · 多端协同驾驶舱</title>
 <style>
   :root {
     --bg: #0A0A0C;

@@ -1,7 +1,7 @@
 @echo off
 cd /d "%~dp0"
 if exist ".venv\Scripts\pythonw.exe" (
-    start "" ".venv\Scripts\pythonw.exe" -m nano_skydive.main --mesh %*
+    start "" ".venv\Scripts\pythonw.exe" -m codive --mesh %*
 ) else (
-    python -m nano_skydive.main --mesh %*
+    python -m codive --mesh %*
 )

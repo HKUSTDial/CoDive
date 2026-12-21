@@ -266,3 +266,14 @@ def test_command_bar_rsi_badge_ui() -> None:
     assert toggled == [False]
     assert bar.rsi_btn.text() == "进化"
     bar.close()
+
+
+def test_codive_package_and_env_compat(monkeypatch: pytest.MonkeyPatch) -> None:
+    import codive
+
+    assert codive.__version__ == "0.3.0"
+    monkeypatch.setenv("CODIVE_PROVIDER", "openai_compat")
+    monkeypatch.setenv("CODIVE_OPENAI_MODEL", "deepseek-flash")
+    cfg = codive.Config()
+    assert cfg.provider == "openai_compat"
+    assert cfg.openai_model == "deepseek-flash"

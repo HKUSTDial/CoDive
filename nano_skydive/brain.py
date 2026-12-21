@@ -530,7 +530,7 @@ class GeminiLiveBrain:
         try:
             async with client.aio.live.connect(model=self.config.gemini_model, config=live_cfg) as session:
                 self.guard.set_state(AgentState.WATCHING, "Gemini Live connected")
-                print(f"[Nano-Skydive] Connected to Gemini Live ({self.config.gemini_model}).")
+                print(f"[CoDive] Connected to Gemini Live ({self.config.gemini_model}).")
                 tasks = [
                     asyncio.create_task(self._mic_loop(session, stop_event)),
                     asyncio.create_task(self._screen_loop(session, stop_event)),
@@ -721,7 +721,7 @@ class OpenAIRealtimeBrain:
             async with websockets.connect(url, additional_headers=headers, max_size=16 * 1024 * 1024) as ws:
                 await ws.send(json.dumps(build_openai_realtime_session_update(self.config)))
                 self.guard.set_state(AgentState.WATCHING, f"OpenAI Realtime ({self.config.openai_model})")
-                print(f"[Nano-Skydive] Connected to OpenAI Realtime ({self.config.openai_model}).")
+                print(f"[CoDive] Connected to OpenAI Realtime ({self.config.openai_model}).")
                 tasks = [
                     asyncio.create_task(self._mic_loop(ws, stop_event)),
                     asyncio.create_task(self._screen_loop(ws, stop_event)),
@@ -944,7 +944,7 @@ class OpenAICompatBrain:
                 stop_event.set()
             return
 
-        print(f"[Nano-Skydive] Ready ({self.config.openai_model}). Use floating desktop bar, 🎙️ mic, 👣 示范, or terminal:")
+        print(f"[CoDive] Ready ({self.config.openai_model}). Use floating desktop bar, 🎙️ mic, 👣 示范, or terminal:")
         text_q: asyncio.Queue[str] = asyncio.Queue()
         reader = asyncio.create_task(_stdin_line_reader(text_q, stop_event))
         ui_reader = asyncio.create_task(_ui_queue_reader(text_q, self.ui_queue, stop_event))
@@ -1543,7 +1543,7 @@ class OpenAICompatBrain:
                 raise
             except Exception as exc:
                 err_msg = f"API Error: {str(exc)[:68]}"
-                print(f"[Nano-Skydive] {err_msg}", file=sys.stderr)
+                print(f"[CoDive] {err_msg}", file=sys.stderr)
                 self.emit_overlay(OverlayEvent("toast", {"text": err_msg, "duration": 5.0}))
             finally:
                 _finalize_rsi_episode(succeeded=False)

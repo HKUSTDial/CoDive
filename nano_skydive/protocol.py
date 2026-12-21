@@ -25,20 +25,31 @@ class CollabMode(str, Enum):
     IMITATE = "imitate"  # Imitate me: watch user's click/key trajectory & proactively automate the rest
 
 
+def _env(primary: str, legacy: str, default: str = "") -> str:
+    """Read `CODIVE_*` env var first, seamlessly falling back to legacy `NANO_SKYDIVE_*`."""
+    v = os.getenv(primary)
+    if v is not None and v != "":
+        return v
+    v_leg = os.getenv(legacy)
+    if v_leg is not None and v_leg != "":
+        return v_leg
+    return default
+
+
 @dataclass
 class Config:
-    provider: str = field(default_factory=lambda: os.getenv("NANO_SKYDIVE_PROVIDER", "gemini"))
+    provider: str = field(default_factory=lambda: _env("CODIVE_PROVIDER", "NANO_SKYDIVE_PROVIDER", "gemini"))
     collab_mode: CollabMode = field(
-        default_factory=lambda: CollabMode(os.getenv("NANO_SKYDIVE_MODE", "auto").lower())
+        default_factory=lambda: CollabMode(_env("CODIVE_MODE", "NANO_SKYDIVE_MODE", "auto").lower())
     )
     gemini_api_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", ""))
     gemini_model: str = field(
-        default_factory=lambda: os.getenv(
-            "NANO_SKYDIVE_GEMINI_MODEL", "gemini-2.5-flash-native-audio-preview-12-2025"
+        default_factory=lambda: _env(
+            "CODIVE_GEMINI_MODEL", "NANO_SKYDIVE_GEMINI_MODEL", "gemini-2.5-flash-native-audio-preview-12-2025"
         )
     )
     gemini_text_model: str = field(
-        default_factory=lambda: os.getenv("NANO_SKYDIVE_GEMINI_TEXT_MODEL", "gemini-2.5-flash")
+        default_factory=lambda: _env("CODIVE_GEMINI_TEXT_MODEL", "NANO_SKYDIVE_GEMINI_TEXT_MODEL", "gemini-2.5-flash")
     )
     openai_api_key: str = field(default_factory=lambda: os.getenv("OPENAI_API_KEY", ""))
     openai_base_url: str = field(
@@ -46,47 +57,47 @@ class Config:
     )
     # Updated to OpenAI GA Realtime model (`gpt-realtime`)
     openai_model: str = field(
-        default_factory=lambda: os.getenv("NANO_SKYDIVE_OPENAI_MODEL", "gpt-realtime")
+        default_factory=lambda: _env("CODIVE_OPENAI_MODEL", "NANO_SKYDIVE_OPENAI_MODEL", "gpt-realtime")
     )
-    openai_voice: str = field(default_factory=lambda: os.getenv("NANO_SKYDIVE_OPENAI_VOICE", "marin"))
-    grounder: str = field(default_factory=lambda: os.getenv("NANO_SKYDIVE_GROUNDER", "none"))
+    openai_voice: str = field(default_factory=lambda: _env("CODIVE_OPENAI_VOICE", "NANO_SKYDIVE_OPENAI_VOICE", "marin"))
+    grounder: str = field(default_factory=lambda: _env("CODIVE_GROUNDER", "NANO_SKYDIVE_GROUNDER", "none"))
     grounder_strict: bool = False
     grounder_base_url: str = field(
-        default_factory=lambda: os.getenv("NANO_SKYDIVE_GROUNDER_BASE_URL", "https://api.openai.com/v1")
+        default_factory=lambda: _env("CODIVE_GROUNDER_BASE_URL", "NANO_SKYDIVE_GROUNDER_BASE_URL", "https://api.openai.com/v1")
     )
-    grounder_api_key: str = field(default_factory=lambda: os.getenv("NANO_SKYDIVE_GROUNDER_API_KEY", ""))
-    grounder_model: str = field(default_factory=lambda: os.getenv("NANO_SKYDIVE_GROUNDER_MODEL", "gpt-4.1-mini"))
-    monitor_index: int = field(default_factory=lambda: int(os.getenv("NANO_SKYDIVE_MONITOR", "1")))
-    fps: float = field(default_factory=lambda: float(os.getenv("NANO_SKYDIVE_FPS", "1.0")))
+    grounder_api_key: str = field(default_factory=lambda: _env("CODIVE_GROUNDER_API_KEY", "NANO_SKYDIVE_GROUNDER_API_KEY", ""))
+    grounder_model: str = field(default_factory=lambda: _env("CODIVE_GROUNDER_MODEL", "NANO_SKYDIVE_GROUNDER_MODEL", "gpt-4.1-mini"))
+    monitor_index: int = field(default_factory=lambda: int(_env("CODIVE_MONITOR", "NANO_SKYDIVE_MONITOR", "1")))
+    fps: float = field(default_factory=lambda: float(_env("CODIVE_FPS", "NANO_SKYDIVE_FPS", "1.0")))
     max_frame_dim: int = 1600
     jpeg_quality: int = 82
     frame_diff_threshold: float = 2.5
     heartbeat_frame_sec: float = 5.0
     takeover_threshold_px: int = 140
     human_yield_sec: float = field(
-        default_factory=lambda: float(os.getenv("NANO_SKYDIVE_YIELD_SEC", "2.0"))
+        default_factory=lambda: float(_env("CODIVE_YIELD_SEC", "NANO_SKYDIVE_YIELD_SEC", "2.0"))
     )
     phantom_cursor: bool = field(
-        default_factory=lambda: os.getenv("NANO_SKYDIVE_PHANTOM_CURSOR", "true").lower() not in ("0", "false", "no")
+        default_factory=lambda: _env("CODIVE_PHANTOM_CURSOR", "NANO_SKYDIVE_PHANTOM_CURSOR", "true").lower() not in ("0", "false", "no")
     )
     background_mode: bool = field(
-        default_factory=lambda: os.getenv("NANO_SKYDIVE_BACKGROUND", "true").lower() not in ("0", "false", "no")
+        default_factory=lambda: _env("CODIVE_BACKGROUND", "NANO_SKYDIVE_BACKGROUND", "true").lower() not in ("0", "false", "no")
     )
     auto_popup_on_done: bool = field(
-        default_factory=lambda: os.getenv("NANO_SKYDIVE_AUTO_POPUP", "true").lower() not in ("0", "false", "no")
+        default_factory=lambda: _env("CODIVE_AUTO_POPUP", "NANO_SKYDIVE_AUTO_POPUP", "true").lower() not in ("0", "false", "no")
     )
     coord_space: str = field(
-        default_factory=lambda: os.getenv("NANO_SKYDIVE_COORD_SPACE", "auto").lower().strip()
+        default_factory=lambda: _env("CODIVE_COORD_SPACE", "NANO_SKYDIVE_COORD_SPACE", "auto").lower().strip()
     )
     rsi_enabled: bool = field(
-        default_factory=lambda: os.getenv("NANO_SKYDIVE_RSI", "true").lower() not in ("0", "false", "no")
+        default_factory=lambda: _env("CODIVE_RSI", "NANO_SKYDIVE_RSI", "true").lower() not in ("0", "false", "no")
     )
     rsi_path: str = field(
-        default_factory=lambda: os.getenv("NANO_SKYDIVE_RSI_PATH", "").strip()
+        default_factory=lambda: _env("CODIVE_RSI_PATH", "NANO_SKYDIVE_RSI_PATH", "").strip()
     )
     evolve_rounds: int = 0
     dry_run: bool = field(
-        default_factory=lambda: os.getenv("NANO_SKYDIVE_DRY_RUN", "false").lower() in ("1", "true", "yes")
+        default_factory=lambda: _env("CODIVE_DRY_RUN", "NANO_SKYDIVE_DRY_RUN", "false").lower() in ("1", "true", "yes")
     )
     allow_mock_input: bool = False
     voice_enabled: bool = True
@@ -98,16 +109,16 @@ class Config:
     demo_mode: bool = False
     initial_task: str = ""
     mesh_enabled: bool = field(
-        default_factory=lambda: os.getenv("NANO_SKYDIVE_MESH", "false").lower() in ("1", "true", "yes")
+        default_factory=lambda: _env("CODIVE_MESH", "NANO_SKYDIVE_MESH", "false").lower() in ("1", "true", "yes")
     )
-    mesh_host: str = field(default_factory=lambda: os.getenv("NANO_SKYDIVE_MESH_HOST", "0.0.0.0"))
-    mesh_port: int = field(default_factory=lambda: int(os.getenv("NANO_SKYDIVE_MESH_PORT", "8765")))
-    mesh_token: str = field(default_factory=lambda: os.getenv("NANO_SKYDIVE_MESH_TOKEN", ""))
-    mesh_fps: float = field(default_factory=lambda: float(os.getenv("NANO_SKYDIVE_MESH_FPS", "8.0")))
+    mesh_host: str = field(default_factory=lambda: _env("CODIVE_MESH_HOST", "NANO_SKYDIVE_MESH_HOST", "0.0.0.0"))
+    mesh_port: int = field(default_factory=lambda: int(_env("CODIVE_MESH_PORT", "NANO_SKYDIVE_MESH_PORT", "8765")))
+    mesh_token: str = field(default_factory=lambda: _env("CODIVE_MESH_TOKEN", "NANO_SKYDIVE_MESH_TOKEN", ""))
+    mesh_fps: float = field(default_factory=lambda: float(_env("CODIVE_MESH_FPS", "NANO_SKYDIVE_MESH_FPS", "8.0")))
     adb_enabled: bool = field(
-        default_factory=lambda: os.getenv("NANO_SKYDIVE_ADB", "true").lower() not in ("0", "false", "no")
+        default_factory=lambda: _env("CODIVE_ADB", "NANO_SKYDIVE_ADB", "true").lower() not in ("0", "false", "no")
     )
-    adb_connect: str = field(default_factory=lambda: os.getenv("NANO_SKYDIVE_ADB_CONNECT", ""))
+    adb_connect: str = field(default_factory=lambda: _env("CODIVE_ADB_CONNECT", "NANO_SKYDIVE_ADB_CONNECT", ""))
 
     def __post_init__(self) -> None:
         if isinstance(self.collab_mode, str):
@@ -141,7 +152,7 @@ class OverlayEvent:
     payload: dict[str, Any] = field(default_factory=dict)
 
 
-SYSTEM_PROMPT = """You are Nano-Skydive, a real-time full-duplex voice-and-vision desktop partner.
+SYSTEM_PROMPT = """You are CoDive, a real-time full-duplex voice-and-vision computer agent that works with you.
 Coordinates use a normalized 0..1000 grid across the active screen: (0, 0)=top-left, (1000, 1000)=bottom-right.
 
 FOUR+1 COLLABORATION MODES:

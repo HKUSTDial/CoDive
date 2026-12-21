@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<title>Nano-Skydive Hybrid Storybook + Live Desktop Stage</title>
+<title>CoDive Hybrid Storybook + Live Desktop Stage</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 1920px; height: 1080px; overflow: hidden; background: #EAE2CF; }
@@ -127,12 +127,12 @@ function drawStamp(ctx, cx, cy, text, bg = RED, angle = -0.05, popProg = 1.0, se
 
 function drawBrandLogo(ctx, cx, cy, scale = 1.0, seed = 21) {
   ctx.save(); ctx.translate(cx, cy); ctx.scale(scale, scale);
-  ctx.font = `700 84px ${UI_FONT}`; ctx.fillStyle = NAVY; ctx.textAlign = "right"; ctx.textBaseline = "middle";
-  ctx.fillText("Nano", -28, 2);
-  roughLine(ctx, -238, -32, -214, -32, seed, 3.5, NAVY, 0.8);
-  roughLine(ctx, -238, 34, -214, 34, seed + 1, 3.5, NAVY, 0.8);
-  roughRect(ctx, -14, -48, 298, 96, NAVY, 16, seed + 2, 3.8, INK);
-  ctx.font = `700 66px ${UI_FONT}`; ctx.fillStyle = GOLD; ctx.textAlign = "center"; ctx.fillText("Skydive", 135, 3);
+  ctx.font = `800 84px ${UI_FONT}`; ctx.fillStyle = NAVY; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  ctx.fillText("Co", -18, 2);
+  roughLine(ctx, -162, -32, -138, -32, seed, 3.5, NAVY, 0.8);
+  roughLine(ctx, -162, 34, -138, 34, seed + 1, 3.5, NAVY, 0.8);
+  roughRect(ctx, -8, -48, 224, 96, NAVY, 16, seed + 2, 3.8, INK);
+  ctx.font = `800 70px ${UI_FONT}`; ctx.fillStyle = GOLD; ctx.textAlign = "center"; ctx.fillText("Dive", 104, 3);
   ctx.restore();
 }
 
@@ -153,7 +153,7 @@ function drawSkyBot(ctx, x, groundY, scale = 1.0, t = 0, cheer = false, seed = 5
   roughRect(ctx, bx, by, bw, bh, GOLD, 16, seed + 11, 3.8);
   roughRect(ctx, -26, by + 54, 52, 22, NAVY, 6, seed + 12, 2.4);
   ctx.font = `700 14px ${UI_FONT}`; ctx.fillStyle = GOLD; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.fillText("NS", 0, by + 66);
+  ctx.fillText("CD", 0, by + 66);
   ctx.fillStyle = "rgba(225,95,85,0.55)";
   ctx.beginPath(); ctx.arc(-25, by + 36, 5.5, 0, Math.PI * 2); ctx.fill();
   ctx.beginPath(); ctx.arc(25, by + 36, 5.5, 0, Math.PI * 2); ctx.fill();
@@ -202,7 +202,7 @@ function renderLiveDemoShell(ctx, t, badgeTitle, badgeColor, frameA, frameB, cro
   ctx.fillStyle = uActive ? BLUE : "#64748b";
   ctx.fillText("🎙️ USER VOICE", 1230, 57);
   ctx.fillStyle = aActive ? GREEN : "#64748b";
-  ctx.fillText("🔊 SKYDIVE AI", 1560, 57);
+  ctx.fillText("🔊 CODIVE AI", 1560, 57);
 
   // Animated mini voice bars
   for (let b = 0; b < 7; b++) {
@@ -266,11 +266,11 @@ function renderIntroHook(ctx, t, step, stepP) {
     ctx.fillText("Prompt  ➔  Wait 15s...  ➔  Blind Click ❌", W / 2, 445);
     drawStamp(ctx, 1320, 285, "ONE-WAY BATCH", RED, 0.08, easeOutBack(stepP * 2.2), 12, 28);
   } else {
-    drawBrandLogo(ctx, W / 2 - 20, 330, easeOutBack(stepP * 2.0) * 1.22, 15);
+    drawBrandLogo(ctx, W / 2 - 20, 330, easeOutBack(stepP * 2.0) * 1.25, 15);
     ctx.font = `700 42px ${HAND_FONT}`; ctx.fillStyle = RED; ctx.textAlign = "center";
-    ctx.fillText("Talk to your computer. Watch it work. Take control anytime.", W / 2, 485);
+    ctx.fillText("A Full-Duplex Computer Agent That Works With You.", W / 2, 485);
     ctx.font = `600 28px ${UI_FONT}`; ctx.fillStyle = NAVY;
-    ctx.fillText("A real-time, full-duplex voice & vision desktop agent in ~2,000 lines of Python.", W / 2, 555);
+    ctx.fillText("Talk to your computer · Watch it work · Take control anytime · Self-improving via 4-layer RSI.", W / 2, 555);
     drawSkyBot(ctx, W / 2, 835, 1.05, t, true);
   }
 }
@@ -281,7 +281,7 @@ function renderIntroPillars(ctx, t, stepP) {
     { title: "1. Zero-Conflict BG", sub: "Virtual AI cursor in background · F10 live PiP", col: BLUE, icon: "👻" },
     { title: "2. Teach Me Coach", sub: "Apple-minimalist HUD frames · zero takeover", col: GREEN, icon: "🎯" },
     { title: "3. 2s Auto-Yield", sub: "Touch mouse anytime -> 2s lease & auto-resume", col: GOLD, icon: "🤝" },
-    { title: "4. Phone ↔ PC Mesh", sub: "SDP/1.0 0.3ms binary stream & Shared Vault", col: RED, icon: "📱" },
+    { title: "4. Continuity + RSI", sub: "SDP/1.0 Phone↔PC Mesh · 4-Layer Self-Evolving Skills", col: RED, icon: "✦" },
   ];
   cards.forEach((c, i) => {
     const p = easeOutBack(stepP * 2.2 - i * 0.16);
@@ -297,16 +297,16 @@ function renderIntroPillars(ctx, t, stepP) {
 }
 
 function renderFinale(ctx, t, stepP) {
-  drawBrandLogo(ctx, W / 2 - 20, 225, 1.15, 501);
-  drawStamp(ctx, 430, 180, "APPLE MINIMALIST UI", GREEN, -0.08, easeOutBack(stepP * 2.5), 502, 27);
-  drawStamp(ctx, 1490, 185, "52 / 52 TESTS PASSED", BLUE, 0.07, easeOutBack((stepP - 0.08) * 2.5), 503, 27);
+  drawBrandLogo(ctx, W / 2 - 20, 225, 1.18, 501);
+  drawStamp(ctx, 420, 180, "APPLE MINIMALIST UI", GREEN, -0.08, easeOutBack(stepP * 2.5), 502, 26);
+  drawStamp(ctx, 1495, 185, "61 / 61 TESTS + 4-LAYER RSI", BLUE, 0.07, easeOutBack((stepP - 0.08) * 2.5), 503, 25);
 
   // Verified Performance Metrics Row
   const metrics = [
     ["BG Mouse Conflict", "0 px (Virtual AI)", GREEN],
-    ["Barge-In Flush", "< 5 ms Abort", RED],
+    ["4-Layer RSI", "7 → 1 Skill Call", RED],
     ["SDP/1.0 Phone↔PC", "0.28 ms Binary", BLUE],
-    ["Live Preview", "F10 Stage PiP", NAVY],
+    ["Barge-In Flush", "< 5 ms Abort", NAVY],
   ];
   metrics.forEach((m, i) => {
     const mx = 175 + i * 400;
@@ -320,15 +320,15 @@ function renderFinale(ctx, t, stepP) {
   // Terminal quickstart pill
   roughRect(ctx, (W - 860) / 2, 535, 860, 82, "#18181B", 14, 520, 3.8);
   ctx.font = `700 27px ${CODE_FONT}`; ctx.fillStyle = GOLD; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.fillText("$ pip install -e . && nano-skydive --mesh", W / 2, 577);
+  ctx.fillText("$ pip install -e . && codive --evolve 3", W / 2, 577);
 
-  ctx.font = `900 48px ${HAND_FONT}`; ctx.lineWidth = 7; ctx.strokeStyle = INK;
-  ctx.strokeText("Talk to your computer. Watch it work. Take control anytime.", W / 2, 715);
+  ctx.font = `900 46px ${HAND_FONT}`; ctx.lineWidth = 7; ctx.strokeStyle = INK;
+  ctx.strokeText("A Full-Duplex Computer Agent That Works With You.", W / 2, 715);
   ctx.fillStyle = RED;
-  ctx.fillText("Talk to your computer. Watch it work. Take control anytime.", W / 2, 715);
+  ctx.fillText("A Full-Duplex Computer Agent That Works With You.", W / 2, 715);
 
   ctx.font = `700 28px ${CODE_FONT}`; ctx.fillStyle = NAVY;
-  ctx.fillText("⭐ github.com/IatomicreactorI/nano-skydive", W / 2, 815);
+  ctx.fillText("⭐ github.com/IatomicreactorI/CoDive", W / 2, 815);
   drawSkyBot(ctx, 1690, 850, 0.92, t, true);
 }
 

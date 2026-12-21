@@ -70,7 +70,7 @@ _CDP_KEY_MAP: dict[str, tuple[str, str, int]] = {
 
 def find_local_chromium_binary() -> Optional[str]:
     """Locate an installed Chrome or Edge binary across Windows, macOS, and Linux."""
-    env_bin = os.getenv("NANO_SKYDIVE_CHROME_BIN", "").strip()
+    env_bin = (os.getenv("CODIVE_CHROME_BIN") or os.getenv("NANO_SKYDIVE_CHROME_BIN") or "").strip()
     if env_bin and os.path.isfile(env_bin):
         return env_bin
 
@@ -275,7 +275,7 @@ class BackgroundWorkspace:
         self._lock = threading.Lock()
         self._virtual_cursor: tuple[float, float] = (500.0, 500.0)
         self._current_url: str = "skydive://workspace"
-        self._current_title: str = "Dive 后台工作台"
+        self._current_title: str = "CoDive 后台工作台"
         self._last_action_label: str = "待命"
         self._busy: bool = False
 
@@ -337,7 +337,7 @@ class BackgroundWorkspace:
         img = Image.new("RGB", (self.width, self.height), (11, 17, 32))
         draw = ImageDraw.Draw(img)
         draw.rectangle((40, 36, self.width - 40, self.height - 36), outline=(56, 189, 248), width=2)
-        draw.text((70, 72), "Dive Zero-Interference Background Workspace (1280x800)", fill=(125, 211, 252))
+        draw.text((70, 72), "CoDive Zero-Interference Background Workspace (1280x800)", fill=(125, 211, 252))
         draw.text((70, 110), "Virtual AI Cursor Ready — Foreground physical mouse is 100% untouched.", fill=(148, 163, 184))
         return img
 

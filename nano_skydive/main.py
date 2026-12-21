@@ -38,8 +38,8 @@ def _ensure_stdio_for_pythonw() -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="nano-skydive",
-        description="Nano-Skydive: Talk to your computer. Watch it work. Take control anytime.",
+        prog="codive",
+        description="CoDive — A Full-Duplex Computer Agent That Works With You.",
     )
     p.add_argument("--provider", choices=["gemini", "openai", "openai_compat", "mock"], help="System-1 model provider.")
     p.add_argument("--mode", choices=["auto", "act", "teach", "collab", "imitate"], help="Collaboration mode (Act / Teach / Collab / Imitate).")
@@ -351,7 +351,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 guard=guard,
             )
             report = asyncio.run(evolver.run_curriculum(rounds=cfg.evolve_rounds, model_name=active_model_name))
-            print("\n=== Nano-Skydive 4-Layer RSI Self-Play Evolution Report ===")
+            print("\n=== CoDive 4-Layer RSI Self-Play Evolution Report ===")
             for row in report:
                 sk_note = f" [skill={row['used_skill_id']}]" if row["used_skill_id"] else (
                     f" [compiled->{row['compiled_skill_id']}]" if row["compiled_skill_id"] else ""
@@ -374,7 +374,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     provider = cfg.provider.lower().strip()
     uses_vad_listener = provider in ("openai_compat", "mock") or not cfg.voice_enabled
-    auto_mic = args.mic or os.getenv("NANO_SKYDIVE_MIC", "false").lower() in ("1", "true", "yes")
+    auto_mic = args.mic or (os.getenv("CODIVE_MIC") or os.getenv("NANO_SKYDIVE_MIC") or "false").lower() in ("1", "true", "yes")
     voice_listener: Optional[VoiceListener] = None
 
     if app is not None and not args.no_bar and not args.demo_once and not cfg.initial_task:
@@ -512,7 +512,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         overlay.close()
 
     if worker_err:
-        print(f"[Nano-Skydive Error] {worker_err[0]}", file=sys.stderr)
+        print(f"[CoDive Error] {worker_err[0]}", file=sys.stderr)
         exit_code = 1
     return exit_code
 

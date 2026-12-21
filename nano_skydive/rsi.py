@@ -43,10 +43,14 @@ from PIL import Image
 
 
 def default_rsi_storage_path() -> Path:
-    env_p = os.getenv("NANO_SKYDIVE_RSI_PATH", "").strip()
+    env_p = (os.getenv("CODIVE_RSI_PATH") or os.getenv("NANO_SKYDIVE_RSI_PATH") or "").strip()
     if env_p:
         return Path(env_p)
-    return Path.home() / ".nano_skydive" / "rsi" / "memory_v1.json"
+    codive_p = Path.home() / ".codive" / "rsi" / "memory_v1.json"
+    legacy_p = Path.home() / ".nano_skydive" / "rsi" / "memory_v1.json"
+    if not codive_p.exists() and legacy_p.exists():
+        return legacy_p
+    return codive_p
 
 
 # ---------------------------------------------------------------------------
@@ -1426,7 +1430,7 @@ class RSIEngine:
 def build_rsi_gym_data_url(shift_px: int = 0) -> str:
     """Self-contained 1280x800 HTML5 GUI Gymnasium for zero-interference background RSI self-play."""
     sx = int(shift_px)
-    html = f"""<!doctype html><html><head><meta charset="utf-8"><title>Skydive RSI Gym</title>
+    html = f"""<!doctype html><html><head><meta charset="utf-8"><title>CoDive RSI Gym</title>
 <style>
   *{{box-sizing:border-box}}
   body{{margin:0;background:#0b1120;color:#f8fafc;font-family:system-ui,sans-serif;overflow:hidden;user-select:none}}

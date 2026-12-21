@@ -752,7 +752,7 @@ def ensure_windows_firewall_rule(port: int = 8765, interactive_uac: bool = False
     """Ensure Windows Defender Firewall allows inbound LAN TCP on `port` & UDP 5353 across Public/Private."""
     if sys.platform != "win32":
         return True, "Non-Windows platform (no netsh firewall rule required)."
-    rule_name = f"Nano-Skydive SDP Mesh ({port})"
+    rule_name = f"CoDive SDP Mesh ({port})"
     check_rc, check_out = _run_cmd_text(
         ["netsh", "advfirewall", "firewall", "show", "rule", f"name={rule_name}"],
         timeout=4.0,

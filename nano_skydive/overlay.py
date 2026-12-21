@@ -784,7 +784,7 @@ class _BackgroundWorkspaceCanvas(QWidget):
     def update_ai_cursor(self, nx: float, ny: float, label: str, ripple: bool = True) -> None:
         now = time.monotonic()
         self._ai_cursor = (nx, ny)
-        self._ai_label = label or "Dive"
+        self._ai_label = label or "CoDive"
         if ripple:
             self._ripples.append(_Ripple(nx, ny, label[:24], now))
             self._ripples = [r for r in self._ripples if (now - r.born) < r.ttl]
@@ -891,7 +891,7 @@ class _BackgroundWorkspaceCanvas(QWidget):
         p.setBrush(QColor(255, 255, 255, 248))
         p.drawPolygon(arrow)
 
-        tag = (self._ai_label or "Dive")[:22]
+        tag = (self._ai_label or "CoDive")[:22]
         p.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
         tw = p.fontMetrics().horizontalAdvance(tag) + 14
         tag_rect = QRectF(min(w - tw - 8, cx + 14), min(h - 24, cy + 13), tw, 19)
@@ -1007,7 +1007,7 @@ class SkydiveBackgroundPopup(QWidget):
             hdr.addWidget(nb)
 
         # Centered Safari Address / Title Capsule
-        self.title_lbl = QLabel("Dive 后台工作台 · 独立虚拟光标")
+        self.title_lbl = QLabel("CoDive 后台工作台 · 独立虚拟光标")
         self.title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.title_lbl.setFixedHeight(25)
         self.title_lbl.setStyleSheet(
@@ -1124,7 +1124,7 @@ class SkydiveBackgroundPopup(QWidget):
             t = str(payload.get("title", "")).strip()
             u = str(payload.get("url", "")).strip()
             if t or u:
-                self.title_lbl.setText(f"{t[:28] or 'Dive 工作台'}  —  {u[:42]}")
+                self.title_lbl.setText(f"{t[:28] or 'CoDive 工作台'}  —  {u[:42]}")
         elif kind == "bg_pointer":
             self.canvas.set_pointer(float(payload.get("x", 500)), float(payload.get("y", 500)), str(payload.get("label", "")))
         elif kind == "bg_box":
@@ -1141,7 +1141,7 @@ class SkydiveBackgroundPopup(QWidget):
             t = str(payload.get("title", "")).strip()
             u = str(payload.get("url", "")).strip()
             act = str(payload.get("action", "")).strip()
-            self.title_lbl.setText(f"{t[:28] or 'Dive 工作台'}  —  {u[:42]}")
+            self.title_lbl.setText(f"{t[:28] or 'CoDive 工作台'}  —  {u[:42]}")
             if act:
                 self.banner_lbl.setText(act[:72])
 
@@ -1492,7 +1492,7 @@ class SkydiveOverlay(QWidget):
             }
             body = state_map.get(self._state, "就绪")
 
-        label = f"Dive  ·  {body}"
+        label = f"CoDive  ·  {body}"
         painter.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
         fm = painter.fontMetrics()
         tw = max(142, fm.horizontalAdvance(label) + 38)

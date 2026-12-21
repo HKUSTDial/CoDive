@@ -303,7 +303,7 @@ def _make_bg_slides_qimage(step: int) -> QImage:
     p.drawRect(0, 0, 1280, 52)
     p.setPen(QColor("#F5F5F7"))
     p.setFont(QFont("Segoe UI", 12, QFont.Weight.DemiBold))
-    p.drawText(QRectF(22, 0, 620, 52), Qt.AlignmentFlag.AlignVCenter, "Dive Slides Studio  ·  Isolated Background Sandbox (1280×800)")
+    p.drawText(QRectF(22, 0, 620, 52), Qt.AlignmentFlag.AlignVCenter, "CoDive Slides Studio  ·  Isolated Background Sandbox (1280×800)")
     p.setPen(QColor("#30D158"))
     p.drawText(QRectF(940, 0, 310, 52), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, f"Slide {step} / 2  ·  0px OS Mouse Conflict")
 
@@ -437,17 +437,17 @@ def capture_all_demo_states() -> None:
 
     overlay.push(OverlayEvent("state", {"state": AgentState.ACTING, "reason": "Background Slides · Virtual Cursor"}))
     bar.set_bg_busy(True)
-    bg_popup.title_lbl.setText("Dive Slides Studio  —  skydive://slides")
+    bg_popup.title_lbl.setText("CoDive Slides Studio  —  codive://slides")
     bg_popup.banner_lbl.setText("Isolated 1280×800 Sandbox · Virtual AI Cursor active")
     bg_popup.canvas.set_qimage(_make_bg_slides_qimage(1))
-    bg_popup.canvas.update_ai_cursor(520, 380, "Dive · Typing Slide 1", ripple=True)
+    bg_popup.canvas.update_ai_cursor(520, 380, "CoDive · Typing Slide 1", ripple=True)
     frames["d1_autosum"] = {"img": render_composite(win, overlay, bar, [bg_popup]), "cursor": [310, 320]}
 
     bar.set_bg_busy(False)
     overlay.push(OverlayEvent("state", {"state": AgentState.WATCHING, "reason": "Background Deck Ready (F10)"}))
     bg_popup.banner_lbl.setText("Completed · Auto Pop-Up without stealing focus (F10)")
     bg_popup.canvas.set_qimage(_make_bg_slides_qimage(2))
-    bg_popup.canvas.update_ai_cursor(680, 440, "Dive · Done", ripple=True)
+    bg_popup.canvas.update_ai_cursor(680, 440, "CoDive · Done", ripple=True)
     frames["d1_chart"] = {"img": render_composite(win, overlay, bar, [bg_popup]), "cursor": [325, 330]}
 
     # --- DEMO 2: TEACH ME (Apple Minimalist Visual Coach, Zero Mouse Takeover!) ---
