@@ -68,6 +68,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--grounder-model", help="Model name for System-2 visual grounder.")
     p.add_argument("--no-verify", action="store_true", help="Disable post-action screen-diff execution verification.")
     p.add_argument("--no-stream-actions", action="store_true", help="Use standard tool_calls instead of streaming ACT: lines.")
+    p.add_argument("--no-delta-focus", action="store_true", help="Disable P-frame foveated visual delta compression & changed-region zoom.")
+    p.add_argument("--no-speculative", action="store_true", help="Disable P-frame residual-gated predictive multi-action execution.")
     p.add_argument("--monitor", type=int, help="Target monitor index (1 = primary monitor).")
     p.add_argument("--fps", type=float, help="Screen streaming frame rate (default: 1.0 FPS).")
     p.add_argument("--no-confirm", action="store_true", help="Skip confirmation hold on sensitive actions.")
@@ -143,6 +145,10 @@ def load_config(argv: Optional[list[str]] = None) -> tuple[Config, argparse.Name
         cfg.verify_execution = False
     if args.no_stream_actions:
         cfg.stream_actions = False
+    if getattr(args, "no_delta_focus", False):
+        cfg.delta_focus = False
+    if getattr(args, "no_speculative", False):
+        cfg.speculative_actions = False
     if args.monitor is not None:
         cfg.monitor_index = args.monitor
     if args.fps is not None:

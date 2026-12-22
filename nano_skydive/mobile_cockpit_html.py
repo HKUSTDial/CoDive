@@ -698,6 +698,20 @@ def render_mobile_cockpit_html(default_token: str = "", host_label: str = "Windo
     return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
   }
 
+  function ensureDeviceCanvas(devId, w, h) {
+    let c = frames[devId];
+    if (!c || c.tagName !== "CANVAS") {
+      c = document.createElement("canvas");
+      c.width = Math.max(1, w);
+      c.height = Math.max(1, h);
+      frames[devId] = c;
+    } else if (w > 0 && h > 0 && (c.width !== w || c.height !== h)) {
+      c.width = w;
+      c.height = h;
+    }
+    return c;
+  }
+
   async function handleBinaryFrame(buf) {
     if (buf.byteLength < 12) return;
     const view = new DataView(buf);
@@ -708,18 +722,52 @@ def render_mobile_cockpit_html(default_token: str = "", host_label: str = "Windo
     const h = view.getUint16(6, false);
     if (buf.byteLength < 12 + devLen) return;
     const devId = new TextDecoder().decode(new Uint8Array(buf, 12, devLen));
+    const payloadOff = 12 + devLen;
     if (ftype === 0x11) {
       frameMeta[devId] = { w, h };
-      const blob = new Blob([new Uint8Array(buf, 12 + devLen)], { type: "image/jpeg" });
+      const blob = new Blob([new Uint8Array(buf, payloadOff)], { type: "image/jpeg" });
       try {
         const bmp = await createImageBitmap(blob);
-        if (frames[devId] && frames[devId].close) frames[devId].close();
-        frames[devId] = bmp;
+        const offC = ensureDeviceCanvas(devId, w || bmp.width, h || bmp.height);
+        offC.getContext("2d").drawImage(bmp, 0, 0, offC.width, offC.height);
+        if (bmp.close) bmp.close();
         if (devId === activeTab) {
-          resBadge.textContent = `${devId.toUpperCase()} ${w}×${h}`;
+          resBadge.textContent = `${devId.toUpperCase()} ${offC.width}×${offC.height}`;
           renderCanvas();
         }
       } catch (_) {}
+    } else if (ftype === 0x14) {
+      // P-Frame Dirty-Macroblock Delta Patch (0x14)
+      const offC = frames[devId];
+      if (!offC || offC.tagName !== "CANVAS") {
+        sendJson({ type: "WATCH_DEVICE", device_id: devId });
+        return;
+      }
+      if (buf.byteLength < payloadOff + 2) return;
+      const count = view.getUint16(payloadOff, false);
+      let cursor = payloadOff + 2;
+      const octx = offC.getContext("2d");
+      for (let i = 0; i < count; i++) {
+        if (cursor + 12 > buf.byteLength) break;
+        const tx = view.getUint16(cursor, false);
+        const ty = view.getUint16(cursor + 2, false);
+        const tw = view.getUint16(cursor + 4, false);
+        const th = view.getUint16(cursor + 6, false);
+        const jlen = view.getUint32(cursor + 8, false);
+        cursor += 12;
+        if (cursor + jlen > buf.byteLength) break;
+        const tBlob = new Blob([new Uint8Array(buf, cursor, jlen)], { type: "image/jpeg" });
+        cursor += jlen;
+        try {
+          const tbmp = await createImageBitmap(tBlob);
+          octx.drawImage(tbmp, tx, ty, tw, th);
+          if (tbmp.close) tbmp.close();
+        } catch (_) {}
+      }
+      if (devId === activeTab) {
+        resBadge.textContent = `${devId.toUpperCase()} ${offC.width}×${offC.height} · PΔ${count}`;
+        renderCanvas();
+      }
     }
   }
 

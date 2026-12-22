@@ -56,6 +56,7 @@ from .mobile_cockpit_html import build_pwa_manifest_json, render_mobile_cockpit_
 from .protocol import AgentState, CollabMode, Config, MonitorRect, OverlayEvent, ScreenFrame
 from .qr_mini import encode_qr_svg
 from .screen import NORM_SCALE, ScreenStreamer
+from .temporal_codec import SDP_FRAME_SCREEN_DELTA, TemporalFrameCodec
 
 SDP_VERSION = "SDP/1.0"
 SDP_MAGIC = b"SD"
@@ -540,6 +541,8 @@ class SkydiveMeshHub:
         self._last_mobile_client_ip: str = ""
         self._phone_permission_warning: str = ""
         self.adb_qr_pairer: Optional[WirelessADBQRPairer] = None
+        self.pc_codec = TemporalFrameCodec(gop_size=16)
+        self.phone_codec = TemporalFrameCodec(gop_size=16)
         self.on_phone_frame_Listeners: list[Callable[[bytes, int, int], None]] = []
         self.on_hub_state_listeners: list[Callable[[dict[str, Any]], None]] = []
 
@@ -673,6 +676,12 @@ class SkydiveMeshHub:
             "detected_phone_ip": hint_ip,
             "phone_permission_warning": self._phone_permission_warning,
             "agent_state": self._agent_state.value,
+            "codec_stats": {
+                "pc_saved_pct": self.pc_codec.bandwidth_saved_pct,
+                "pc_iframes": self.pc_codec.i_frames,
+                "pc_pframes": self.pc_codec.p_frames,
+                "phone_saved_pct": self.phone_codec.bandwidth_saved_pct,
+            },
             "status_reason": self._status_reason,
             "collab_mode": self.pc_actor.collab_mode.value,
             "background_mode": bool(getattr(self.pc_actor, "background_mode", False)),
@@ -1286,15 +1295,21 @@ class SkydiveMeshHub:
                     if c.authenticated and c.role in ("controller", "hybrid") and c.watch_device in ("pc", "both")
                 ]
                 if pc_watchers:
-                    force_pc = any(c.needs_pc_keyframe for c in pc_watchers) or (now - last_pc_keyframe >= 0.75)
-                    frame = await asyncio.to_thread(self.pc_streamer.capture_stream_frame, force_pc)
+                    need_kf_pc = any(c.needs_pc_keyframe for c in pc_watchers)
+                    poll_pc = need_kf_pc or (now - last_pc_keyframe >= 0.75)
+                    frame = await asyncio.to_thread(self.pc_streamer.capture_stream_frame, poll_pc)
                     if frame is not None:
-                        last_pc_keyframe = now
-                        for c in pc_watchers:
-                            c.needs_pc_keyframe = False
-                        self._seq_counter += 1
-                        pkt = pack_sdp_binary(SDP_FRAME_SCREEN_JPEG, "pc", frame.width, frame.height, self._seq_counter, frame.jpeg_bytes)
-                        await self._relay_binary_to_watchers("pc", pkt)
+                        enc_pc = await asyncio.to_thread(self.pc_codec.encode, frame.jpeg_bytes, need_kf_pc)
+                        if enc_pc is not None:
+                            if enc_pc.is_keyframe:
+                                last_pc_keyframe = now
+                                for c in pc_watchers:
+                                    c.needs_pc_keyframe = False
+                            self._seq_counter += 1
+                            pkt = pack_sdp_binary(
+                                enc_pc.frame_type, "pc", enc_pc.width, enc_pc.height, self._seq_counter, enc_pc.payload
+                            )
+                            await self._relay_binary_to_watchers("pc", pkt)
 
                 if self._phone_endpoint is not None:
                     ph_watchers = [
@@ -1303,15 +1318,13 @@ class SkydiveMeshHub:
                     ]
                     has_local_ui = bool(self.on_phone_frame_Listeners) and self._phone_endpoint.kind == "adb"
                     if ph_watchers or has_local_ui:
-                        force_ph = any(c.needs_phone_keyframe for c in ph_watchers) or (now - last_ph_keyframe >= 0.75)
-                        if self._phone_endpoint.kind == "sdp_node" and not force_ph:
+                        need_kf_ph = any(c.needs_phone_keyframe for c in ph_watchers)
+                        poll_ph = need_kf_ph or (now - last_ph_keyframe >= 0.75)
+                        if self._phone_endpoint.kind == "sdp_node" and not poll_ph:
                             pframe = None
                         else:
-                            pframe = await asyncio.to_thread(self._phone_endpoint.streamer.capture_stream_frame, force_ph)
+                            pframe = await asyncio.to_thread(self._phone_endpoint.streamer.capture_stream_frame, poll_ph)
                         if pframe is not None:
-                            last_ph_keyframe = now
-                            for c in ph_watchers:
-                                c.needs_phone_keyframe = False
                             if self._phone_endpoint.kind == "adb":
                                 for fn in list(self.on_phone_frame_Listeners):
                                     try:
@@ -1319,9 +1332,17 @@ class SkydiveMeshHub:
                                     except Exception:
                                         pass
                             if ph_watchers:
-                                self._seq_counter += 1
-                                pkt = pack_sdp_binary(SDP_FRAME_SCREEN_JPEG, "phone", pframe.width, pframe.height, self._seq_counter, pframe.jpeg_bytes)
-                                await self._relay_binary_to_watchers("phone", pkt)
+                                enc_ph = await asyncio.to_thread(self.phone_codec.encode, pframe.jpeg_bytes, need_kf_ph)
+                                if enc_ph is not None:
+                                    if enc_ph.is_keyframe:
+                                        last_ph_keyframe = now
+                                        for c in ph_watchers:
+                                            c.needs_phone_keyframe = False
+                                    self._seq_counter += 1
+                                    pkt = pack_sdp_binary(
+                                        enc_ph.frame_type, "phone", enc_ph.width, enc_ph.height, self._seq_counter, enc_ph.payload
+                                    )
+                                    await self._relay_binary_to_watchers("phone", pkt)
             except asyncio.CancelledError:
                 return
             except Exception:

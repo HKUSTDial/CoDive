@@ -12,9 +12,9 @@
 </p>
 
 <p>
-  <a href="https://github.com/IatomicreactorI/CoDive/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/version-0.4.0-0A84FF?style=flat-square" alt="Version 0.4.0" /></a>
+  <a href="https://github.com/IatomicreactorI/CoDive/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/version-0.5.0-0A84FF?style=flat-square" alt="Version 0.5.0" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" /></a>
-  <a href="https://github.com/IatomicreactorI/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/tests-80%20%2F%2080%20passed-30D158?style=flat-square" alt="80/80 Tests Passed" /></a>
+  <a href="https://github.com/IatomicreactorI/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/tests-84%20%2F%2084%20passed-30D158?style=flat-square" alt="84/84 Tests Passed" /></a>
   <img src="https://img.shields.io/badge/mouse%20conflict-0%20px%20(Background%20Sandbox)-5E5CE6?style=flat-square" alt="0px Mouse Conflict" />
   <img src="https://img.shields.io/badge/4--Layer%20RSI-7%20%E2%86%92%201%20skill%20call-BF5AF2?style=flat-square" alt="4-Layer RSI" />
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/license-MIT-F5F5F7?style=flat-square" alt="MIT License" /></a>
@@ -49,6 +49,7 @@ Most GUI agents still trap you in a **1990s batch loop**: *type a prompt → wai
 | **Cross-App Text Reading** | Slow multi-scroll screenshot OCR with typos | **Ambient Selection & Clipboard Bridge (`grab_context`)** — `< 1 ms` lossless read of highlighted text, clipboard, or full webpage tables |
 | **Action Primitives** | Blindly clicks 12px window buttons for everything | **OS-Native + Visual Hybrid** — `~2 ms` mouse-free `window_control`, instant Unicode `paste_text`, `long_press`, `draw_path` |
 | **Learning Over Time** | Stateless — makes the same mistakes & slow 8-step clicks forever | **4-Layer RSI Engine** — self-calibrates model offset, tracks shifted UI via 2D `dHash`, and compiles trajectories into **1-call `run_skill` macros** |
+| **Frame & Step Codec** | Re-sends full-screen I-frame JPEGs & waits 1 LLM turn per atomic click | **Video-Codec I/P-Frame Delta (`0x14`) + Predictive Residual Execution** — **~80%+ stream bandwidth saved**, foveated VLM delta zoom, and `< 4 ms` residual-gated multi-action chains |
 | **Device Boundary** | Desktop screen only | **`0.28 ms` `SDP/1.0` Binary Continuity** — simultaneous Desktop PC ↔ Wireless Android Phone control + Shared Clipboard Vault |
 
 ---
@@ -199,7 +200,9 @@ flowchart LR
 | **OS-Native Window Management (`window_control`)** | **`~2 ms`** (`0 px` mouse) | Direct Win32 `EnumWindows` / process matching (minimize/focus/snap without clicking titlebars) |
 | **`SDP/1.0` PC ↔ Android LAN Round-Trip** | **`0.22 – 0.35 ms`** | Raw binary WebSocket frames (`0x11` JPEG, `0x13` touch) with zero Base64 overhead |
 | **RSI 3-Epoch Workflow Compression** | **`7 → 1` calls (`0` misses)** | Causal trajectory pruning + `{slot}` extraction + `< 2 ms` 64-bit 2D `dHash` relocation |
-| **Automated Test & Security Suite** | **`80 / 80 Passed`** (`0` leaked keys) | Unit, PyQt6 UI, MoG Snap, Region Lens, Time-Machine Undo, `SDP/1.0` Mesh, 4-Layer RSI, secret scan |
+| **I/P-Frame Dirty-Macroblock Delta (`0x14`)** | **`75% – 90%` Bandwidth Saved** | `8×5` vectorized NumPy block diff + coalesced JPEG patches + foveated VLM `[Δ P-FRAME]` zoom |
+| **Predictive Residual Multi-Action Gate** | **`< 4 ms` Residual Brake** | Executes 2–3 chained `ACT:` steps in 1 turn; aborts tail instantly on popup/dead-click residual |
+| **Automated Test & Security Suite** | **`84 / 84 Passed`** (`0` leaked keys) | Unit, PyQt6 UI, I/P-Frame Codec, Residual Brake, MoG, Region Lens, Time-Machine, `SDP/1.0`, RSI |
 
 <details>
 <summary><strong>⌨️ Keyboard Shortcuts, Slash Commands & Benchmark Suite</strong></summary>

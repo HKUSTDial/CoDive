@@ -44,6 +44,7 @@ from .protocol import (
 )
 from .rsi import RSIEngine, compute_patch_dhash, detect_active_app_context
 from .screen import ScreenStreamer
+from .temporal_codec import SpeculativeResidualExecutor, VisualDeltaFocuser
 
 
 class ActionStreamParser:
@@ -1432,6 +1433,7 @@ class OpenAICompatBrain:
             }
         ]
         tools = [{"type": "function", "function": s} for s in TOOL_SCHEMAS]
+        delta_focuser = VisualDeltaFocuser()
         last_action_logs: list[dict[str, Any]] = []
         last_learner_obs: Optional[dict[str, Any]] = None
         prev_xy_sig: Optional[tuple[str, str, float, float]] = None
@@ -1523,7 +1525,8 @@ class OpenAICompatBrain:
                         if m.get("role") == "user" and isinstance(m.get("content"), list):
                             m["content"] = [
                                 c for c in m["content"]
-                                if c.get("type") != "image_url" and not str(c.get("text", "")).startswith("[LIVE SCREEN ")
+                                if c.get("type") != "image_url"
+                                and not str(c.get("text", "")).startswith(("[LIVE SCREEN ", "[Δ HIGH-RES "))
                             ]
                     frame = await (self.perception.grab_fresh(0.18) if step == 0 else asyncio.to_thread(self.streamer.capture_stream_frame, True))
                     if frame is not None and r_lens is not None and r_lens.active and not bg_active_now:
@@ -1588,7 +1591,20 @@ class OpenAICompatBrain:
                         raw_jpg = _stamp_device_badge_jpeg(raw_jpg, 'DEVICE="pc"', (56, 189, 248))
                         raw_phone_jpg = _stamp_device_badge_jpeg(raw_phone_jpg, 'DEVICE="phone"', (16, 185, 129))
 
-                    b64 = base64.b64encode(raw_jpg).decode("ascii") if raw_jpg else ""
+                    delta_note = ""
+                    delta_zoom_b64 = ""
+                    send_pc_jpg = raw_jpg
+                    if self.config.delta_focus and raw_jpg and not is_teach_mode:
+                        df_pkg = await asyncio.to_thread(
+                            delta_focuser.process_step_frame, raw_jpg, step, self.config.jpeg_quality
+                        )
+                        send_pc_jpg = df_pkg.primary_jpeg
+                        if step > 0 and df_pkg.prompt_note:
+                            delta_note = df_pkg.prompt_note
+                        if step > 0 and not has_phone and df_pkg.delta_zoom_jpeg:
+                            delta_zoom_b64 = base64.b64encode(df_pkg.delta_zoom_jpeg).decode("ascii")
+
+                    b64 = base64.b64encode(send_pc_jpg).decode("ascii") if send_pc_jpg else ""
                     b64_phone = base64.b64encode(raw_phone_jpg).decode("ascii") if raw_phone_jpg else ""
                     if step == 0:
                         prompt = task
@@ -1605,13 +1621,13 @@ class OpenAICompatBrain:
                         fb = json.dumps(last_action_logs, ensure_ascii=False)
                         prompt = (
                             f"Original user goal: {task}\n"
-                            f"Previous step execution results: {fb}{stagnation_note}{human_note}\n"
+                            f"Previous step execution results: {fb}{stagnation_note}{delta_note}{human_note}\n"
                             "Inspect the updated screenshot(s) carefully. If a click missed or the target window/app just opened, "
                             "emit the next ACT: steps needed to finish the goal. Emit DONE: <summary> ONLY when the entire goal is visibly accomplished."
                         )
                     else:
                         prompt = (
-                            f"Original user goal: {task}{human_note}\n"
+                            f"Original user goal: {task}{delta_note}{human_note}\n"
                             "No action or DONE: was emitted on the last turn. Inspect the screen now: "
                             "if the entire goal is visibly finished, reply with DONE: <summary>; otherwise emit the next ACT: line."
                         )
@@ -1632,6 +1648,9 @@ class OpenAICompatBrain:
                         user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_phone}"}})
                     else:
                         user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+                        if delta_zoom_b64:
+                            user_parts.append({"type": "text", "text": "[Δ HIGH-RES CHANGED P-FRAME PATCH (newly updated UI region closeup)]:"})
+                            user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{delta_zoom_b64}"}})
                     messages.append({"role": "user", "content": user_parts})
 
                     if use_stream_act:
@@ -1772,48 +1791,100 @@ class OpenAICompatBrain:
 
         for attempt in range(2):
             parser = ActionStreamParser()
-            act_q: asyncio.Queue[Optional[dict[str, Any]]] = asyncio.Queue()
+            pending_acts: list[dict[str, Any]] = []
+            act_ready = asyncio.Event()
+            stream_eof = False
+            residual_brake_triggered = False
             action_logs: list[dict[str, Any]] = []
             full_text: list[str] = []
             said_any = False
             saw_done = False
+            use_speculative_gate = bool(self.config.speculative_actions and not teach_coach)
+
+            async def _safe_quick_thumb() -> Optional[np.ndarray]:
+                if not use_speculative_gate:
+                    return None
+                q_fn = getattr(self.streamer, "quick_thumb", None)
+                if not callable(q_fn):
+                    return None
+                try:
+                    th = await asyncio.to_thread(q_fn)
+                    return th if isinstance(th, np.ndarray) else None
+                except Exception:
+                    return None
 
             async def fifo_executor() -> None:
-                idx = 0
+                nonlocal residual_brake_triggered, saw_done
+                cursor = 0
                 prev_select_all = False
                 while True:
-                    item = await act_q.get()
-                    if item is None:
+                    while cursor >= len(pending_acts):
+                        if stream_eof or residual_brake_triggered:
+                            return
+                        act_ready.clear()
+                        if cursor < len(pending_acts) or stream_eof or residual_brake_triggered:
+                            break
+                        await act_ready.wait()
+                    if residual_brake_triggered or cursor >= len(pending_acts):
                         return
+                    item = pending_acts[cursor]
+                    cursor += 1
                     if self.guard.should_abort(epoch)[0]:
                         continue
-                    if idx > 0:
-                        await asyncio.sleep(0.16)
-                    idx += 1
+                    if cursor > 1:
+                        await asyncio.sleep(0.14)
                     t_name = item["tool"]
                     t_args = dict(item["args"])
-                    # Prevent `hotkey(['ctrl','a'])` + `type_text(x=..., y=...)` from cancelling selection via re-click!
+                    # Strip optional predictive `expect` hint before passing raw args to underlying OS/CDP actor
+                    expect_hint = t_args.pop("expect", None)
                     if t_name == "type_text" and prev_select_all:
                         t_args["clear_first"] = True
                     ks = [str(k).lower().strip() for k in (t_args.get("keys") or [])]
                     prev_select_all = t_name == "hotkey" and (ks in (["ctrl", "a"], ["cmd", "a"], ["backspace"], ["delete"]))
+
+                    pre_thumb = await _safe_quick_thumb()
                     res = await self.dispatcher.dispatch(t_name, t_args, epoch)
+
+                    # Peek ahead for speculative chained actions (give SSE 25ms if still streaming)
+                    if use_speculative_gate and cursor >= len(pending_acts) and not stream_eof:
+                        await asyncio.sleep(0.025)
+                    next_item = pending_acts[cursor] if cursor < len(pending_acts) else None
+
+                    if use_speculative_gate and next_item is not None and isinstance(res, dict):
+                        post_thumb = await _safe_quick_thumb()
+                        eval_args = {**t_args, **({"expect": expect_hint} if expect_hint else {})}
+                        verdict = SpeculativeResidualExecutor.evaluate_residual(
+                            tool_name=t_name,
+                            args=eval_args,
+                            next_item=next_item,
+                            pre_thumb=pre_thumb,
+                            post_thumb=post_thumb,
+                            exec_result=res,
+                        )
+                        if not verdict.allow_continue_chain:
+                            residual_brake_triggered = True
+                            saw_done = False  # Never mark episode DONE when speculative tail was aborted!
+                            dropped = [str(x.get("tool")) for x in pending_acts[cursor:]]
+                            res["residual_brake"] = verdict.anomaly_kind
+                            res["residual_reason"] = verdict.reason
+                            res["speculative_dropped"] = dropped
+                            self.emit_overlay(
+                                OverlayEvent("toast", {"text": f"⚡ 画面残差变化，已刹车重判 (跳过 {len(dropped)} 步预测动作)"})
+                            )
+
                     entry = {"tool": t_name, "args": t_args, "target": t_args.get("target") or t_args.get("url") or t_args.get("app", ""), "result": res}
                     action_logs.append({"tool": entry["tool"], "args": entry["args"], "target": entry["target"], "result": res})
                     self.last_trace.append({"kind": "act", "ts": time.monotonic(), **entry})
-                    # In COLLAB mode, stop remaining queued actions immediately on checkpoint_user or human mouse yield!
-                    if t_name == "checkpoint_user" or res.get("status") == "yielded_to_human":
-                        while not act_q.empty():
-                            try:
-                                act_q.get_nowait()
-                            except asyncio.QueueEmpty:
-                                break
+                    if residual_brake_triggered or t_name == "checkpoint_user" or (isinstance(res, dict) and res.get("status") == "yielded_to_human"):
+                        residual_brake_triggered = True
                         return
 
             worker = asyncio.create_task(fifo_executor())
 
             def handle_parsed(kind: str, ev: dict[str, Any]) -> None:
                 nonlocal said_any, saw_done
+                if residual_brake_triggered:
+                    return
                 if kind == "say":
                     said_any = True
                     self.last_trace.append({"kind": "say", "ts": time.monotonic(), "text": ev["text"]})
@@ -1843,13 +1914,14 @@ class OpenAICompatBrain:
                         self.emit_overlay(OverlayEvent("toast", {"text": f"✓ {ev['text'][:60]}"}))
                 elif kind == "act":
                     print(f"[StreamAction] {ev['tool']}({ev['args']})")
-                    act_q.put_nowait(ev)
+                    pending_acts.append(ev)
+                    act_ready.set()
 
             try:
                 async with client.stream("POST", f"{base_url}/chat/completions", headers=headers, json=payload) as resp:
                     resp.raise_for_status()
                     async for line in resp.aiter_lines():
-                        if self.guard.should_abort(epoch)[0]:
+                        if self.guard.should_abort(epoch)[0] or residual_brake_triggered:
                             break
                         if not line.startswith("data:"):
                             continue
@@ -1867,14 +1939,17 @@ class OpenAICompatBrain:
                         for kind, ev in parser.feed(delta):
                             handle_parsed(kind, ev)
 
-                for kind, ev in parser.flush():
-                    handle_parsed(kind, ev)
+                if not residual_brake_triggered:
+                    for kind, ev in parser.flush():
+                        handle_parsed(kind, ev)
 
-                await act_q.put(None)
+                stream_eof = True
+                act_ready.set()
                 await worker
                 break
             except (httpx.TransportError, httpx.TimeoutException):
-                await act_q.put(None)
+                stream_eof = True
+                act_ready.set()
                 await worker
                 if attempt == 0 and not action_logs and not self.guard.should_abort(epoch)[0]:
                     await asyncio.sleep(0.6)

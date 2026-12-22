@@ -108,6 +108,12 @@ class Config:
     confirm_sensitive: bool = True
     verify_execution: bool = True
     stream_actions: bool = True
+    delta_focus: bool = field(
+        default_factory=lambda: _env("CODIVE_DELTA_FOCUS", "NANO_SKYDIVE_DELTA_FOCUS", "true").lower() not in ("0", "false", "no")
+    )
+    speculative_actions: bool = field(
+        default_factory=lambda: _env("CODIVE_SPECULATIVE", "NANO_SKYDIVE_SPECULATIVE", "true").lower() not in ("0", "false", "no")
+    )
     max_steps: int = 30
     demo_mode: bool = False
     initial_task: str = ""
@@ -207,7 +213,7 @@ TOOL PARAMETER CHEAT-SHEET:
 - run_skill: {"tool":"run_skill","skill_id":"skill_...","params":{"query":"..."}} (execute a learned multi-step RSI macro in 1 call!)
 - Guidance: highlight_box(x1,y1,x2,y2,label), point_at(x,y,label), checkpoint_user(x,y,label), clear_annotations()
 
-- Emit ONLY the actions valid for the currently visible screen state, then stop so you can inspect the updated screen on the next step.
+- PREDICTIVE MICRO-CHAINS (P-Frame Residual Gated): For deterministic local sequences on the visible screen (e.g. focusing an input -> typing/pasting -> pressing Enter or filling the next visible field), you may emit 2–3 sequential `ACT:` lines in one turn (optionally setting `"expect":"local_focus"|"local_edit"|"ui_response"`). CoDive verifies the P-frame spatial residual after each step in <4ms and automatically aborts queued steps if an unexpected popup or miss occurs. Stop after any navigation/search that opens a new view so you can inspect the updated screen.
 - Never stop halfway: keep going across steps until EVERY part of the user's instruction is visibly accomplished on screen, then emit `DONE: <brief completion summary>`.
 """
 
