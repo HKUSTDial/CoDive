@@ -1,47 +1,115 @@
-# CoDive
+<div align="center">
 
-### **A Full-Duplex Computer Agent That Works With You.**
-*Talk to your computer. Watch it work. Take control anytime — with a zero-conflict background sandbox, live screen coaching, 2-second mouse auto-yield, PC ↔ Android continuity, and 4-layer Recursive Self-Improvement (RSI).*  
-*(和你的电脑与手机实时对话：后台独立干活不抢鼠标，前台随时教学与无感接管，越用越聪明。)*
+# ✦ CoDive
 
-![CoDive Hybrid Live Demo Preview](assets/codive-preview.gif)
+### **A Full-Duplex, Self-Evolving Computer & Mobile Agent That Works With You.**
 
-<p align="center">
-  🎬 <a href="assets/codive-promo.mp4"><strong>Watch Full CoDive Demo Video (Concept + Live Background, Teach, Barge-In & Multi-Device Demos · Sound ON!)</strong></a>
-  &nbsp;|&nbsp;
-  🎨 <a href="assets/nano-skydive-concept.mp4"><strong>Watch Hand-Drawn Concept Explainer</strong></a>
+*Talk to your computer. Watch it work in a zero-conflict background sandbox.*  
+*Teach, barge in, or touch your mouse anytime — and watch it get **7× faster** as it learns.*
+
+<p>
+  <strong>English</strong> &nbsp;·&nbsp; <a href="README_CN.md"><strong>简体中文</strong></a> &nbsp;·&nbsp; <a href="assets/codive-promo.mp4"><strong>🎬 Product Launch Film (1080p)</strong></a> &nbsp;·&nbsp; <a href="docs/proposals/streaming-imitation.md"><strong>📐 Streaming Imitation RFC</strong></a>
 </p>
 
+<p>
+  <a href="https://github.com/IatomicreactorI/CoDive/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/version-0.3.0-0A84FF?style=flat-square" alt="Version 0.3.0" /></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" /></a>
+  <a href="https://github.com/IatomicreactorI/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/tests-72%20%2F%2072%20passed-30D158?style=flat-square" alt="72/72 Tests Passed" /></a>
+  <img src="https://img.shields.io/badge/mouse%20conflict-0%20px%20(Background%20Sandbox)-5E5CE6?style=flat-square" alt="0px Mouse Conflict" />
+  <img src="https://img.shields.io/badge/4--Layer%20RSI-7%20%E2%86%92%201%20skill%20call-BF5AF2?style=flat-square" alt="4-Layer RSI" />
+  <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/license-MIT-F5F5F7?style=flat-square" alt="MIT License" /></a>
+</p>
+
+<br/>
+
+<img src="assets/codive-preview.gif" width="100%" alt="CoDive Product Launch Preview" />
+
+<p>
+  <sub>🔊 <a href="assets/codive-promo.mp4"><strong>Watch the full 1080p Product Keynote Film with real two-voice full-duplex barge-in audio →</strong></a></sub>
+</p>
+
+</div>
+
 ---
 
-## Why CoDive?
+## ⚡ Why CoDive?
 
-Most GUI agents still force a painful one-way batch loop: **type a prompt → wait 15 seconds → lose control of your physical mouse and active window**.
+Most GUI agents still trap you in a **1990s batch loop**: *type a prompt → wait 15 seconds → lose control of your physical mouse and active window → watch it repeat the exact same slow clicks tomorrow*.
 
-**CoDive** is built around **Full-Duplex Human-Agent Collaboration** and **Recursive Self-Improvement (RSI)** inside an **Apple-minimalist translucent interface** (Dynamic Island status capsule + borderless Spotlight single-dialog dock + `F10` Stage Manager PiP viewer + Continuity Phone Mirror):
+**CoDive** rethinks Computer-Use around **Full-Duplex Human-Agent Collaboration** and **Recursive Self-Improvement (RSI)** inside a featherweight, Apple-minimalist translucent interface:
 
-| Collaboration Pillar | Trigger / Shortcut | Experience |
+| Dimension | Traditional GUI Agents | ✦ **CoDive** |
 | :--- | :--- | :--- |
-| **1. Act for me (Zero-Interference Background Default)** | Default (`后台` pill / `--background`) | Executes web browsing, video scrubbing, search, CJK typing, and built-in Paint / Slides / Notepad / Calculator studio tasks inside an isolated `1280×800` **Background Workspace** with its own **Virtual AI Cursor** — **`0 px` physical mouse movement and `0` focus steals**. Press **`F10`** (or click **`视窗`**) anytime to pop up the live interactive PiP window, or click **`前台 ↗`** to materialize into your desktop browser. |
-| **2. Teach me (Live Visual Coach)** | `教学` pill / `--mode teach` | Interactive newcomer coach on your real screen: draws click-through `highlight_box` + `point_at` + frosted **Step Coach Card**, **watches you perform each step**, gently corrects misclicks, and advances automatically with zero cursor takeover. |
-| **3. Work with me (Zero-Confirm Co-Pilot)** | Unified Auto+Collab / `--mode collab` | **No tedious "Click Next" confirmation loops**: whether co-clicking inside the **`F10` Background Pop-Up** or operating directly on your **Foreground Desktop (`前台` pill / `--foreground`)**, moving your mouse automatically returns control for **`2.0s`** (`--yield-sec 2.0`) with **`15ms` Phantom Cursor** snap-back, then seamlessly resumes from the updated screen state. |
-| **4. Imitate me (Trajectory Takeover)** | `示范 → ● AI接力` (`/record`) | Demonstrate *"click here, then there, then there"* with **zero verbal explanation**: captures a numbered `[1]→[2]→[3]` visual trajectory map, proactively detects repetitive workflows, and automates all remaining items. |
-| **5. Listen to me & Continuity (`SDP/1.0`)** | Always-on Voice + `--mesh` (`多端`) | Interrupt or change instructions mid-sentence (`< 5 ms` speaker flush + mid-step epoch abort), and unify **Desktop PC ↔ Wireless Android Phone** over zero-Base64 binary **`SDP/1.0`** (`< 0.35 ms` LAN RTT) with live Phone Mirroring and a bidirectional **Shared Context Vault**. |
-| **6. Recursive Self-Improvement (`rsi.py`)** | Default ON (`✦ 进化` pill / `--evolve`) | **Gets smarter, faster, and more accurate with use**: (L1) online spatial residual calibration + 2D `dHash` visual control relocation; (L2) Trajectory-to-Skill compiler distilling multi-step visual episodes into parameterized 1-call `run_skill` macros with self-healing visual fallback; (L3) barge-in & stagnation policy genes with confidence pruning; (L4) zero-interference `BackgroundWorkspace` self-play evolution (`codive --evolve 3`). |
+| **Cursor & Focus** | Hijacks your physical OS mouse & steals active focus | **`0 px` Mouse Conflict** — isolated `1280×800` Background Sandbox + Virtual AI Cursor (`F10` live Stage PiP) |
+| **Human Co-Control** | Touching your mouse breaks the agent or requires manual confirm dialogs | **`2.0 s` Auto-Yield Lease** + **`15 ms` Phantom Snap-Back** — grab the mouse anytime; CoDive auto-resumes when you let go |
+| **Voice & Interruption** | Turn-based; ignores mid-run corrections until old actions finish | **`< 5 ms` Audio Flush & `< 25 ms` Mid-Step Abort** — streaming `0.48 s` clause ASR + `abort / append / redirect` scheduler |
+| **Cross-Model Grounding** | Locked to one model's coordinate grid ("Harness Tax") | **Universal Coordinate Harness** — zero-config `auto` alignment for Qwen (`0..1000`), GPT/Terra/DeepSeek (`1080p px`), Claude (`720p`), Kimi (`0..1`), Gemini |
+| **Action Primitives** | Blindly clicks 12px window buttons for everything | **OS-Native + Visual Hybrid** — `~2 ms` mouse-free `window_control`, instant Unicode `paste_text`, `long_press`, `draw_path` |
+| **Learning Over Time** | Stateless — makes the same mistakes & slow 8-step clicks forever | **4-Layer RSI Engine** — self-calibrates model offset, tracks shifted UI via 2D `dHash`, and compiles trajectories into **1-call `run_skill` macros** |
+| **Device Boundary** | Desktop screen only | **`0.28 ms` `SDP/1.0` Binary Continuity** — simultaneous Desktop PC ↔ Wireless Android Phone control + Shared Clipboard Vault |
 
 ---
 
-## Signature Workflows
+## 🎯 Five Collaboration Modes, One Single-Dialog Capsule
 
-1. **Zero-Interference Background Work + On-Demand Pop-Up (`F10`)** — Keep coding, gaming, or chatting with your real mouse in the foreground while CoDive searches videos/memes or drafts slides in its isolated background workspace; the sleek macOS-style Stage PiP window gently slides up (`SW_SHOWNOACTIVATE`) when results are ready for your review.
-2. **Teach Me (Interactive Zero-Takeover Onboarding)** — Ask how to build a PivotTable or navigate unfamiliar software; CoDive highlights one control at a time on the transparent HUD and waits for your real click before coaching the next step.
-3. **Interrupt Anytime & Seamless 2s Mouse Yield** — Say *"Hold on—switch that to a Bar Chart!"* or simply touch your mouse mid-task; stale actions abort within `< 25 ms`, cursor control yields for `2s` while your hand moves, and CoDive adapts to whatever item you selected.
-4. **Recursive Self-Improvement (System-2 Vision → System-1 Muscle Memory)** — First time running a workflow takes 4–7 visual steps; CoDive automatically denoises dead-end clicks, upgrades window clicks to OS-native `window_control`, extracts `{query}` parameters, and compiles a reusable 1-call `run_skill` macro that even tracks `+32px` shifted UI layouts via 64-bit 2D `dHash` relocation.
-5. **PC ↔ Android Multi-Device Continuity (`SDP/1.0`)** — Ask CoDive (from either your phone or PC) to check a note/code on your wireless Android phone, sync it to the Shared Clipboard Vault via `share_context`, and complete the workflow on PC—or control your Android screen directly with your mouse inside the PC Continuity window.
+CoDive stays out of your way as a **single borderless 430px Apple Spotlight capsule** (expanding fluidly on focus or `⋯`), unifying five natural ways humans and agents work together:
+
+1. **👻 Act for Me *(Zero-Conflict Background Default)***  
+   Keep coding, chatting, or gaming in the foreground while CoDive browses the web, scrubs videos, fills forms, or drafts slides in its isolated background workspace. Press **`F10`** anytime to pop up the non-focus-stealing **Stage Manager PiP** viewer (or click **`前台 ↗`** to pop out to your desktop browser).
+2. **🎓 Teach Me *(Zero-Takeover Live Visual Coach)***  
+   New to Excel PivotTables or unfamiliar software? CoDive never touches your cursor—it draws click-through `highlight_box` frames, bouncing `point_at` arrows, and frosted coach cards on your screen, **watches you perform each step**, gently corrects misclicks, and advances automatically.
+3. **🤝 Work With Me *(Zero-Confirm Co-Pilot)***  
+   No tedious *"Click Continue"* popups. Whether co-clicking inside the `F10` PiP window or running directly on your foreground desktop (`--foreground`), moving your mouse instantly returns control for **`2.0 s`**, registers your partner clicks, and adapts to whatever item you picked.
+4. **👣 Imitate Me *(Show, Don't Tell)***  
+   Don't know how to phrase a repetitive task? Click **`示范`**, perform 2–3 example clicks (`[1]→[2]→[3]`), and click **`● AI接力`**—or let `ProactivePatternDetector` spot your loop automatically and finish the remaining items.
+5. **🎙️ Listen to Me & Mobile Continuity *(`SDP/1.0`)***  
+   Speak naturally while CoDive acts. Say *"Hold on—switch that to a Bar Chart"* to cancel in-flight drags mid-pixel, or say *"Also copy the flight code from my Android phone"* to bridge wireless Android & PC in real time.
 
 ---
 
-## Quick Start
+## 🧠 4-Layer Recursive Self-Improvement (RSI)
+
+Unlike naive RAG memory that bloats prompts and decays when UIs change, CoDive's **`RSIEngine`** (`nano_skydive/rsi.py`) recursively distills slow **System-2 visual trial-and-error** into deterministic **System-1 muscle memory**:
+
+```mermaid
+flowchart LR
+    Signal["Live Supervision Signals\n• Red-✕ Miss → Retry Hit\n• Voice Barge-In Redirect\n• 2s Human Partner Clicks\n• Post-Action Pixel/DOM Diff"] --> L1 & L2 & L3
+    L1["L1 · Spatial & 2D-dHash Atlas\nOnline (Δx, Δy) model bias +\n<2ms 64-bit 2D gradient relocation"] --> Exec["System-1 Execution\nFaster · Dead-Center · Self-Healing"]
+    L2["L2 · Trajectory → Skill Compiler\nPrunes dead clicks · Upgrades to\nwindow_control/paste · {slot} params"] --> Exec
+    L3["L3 · Gated Policy Gene Pool\nTop-3 domain-scoped rules +\nUCB win-rate auto-retirement"] --> Exec
+    Exec <--> L4["L4 · Background Self-Play Gym\ncodive --evolve 3 (0px OS mouse)"]
+```
+
+### Measured 3-Epoch RSI Learning Curve
+
+Verified both in the built-in headless Chromium **RSI Self-Play Gym** (`codive --evolve 3`) and end-to-end with live **`deepseek-flash`** (`python scripts/benchmark_rsi_curve.py --live-vlm`):
+
+| Epoch | Scenario & Disturbance | VLM / Tool Turns | Missed Clicks | Verified DOM Pass | What CoDive Evolved |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **Epoch 1** *(Cold Start)* | Blocking login modal + uncalibrated offset | `7` steps (`4` VLM actions) | `2` → self-corrected | **100% ✓** | Distilled modal `Esc` **PolicyGene**, `4` **2D-dHash Affordances**, and parameterized **`skill_*({query})`** |
+| **Epoch 2** *(New Topic)* | Brand-new query parameter on fresh session | **`1` `run_skill` call** *(or `4` calibrated)* | **`0`** | **100% ✓** | Substituted `{query}` slot dynamically; skipped redundant visual retries |
+| **Epoch 3** *(UI Shifted `+32px`)* | Entire toolbar/form shifted `+32px` right + new query | **`1` `run_skill` call** | **`0`** | **100% ✓** | 64-bit **2D `dHash`** automatically relocated shifted buttons in `< 2 ms` |
+
+> **Self-Healing Guarantee:** If an app redesigns its UI and a compiled skill step fails its `verified_change` postcondition, `execute_skill` immediately halts at that step, hands control back to the live VLM to finish visually, and hot-patches the skill.
+
+---
+
+## 🔌 Plug-and-Play Multi-Model Matrix (Zero Harness Tax)
+
+Different VLMs are trained on incompatible coordinate spaces—a major reason lightweight models miss small buttons. CoDive's **`CoordinateHarness`** (`--coord-space auto`) auto-detects and aligns every major model family:
+
+| Model Family | Provider Flag | Native Coordinate Grid | Auto Rescale & Alignment |
+| :--- | :--- | :--- | :--- |
+| **DeepSeek V4.1 Flash / VL** | `--provider openai_compat` | `image_px` (pixel space) | Auto-scaled `1080p` + exact `(W, H)` header + `crop_zoom` |
+| **Qwen2.5-VL / Qwen3.8-Omni / UI-TARS** | `--provider openai_compat` | `norm_1000` (`0..1000`) | Direct `[0, 1000]` normalized grid |
+| **OpenAI `gpt-realtime` / `6.1-terra` / `gpt-4.1`** | `--provider openai` / `openai_compat` | `image_px` (`1080p`) | Native WebSocket speech-to-speech or SSE `ACT:` stream |
+| **Anthropic Claude Computer-Use** | `--provider openai_compat` | `claude_px` (`1280×800` / `720p`) | Auto-rescaled WXGA/720p viewport mapping |
+| **Google Gemini 2.5 Live** | `--provider gemini` | `norm_1000` / `gemini_yx` | Native bidirectional audio + live screen stream |
+| **Kimi-VL / Moonshot / Local Ollama & vLLM** | `--provider openai_compat` | `norm_1` (`0.0..1.0`) or `norm_1000` | Automatic float/grid normalization |
+
+---
+
+## 🚀 Quick Start (60 Seconds)
 
 ### 1. Install
 
@@ -58,150 +126,114 @@ python -m venv .venv
 pip install -e ".[dev]"
 ```
 
-### 2. Zero-API-Key Visual Tour & RSI Self-Play (100% Safe)
+### 2. Instant Zero-API-Key Experience (100% Safe)
 
 ```bash
-# Automated visual HUD tour (Dynamic Island, highlight boxes, pointers, ripples) and exit:
+# 1) Visual Apple-minimalist HUD tour (Dynamic Island, Teach Coach frames, ripples):
 codive --demo-once
 
-# Interactive dry-run HUD playground:
-codive --demo
-
-# Run 3-Epoch Zero-Interference RSI Self-Play Evolution inside Background Sandbox (0px mouse movement):
+# 2) Run 3-Epoch Zero-Interference RSI Self-Play Evolution in Background Sandbox (0px mouse movement):
 codive --evolve 3
 ```
 
-### 3. Launch with Your Multimodal Brain
+### 3. Launch CoDive with Your Model
 
-Copy `.env.example` to `.env`, configure your API key, and launch:
+Copy `.env.example` to `.env`, add your API key, and launch:
 
 ```bash
-# Windows console-free desktop launch (Pure Single-Dialog Apple Spotlight Capsule + Zero-Conflict Background Workspace):
-# Double-click `start.bat` (or `start-voice.bat` for auto-mic).
-# Multi-Device PC <-> Android Continuity is modular and OFF by default; double-click `start-mesh.bat` (or pass `--mesh`) when needed!
+# Windows console-free desktop launch (double-click `start.bat`, or `start-voice.bat` for hands-free mic):
+.\start.bat
 
-# Option A: OpenAI-Compatible Vision LLM (Qwen2.5/3.8-Omni, GPT-6.1-Terra, Claude, DeepSeek, Kimi, OpenRouter, vLLM, Ollama)
-# Coordinate space (`norm_1000`, `image_px` 1080p, `claude_px` 720p, `norm_1`, `gemini_yx`) is auto-adapted per model (`--coord-space auto`):
+# Or launch from CLI with any OpenAI-compatible Vision LLM (e.g. DeepSeek, Qwen-Omni, GPT, Claude, Ollama):
 codive --provider openai_compat \
   --base-url https://api.deepseek.com/v1 \
   --model deepseek-flash \
   --grounder crop_zoom \
   --mic
 
-# Prefer direct foreground desktop control from startup? Pass `--foreground` (or click the `后台 / 前台` pill in `⋯`):
+# Switch to direct Foreground Desktop Control anytime via the `⋯ -> 后台/前台` pill, or start in foreground:
 codive --provider openai_compat --foreground
 
-# Option B: Google Gemini Live API (Native bidirectional audio + live vision)
-codive --provider gemini --mesh
-codive --provider gemini --text-only
-
-# Option C: OpenAI Realtime API (GA `gpt-realtime` speech-to-speech WebSocket)
-codive --provider openai --mesh
+# Native bidirectional voice + vision via Gemini Live or OpenAI Realtime:
+codive --provider gemini
+codive --provider openai
 ```
 
-### 4. Wireless Android ↔ PC Continuity (`SDP/1.0` Mesh)
+### 4. Optional: Wireless Android ↔ PC Continuity (`SDP/1.0`)
+
+Multi-device continuity is modular and **off by default** so desktop startup stays ultra-light. Enable whenever you want unified PC + Android control:
 
 ```bash
-# Launch with SDP/1.0 Continuity Hub enabled (default port 8765):
 codive --mesh
-
-# Optional one-step Android 11+ Wireless Debugging pair & connect from CLI:
-codive --mesh --adb-pair 192.168.0.103:37421 123456
-codive --mesh --adb-connect 192.168.0.103:46227
+# Optional one-line Android 11+ Wireless Debugging pair & connect:
+codive --mesh --adb-pair 192.168.0.103:37421 123456 --adb-connect 192.168.0.103:46227
 ```
 
-- **Zero-Install Mobile Web Cockpit**: Scan the **扫码遥控电脑** QR code in the `多端` Continuity sheet (`http://<PC-LAN-IP>:8765`) from your phone camera/browser to stream live screens, speak commands, touch-control PC/Phone, and share clipboard items.
-- **Wireless Android Screen Control**: Enable **Developer Options → Wireless Debugging** on Android (same Wi-Fi) and scan the **无线调试配对** QR code or enter the 6-digit pairing code. *(Note for **Xiaomi / Redmi HyperOS**: also toggle on **Developer Options → `USB 调试（安全设置）`** so Android allows desktop touch injection `INJECT_EVENTS`; click **`开发者选项 ↗`** in the Continuity panel to jump straight to that setting on your phone.)*
-
-### 5. Standardized Benchmarks
-
-```bash
-# 1) 4-Layer RSI Self-Play Evolution & Live VLM 3-Epoch Learning Curve (4 steps -> 1 compiled skill call):
-codive --evolve 3
-python scripts/benchmark_rsi_curve.py --live-vlm
-
-# 2) 3-Scenario PC <-> Android SDP/1.0 Multi-Device Synergy Benchmark (100% pass, ~0.28ms LAN RTT):
-python -m benchmarks.multi_device_synergy_bench
-
-# 3) Standardized Long-Horizon Real-Desktop Benchmark (Bilibili Video + Comments + PowerPoint Deck):
-codive-bench --dry-check
-codive-bench
-
-# 4) 8-Scenario Boundary & Ultra-Long-Horizon Torture Suite (Paint, Game, File Ops, Teach, Imitate, Barge-In):
-python -m benchmarks.omnibus_boundary_bench
-```
+- **Zero-Install Mobile Web Cockpit**: Scan the QR code in the `多端` Continuity window (`http://<PC-LAN-IP>:8765`) from your phone browser for `60 FPS` binary screen streaming, mobile voice barge-in, and touch control.
+- *Xiaomi / Redmi HyperOS tip*: Also toggle on **Developer Options → `USB 调试（安全设置）`** to allow desktop touch injection (`INJECT_EVENTS`).
 
 ---
 
-## Architecture & Measured Performance
+## 📊 Architecture & Verified Performance
 
 ```mermaid
 flowchart LR
-    Mic["Voice / Spotlight Dock"] <--> Brain["brain.py (Decoupled Async)\nGemini Live · OpenAI GA · SSE ACT:"]
+    Mic["Voice / Single-Dialog Capsule"] <--> Brain["brain.py (Full-Duplex Async)\n5 FPS Rolling Buffer · Utterance Scheduler"]
     BG["background.py (Default)\n1280x800 Headless CDP + Studio\nVirtual AI Cursor (0px OS Conflict)"] <--> Router["WorkspaceRouted\nStreamer & Actor"]
-    FG["screen.py + actor.py\nPer-Monitor DPI v2 · 15ms Phantom\n2.0s Human-Mouse Auto-Yield"] <--> Router
+    FG["screen.py + actor.py\nWin32 window_control · 15ms Phantom\n2.0s Human-Mouse Auto-Yield"] <--> Router
     Phone["mobile_adb.py + mesh.py\nSDP/1.0 Zero-Base64 Binary\nWireless Android + Shared Vault"] <--> Brain
-    Router <--> Grounder["grounder.py + coords.py\nMulti-Model Harness + crop_zoom"]
+    Router <--> Grounder["grounder.py + coords.py\nAsync Off-Loop Capture + Pool Reuse"]
     Grounder <--> Brain
-    RSI["rsi.py (4-Layer RSI)\nL1 Spatial/2D-dHash · L2 Skill Compiler\nL3 Policy Gene Pool · L4 BG Self-Play"] <--> Brain
+    RSI["rsi.py (4-Layer RSI)\nL1 2D-dHash · L2 Skill Compiler\nL3 Policy Genes · L4 Self-Play"] <--> Brain
     Router --> UI["overlay.py (Apple Minimalist)\nDynamic Island · F10 Stage PiP · Continuity"]
 ```
 
-### Verified Subsystem Metrics
-
-| Metric | Measured Value | Mechanism |
+| Subsystem Benchmark | Measured Result | Engineering Mechanism |
 | :--- | :--- | :--- |
-| **Foreground Mouse Interference (Default BG Mode)** | **`0 px` / `0` Focus Steals** | Isolated `1280×800` headless Chromium CDP sandbox + dedicated Virtual AI Cursor |
-| **RSI 3-Epoch Action Compression** | **`7 → 1` calls (`0` misses)** | Trajectory denoising + `{query}` parameterization + 64-bit 2D `dHash` relocation (`< 2 ms`) |
-| **Background Workspace Frame Capture** | **`~33 ms`** (`1280×800` JPEG) | Persistent CDP WebSocket + `65ms` multi-consumer frame cache |
-| **`SDP/1.0` Multi-Device LAN Round-Trip** | **`0.22 – 0.35 ms`** | Raw binary WebSocket frames (`0x11` JPEG, `0x13` fast touch) with zero Base64 bloat |
-| **Audio Barge-In & Mid-Action Emergency Stop** | **`< 5 ms` audio / `< 25 ms` action** | Ring-buffer purge + per-interpolation-slice epoch check (`Esc×2` / voice override) |
-| **Foreground Human Mouse Courtesy Lease** | **`2.0 s` auto-yield + `15 ms` snap-back** | `SafetyGuard.human_active_remaining()` + `phantom_cursor` instant restoration |
-| **Multi-Model Coordinate Harness** | **`0` Harness Tax** | Auto-adapts `norm_1000` (Qwen/UI-TARS), `image_px` 1080p (GPT/Terra/DeepSeek), `claude_px` 720p, `norm_1` (Kimi), `gemini_yx` |
-| **OS-Native Window Control (`window_control`)** | **`~2 ms`** (`0 px` mouse) | Direct Win32 `ShowWindow` / process matching (minimize/focus WeChat, Chrome, Office without clicking 12px buttons) |
-| **Continuous Rolling Video + Utterance Queue** | **`5 FPS` / `< 1 ms` read** | Rolling frame buffer + serialized `abort / append / redirect` intent arbiter prevents rapid-command tangling |
-| **Automated Unit, UI, RSI & Security Test Suite** | **`61 / 61 Passed`** (`0` leaked keys) | Covers 4-Layer RSI, Multi-Model Coords, `window_control`, Utterance Arbiter, Animated Single-Dialog Bar, `SDP/1.0` Mesh |
+| **Foreground Cursor Interference (BG Default)** | **`0 px` / `0` Focus Steals** | Isolated `1280×800` headless Chromium CDP + dedicated Virtual AI Cursor |
+| **Voice Barge-In & Mid-Action Kill Switch** | **`< 5 ms` audio / `< 25 ms` action** | Ring-buffer purge + off-loop interruptible grounding + per-slice epoch check (`Esc×2`) |
+| **4K Grounding Event-Loop Block** | **`14.1 ms`** *(down from `78.3 ms`)* | Off-loop `asyncio.to_thread` capture + persistent `httpx.AsyncClient` connection pool |
+| **OS-Native Window Management (`window_control`)** | **`~2 ms`** (`0 px` mouse) | Direct Win32 `EnumWindows` / process matching (minimize/focus/snap without clicking titlebars) |
+| **`SDP/1.0` PC ↔ Android LAN Round-Trip** | **`0.22 – 0.35 ms`** | Raw binary WebSocket frames (`0x11` JPEG, `0x13` touch) with zero Base64 overhead |
+| **RSI 3-Epoch Workflow Compression** | **`7 → 1` calls (`0` misses)** | Causal trajectory pruning + `{slot}` extraction + `< 2 ms` 64-bit 2D `dHash` relocation |
+| **Automated Test & Security Suite** | **`72 / 72 Passed`** (`0` leaked keys) | Unit, PyQt6 UI, HTTP pool, async capture cancel, `SDP/1.0` Mesh, 4-Layer RSI, secret scan |
 
----
+<details>
+<summary><strong>⌨️ Keyboard Shortcuts, Slash Commands & Benchmark Suite</strong></summary>
 
-## Keyboard & Runtime Commands
+<br/>
 
-| Shortcut / Command | Behavior |
+| Control / Command | Action |
 | :--- | :--- |
-| **`⋯` → `后台 / 前台` Pill** | Live-switch between **Zero-Interference Background Sandbox** *(default)* and **Foreground Desktop Control** |
-| **`F10` / `视窗` Pill** | Toggle the macOS-style **Background Stage Pop-Up Window** (watch live, co-click, scroll, or **`前台 ↗`**) |
-| **`✦ 进化·N` Pill / `/skills`** | Inspect or toggle **4-Layer RSI Self-Improvement** (learned skills, policy genes, calibrated UI affordances) |
-| **Move Physical Mouse** | In Background Mode: **zero conflict** (AI continues undisturbed). In Foreground Mode: **auto-yields cursor for `2.0s`**, then resumes automatically |
-| **`F9` / `⏸` Button** | Independent human **`PAUSED`** lock (model guidance tools can never unlock human pause) |
-| **`Esc` twice (`< 450 ms`)** | Instant **`STOPPED`** hardware kill switch — aborts active drags/typing mid-step and flushes audio |
-
----
-
-## Codebase Map
-
-| Module | Role |
-| :--- | :--- |
-| `codive/` | Top-level `codive` package & CLI entrypoint (`python -m codive`, `codive`, `nano-skydive` backward-compatible alias) |
-| `nano_skydive/rsi.py` | 4-Layer RSI Engine: L1 Spatial/2D-`dHash` calibrator, L2 Trajectory-to-Skill compiler, L3 Policy Gene Pool, L4 BG Self-Play Gym |
-| `nano_skydive/coords.py` | Multi-model coordinate harness (`norm_1000`, `image_px` 1080p, `claude_px` 720p, `norm_1`, `gemini_yx`) |
-| `nano_skydive/background.py` | Zero-interference `1280×800` headless CDP workspace, Paint/Slides/Notepad/Calc studio, Dual-Cursor router |
-| `nano_skydive/overlay.py` | Apple-minimalist Dynamic Island HUD, Single-Dialog Spotlight capsule, `F10` Stage PiP, Continuity Phone Mirror |
-| `nano_skydive/mesh.py` | Private `SDP/1.0` binary+JSON LAN hub, `SharedContextVault`, `MultiDeviceDispatcher` (`pc` ↔ `phone`) |
-| `nano_skydive/mobile_adb.py` | Clash-proof Wi-Fi mDNS scanner, Dual-QR & 6-digit Wireless Debugging pairing, Xiaomi `INJECT_EVENTS` detector |
-| `nano_skydive/mobile_cockpit_html.py` | Zero-install iOS/Cupertino dark-glass mobile PWA (`60fps` binary canvas, touch pass-through, voice & vault) |
-| `nano_skydive/brain.py` | Rolling `5 FPS` perception, SSE `ACT:` FIFO streamer, `abort/append/redirect` scheduler, 4 multimodal brains |
-| `nano_skydive/actor.py` | Interruptible 21-tool `DesktopActor` (`window_control`, `paste_text`, `mouse_move`, `run_skill`), 2.0s mouse courtesy lease |
-| `nano_skydive/grounder.py` | Zero-extra-key `crop_zoom` ROI refiner & 2K System-2 visual grounder (`grounded / fallback / failed`) |
-| `nano_skydive/imitate.py` | `TrajectoryRecorder` (`[1]→[2]→[3]` visual map), `ProactivePatternDetector`, `LearnerStepWatcher` |
-| `nano_skydive/protocol.py` | 5 collaboration modes, `CODIVE_*` / `NANO_SKYDIVE_*` `Config` invariants, 21 tool schemas & prompts |
-| `nano_skydive/main.py` | Console-free desktop GUI & CLI entrypoint (`--background`, `--foreground`, `--evolve`, `--mesh`, `--mic`) |
-
-## Running the Test Suite
+| **`F10` / `视窗` Pill** | Show or hide the non-focus-stealing **Background Stage PiP** window |
+| **`⋯` → `后台 / 前台` Pill** | Live-switch between **Background Sandbox** *(default)* and **Foreground Desktop** |
+| **`✦ 进化·N` Pill / `/skills`** | View learned RSI skills, policy genes, and calibrated affordances (or `/rsi on` / `/rsi off`) |
+| **Move Physical Mouse** | Zero conflict in Background Mode; auto-yields cursor for **`2.0 s`** in Foreground Mode |
+| **`F9` / `⏸` Button** | Independent human **`PAUSED`** lock (AI guidance tools can never override human pause) |
+| **`Esc` twice (`< 450 ms`)** | Hardware **`STOPPED`** emergency stop — aborts drags/typing mid-step immediately |
 
 ```bash
+# Run the full 72-test regression suite:
 pytest -v
+
+# Run live VLM 3-Epoch RSI learning curve benchmark:
+python scripts/benchmark_rsi_curve.py --live-vlm
+
+# Run 3-scenario PC <-> Android SDP/1.0 continuity benchmark:
+python -m benchmarks.multi_device_synergy_bench
+
+# Run 8-scenario long-horizon desktop torture suite:
+python -m benchmarks.omnibus_boundary_bench
 ```
 
-## License
+</details>
 
-MIT
+---
+
+## 🤝 Contributors & Community Proposals
+
+Thank you to everyone making CoDive faster and smarter—including [@souvenir20](https://github.com/souvenir20) (persistent grounder HTTP pooling & off-loop interruptible capture) and [@ziyangliu-666](https://github.com/ziyangliu-666) ([Streaming Imitation RFC](docs/proposals/streaming-imitation.md)). PRs and new RSI skill packs are warmly welcome!
+
+## 📄 License
+
+Released under the [MIT License](pyproject.toml).

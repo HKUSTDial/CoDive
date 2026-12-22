@@ -1,0 +1,829 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>CoDive — Tech-Minimalist Product Keynote Stage</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1920px; height: 1080px; overflow: hidden; background: #050508; }
+  canvas { display: block; width: 1920px; height: 1080px; }
+</style>
+</head>
+<body>
+<canvas id="stage" width="1920" height="1080"></canvas>
+<script>
+const W = 1920, H = 1080;
+const BG = "#050508";
+const WHITE = "#F5F5F7";
+const MUTED = "#8E8E93";
+const DIM = "#48484A";
+const BLUE = "#0A84FF";
+const CYAN = "#64D2FF";
+const GREEN = "#30D158";
+const VIOLET = "#BF5AF2";
+const AMBER = "#FF9F0A";
+const RED = "#FF453A";
+
+const SANS = '-apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif';
+const MONO = '"Cascadia Code", "SF Mono", Consolas, monospace';
+
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const easeOutCubic = (x) => 1 - Math.pow(1 - clamp(x), 3);
+const easeOutExpo = (x) => { const t = clamp(x); return t === 1 ? 1 : 1 - Math.pow(2, -10 * t); };
+const easeInOutCubic = (x) => { const t = clamp(x); return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; };
+
+window.TIMELINE = null;
+window.DEMO_IMAGES = {};
+
+window.loadDemoFrames = async function(framesDict) {
+  const entries = Object.entries(framesDict);
+  await Promise.all(entries.map(([k, val]) => new Promise((resolve) => {
+    const im = new Image();
+    im.onload = () => { window.DEMO_IMAGES[k] = { img: im, cursor: val.cursor }; resolve(); };
+    im.src = "data:image/png;base64," + val.img;
+  })));
+};
+
+// Pre-bake subtle obsidian grid canvas
+const gridCanvas = document.createElement("canvas");
+gridCanvas.width = W; gridCanvas.height = H;
+(function bakeGrid() {
+  const g = gridCanvas.getContext("2d");
+  g.fillStyle = BG;
+  g.fillRect(0, 0, W, H);
+  // Subtle architectural micro-dots
+  g.fillStyle = "rgba(255, 255, 255, 0.045)";
+  for (let y = 36; y < H; y += 36) {
+    for (let x = 36; x < W; x += 36) {
+      g.fillRect(x, y, 1.4, 1.4);
+    }
+  }
+})();
+
+function drawAmbientBackdrop(ctx, t, primaryHex = BLUE, secondaryHex = VIOLET) {
+  ctx.drawImage(gridCanvas, 0, 0);
+
+  // Drifting volumetric keynote glows
+  const ox1 = W * 0.28 + Math.sin(t * 0.35) * 110;
+  const oy1 = H * 0.24 + Math.cos(t * 0.28) * 65;
+  const g1 = ctx.createRadialGradient(ox1, oy1, 20, ox1, oy1, 680);
+  g1.addColorStop(0, hexAlpha(primaryHex, 0.14));
+  g1.addColorStop(0.55, hexAlpha(primaryHex, 0.045));
+  g1.addColorStop(1, "rgba(5,5,8,0)");
+  ctx.fillStyle = g1;
+  ctx.fillRect(0, 0, W, H);
+
+  const ox2 = W * 0.74 + Math.cos(t * 0.31) * 120;
+  const oy2 = H * 0.72 + Math.sin(t * 0.25) * 70;
+  const g2 = ctx.createRadialGradient(ox2, oy2, 20, ox2, oy2, 660);
+  g2.addColorStop(0, hexAlpha(secondaryHex, 0.12));
+  g2.addColorStop(0.55, hexAlpha(secondaryHex, 0.038));
+  g2.addColorStop(1, "rgba(5,5,8,0)");
+  ctx.fillStyle = g2;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function hexAlpha(hex, alpha) {
+  const h = hex.replace("#", "");
+  const r = parseInt(h.substring(0, 2), 16);
+  const g = parseInt(h.substring(2, 4), 16);
+  const b = parseInt(h.substring(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+function drawGlassCard(ctx, x, y, w, h, r = 22, fillAlpha = 0.78, accentRim = null, shadowAlpha = 0.55) {
+  ctx.save();
+  if (shadowAlpha > 0) {
+    ctx.shadowColor = `rgba(0, 0, 0, ${shadowAlpha})`;
+    ctx.shadowBlur = 46;
+    ctx.shadowOffsetY = 18;
+  }
+  roundRectPath(ctx, x, y, w, h, r);
+  const bgGrad = ctx.createLinearGradient(x, y, x, y + h);
+  bgGrad.addColorStop(0, `rgba(26, 26, 33, ${fillAlpha})`);
+  bgGrad.addColorStop(1, `rgba(14, 14, 19, ${Math.min(0.95, fillAlpha + 0.08)})`);
+  ctx.fillStyle = bgGrad;
+  ctx.fill();
+  ctx.restore();
+
+  // Top-lit 1px specular hairline border
+  ctx.save();
+  roundRectPath(ctx, x, y, w, h, r);
+  const rim = ctx.createLinearGradient(x, y, x, y + h);
+  if (accentRim) {
+    rim.addColorStop(0, hexAlpha(accentRim, 0.65));
+    rim.addColorStop(1, hexAlpha(accentRim, 0.16));
+  } else {
+    rim.addColorStop(0, "rgba(255, 255, 255, 0.22)");
+    rim.addColorStop(0.5, "rgba(255, 255, 255, 0.09)");
+    rim.addColorStop(1, "rgba(255, 255, 255, 0.04)");
+  }
+  ctx.strokeStyle = rim;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPill(ctx, cx, cy, text, accent = BLUE, filled = false, fontSize = 15) {
+  ctx.save();
+  ctx.font = `600 ${fontSize}px ${SANS}`;
+  const tw = ctx.measureText(text).width;
+  const pw = tw + 30, ph = fontSize + 16;
+  const px = cx - pw / 2, py = cy - ph / 2;
+  roundRectPath(ctx, px, py, pw, ph, ph / 2);
+  ctx.fillStyle = filled ? hexAlpha(accent, 0.22) : "rgba(255,255,255,0.06)";
+  ctx.fill();
+  ctx.strokeStyle = filled ? hexAlpha(accent, 0.55) : "rgba(255,255,255,0.14)";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = filled ? WHITE : MUTED;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, cx, cy + 0.5);
+  ctx.restore();
+}
+
+function drawWordmark(ctx, cx, cy, scale = 1.0, t = 0) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(scale, scale);
+
+  // Subtle glowing 4-point star glyph `✦` + Titanium `CoDive`
+  ctx.font = `700 76px ${SANS}`;
+  const word = "CoDive";
+  const ww = ctx.measureText(word).width;
+  const totalW = ww + 58;
+  const startX = -totalW / 2;
+
+  // Star sparkle icon
+  const sx = startX + 20, sy = 0;
+  const pulse = 0.92 + 0.08 * Math.sin(t * 3.0);
+  const sGrad = ctx.createLinearGradient(sx - 20, sy - 20, sx + 22, sy + 22);
+  sGrad.addColorStop(0, CYAN);
+  sGrad.addColorStop(0.5, BLUE);
+  sGrad.addColorStop(1, VIOLET);
+  ctx.fillStyle = sGrad;
+  ctx.beginPath();
+  const R = 22 * pulse, r = 6.5 * pulse;
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4;
+    const rad = i % 2 === 0 ? R : r;
+    const px = sx + Math.cos(a) * rad, py = sy + Math.sin(a) * rad;
+    i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  // Metallic titanium gradient text
+  const tGrad = ctx.createLinearGradient(startX + 54, -38, startX + totalW, 38);
+  tGrad.addColorStop(0, "#FFFFFF");
+  tGrad.addColorStop(0.65, "#F5F5F7");
+  tGrad.addColorStop(1, "#A1A1AA");
+  ctx.fillStyle = tGrad;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(word, startX + 54, 3);
+  ctx.restore();
+}
+
+function drawCursorArrow(ctx, x, y) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.shadowColor = "rgba(0,0,0,0.55)";
+  ctx.shadowBlur = 10;
+  ctx.beginPath();
+  ctx.moveTo(0, 0); ctx.lineTo(0, 24); ctx.lineTo(6.5, 18.5); ctx.lineTo(11.5, 28.5);
+  ctx.lineTo(16, 26); ctx.lineTo(11, 16); ctx.lineTo(18.5, 16); ctx.closePath();
+  ctx.fillStyle = "#FFFFFF"; ctx.fill();
+  ctx.strokeStyle = "#09090B"; ctx.lineWidth = 1.8; ctx.stroke();
+  ctx.restore();
+}
+
+function drawKeynoteSubtitle(ctx, text, speaker) {
+  if (!text) return;
+  ctx.save();
+  ctx.font = `500 21px ${SANS}`;
+  const isUser = speaker === "USER";
+  const isAI = speaker && speaker.startsWith("AI");
+  const prefix = isUser ? "USER  ·  " : (isAI ? "CODIVE  ·  " : "");
+  const full = prefix + text;
+  const tw = ctx.measureText(full).width;
+  const bw = Math.min(1720, tw + 56), bh = 48;
+  const bx = (W - bw) / 2, by = 1004;
+
+  const accent = isUser ? BLUE : (isAI ? GREEN : null);
+  drawGlassCard(ctx, bx, by, bw, bh, 24, 0.86, accent, 0.45);
+
+  // Speaker indicator dot
+  if (accent) {
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.arc(bx + 22, by + bh / 2, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = "#F5F5F7";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(full, W / 2 + (accent ? 6 : 0), by + bh / 2 + 0.5);
+  ctx.restore();
+}
+
+function drawSpotlightCapsulePreview(ctx, cx, cy, width, t, promptText, activeVoice = false) {
+  const h = 58, x = cx - width / 2, y = cy - h / 2;
+  drawGlassCard(ctx, x, y, width, h, 29, 0.90, activeVoice ? GREEN : null, 0.65);
+
+  // Breathing green/blue status dot
+  const pulse = 0.75 + 0.25 * Math.sin(t * 4.0);
+  ctx.fillStyle = hexAlpha(activeVoice ? GREEN : BLUE, pulse);
+  ctx.beginPath(); ctx.arc(x + 26, cy, 4.5, 0, Math.PI * 2); ctx.fill();
+
+  // Voice pill
+  roundRectPath(ctx, x + 44, cy - 14, 72, 28, 14);
+  ctx.fillStyle = activeVoice ? "rgba(48, 209, 88, 0.20)" : "rgba(255,255,255,0.07)";
+  ctx.fill();
+  ctx.strokeStyle = activeVoice ? "rgba(48, 209, 88, 0.55)" : "rgba(255,255,255,0.14)";
+  ctx.lineWidth = 1; ctx.stroke();
+  ctx.font = `600 13px ${SANS}`;
+  ctx.fillStyle = activeVoice ? GREEN : "#D1D1D6";
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText("● Voice", x + 80, cy + 0.5);
+
+  // Input text
+  ctx.font = `400 16px ${SANS}`;
+  ctx.fillStyle = promptText ? WHITE : MUTED;
+  ctx.textAlign = "left";
+  ctx.fillText(promptText || "Ask CoDive, or just speak…", x + 132, cy + 0.5);
+
+  // Right `⋯` and `×` buttons
+  for (const [off, sym] of [[58, "⋯"], [26, "×"]]) {
+    ctx.fillStyle = "rgba(255,255,255,0.07)";
+    ctx.beginPath(); ctx.arc(x + width - off, cy, 12.5, 0, Math.PI * 2); ctx.fill();
+    ctx.font = `600 14px ${SANS}`; ctx.fillStyle = MUTED; ctx.textAlign = "center";
+    ctx.fillText(sym, x + width - off, cy + (sym === "×" ? 0 : -1));
+  }
+}
+
+// ============================================================================
+// SCENE 1: Keynote Hook & Product Reveal
+// ============================================================================
+function renderIntroHook(ctx, t, step, stepP) {
+  if (step === 0) {
+    drawAmbientBackdrop(ctx, t, RED, BLUE);
+    const p = easeOutExpo(stepP * 1.8);
+    ctx.save();
+    ctx.globalAlpha = clamp(stepP * 3.0);
+
+    drawPill(ctx, W / 2, 280, "THE DESKTOP AGENT BOTTLENECK", RED, true, 13);
+
+    ctx.font = `700 58px ${SANS}`;
+    ctx.fillStyle = WHITE;
+    ctx.textAlign = "center";
+    ctx.fillText("Every GUI agent hijacked your screen.", W / 2, 378);
+
+    // Legacy batch pipeline card
+    const cw = 980, ch = 165, cx = (W - cw) / 2, cy = 468;
+    drawGlassCard(ctx, cx, cy, cw, ch, 24, 0.76, null, 0.55);
+
+    const stages = ["Type Prompt", "Wait 15 Seconds…", "Mouse Hijacked", "Stateless Repeat"];
+    stages.forEach((st, i) => {
+      const sx = cx + 132 + i * 238;
+      ctx.font = `600 20px ${MONO}`;
+      ctx.fillStyle = i >= 2 ? RED : "#A1A1AA";
+      ctx.textAlign = "center";
+      ctx.fillText(st, sx, cy + ch / 2);
+      if (i < 3) {
+        ctx.fillStyle = DIM;
+        ctx.fillText("→", sx + 118, cy + ch / 2);
+      }
+    });
+
+    // Animated red laser strike-through across the old batch loop
+    const strikeP = easeInOutCubic((stepP - 0.28) * 1.8);
+    if (strikeP > 0) {
+      ctx.strokeStyle = RED;
+      ctx.lineWidth = 3.2;
+      ctx.shadowColor = RED;
+      ctx.shadowBlur = 16;
+      ctx.beginPath();
+      ctx.moveTo(cx + 54, cy + ch / 2);
+      ctx.lineTo(cx + 54 + (cw - 108) * strikeP, cy + ch / 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  } else {
+    drawAmbientBackdrop(ctx, t, BLUE, VIOLET);
+    const p = easeOutExpo(stepP * 1.6);
+
+    ctx.save();
+    ctx.translate(W / 2, 295 + (1 - p) * 24);
+    ctx.globalAlpha = clamp(stepP * 2.5);
+    drawPill(ctx, 0, -108, "INTRODUCING CODIVE v0.3", BLUE, true, 13);
+    ctx.restore();
+
+    drawWordmark(ctx, W / 2, 315 + (1 - p) * 18, 0.92 + 0.24 * p, t);
+
+    ctx.save();
+    ctx.globalAlpha = clamp((stepP - 0.08) * 2.4);
+    ctx.font = `700 50px ${SANS}`;
+    ctx.fillStyle = WHITE;
+    ctx.textAlign = "center";
+    ctx.fillText("A Full-Duplex Computer Agent That Works With You.", W / 2, 468);
+
+    ctx.font = `400 24px ${SANS}`;
+    ctx.fillStyle = MUTED;
+    ctx.fillText("Zero-conflict background sandbox  ·  Live visual coach  ·  < 5 ms barge-in  ·  4-Layer RSI self-evolution", W / 2, 526);
+
+    // Animated expansion of the Apple Spotlight Single-Dialog Capsule (430px -> 620px)
+    const capW = lerp(430, 640, easeOutCubic((stepP - 0.22) * 1.8));
+    drawSpotlightCapsulePreview(ctx, W / 2, 665, capW, t, "Draft Q4 revenue slides in the background while I keep working…", true);
+    ctx.restore();
+  }
+}
+
+// ============================================================================
+// SCENE 2: 2x2 Apple Keynote Bento Grid
+// ============================================================================
+function renderIntroPillars(ctx, t, stepP) {
+  drawAmbientBackdrop(ctx, t, BLUE, VIOLET);
+  drawWordmark(ctx, W / 2, 108, 0.56, t);
+
+  const cards = [
+    {
+      badge: "01 · ZERO-CONFLICT SANDBOX",
+      metric: "0 px",
+      unit: "Foreground Mouse Conflict",
+      desc: "Isolated 1280×800 Chromium CDP workspace with its own Virtual AI Cursor and non-focus-stealing F10 Stage PiP.",
+      accent: BLUE,
+    },
+    {
+      badge: "02 · LIVE VISUAL COACH & CO-PILOT",
+      metric: "2.0 s",
+      unit: "Instant Human-Mouse Lease",
+      desc: "Zero-takeover Teach Mode frames, or touch your mouse anytime for a 2s courtesy yield and automatic resumption.",
+      accent: GREEN,
+    },
+    {
+      badge: "03 · FULL-DUPLEX VOICE & CONTINUITY",
+      metric: "< 5 ms",
+      unit: "Barge-In & 0.28 ms SDP/1.0 Mesh",
+      desc: "Interrupt mid-sentence to redirect actions mid-flight, and bridge Desktop PC ↔ Wireless Android Phone live.",
+      accent: CYAN,
+    },
+    {
+      badge: "04 · 4-LAYER RECURSIVE SELF-IMPROVEMENT",
+      metric: "7 → 1",
+      unit: "Compiled Self-Healing Skill Call",
+      desc: "Online spatial calibration, 64-bit 2D dHash button relocation, and Trajectory-to-Skill macro compilation.",
+      accent: VIOLET,
+    },
+  ];
+
+  const gw = 760, gh = 330, gapX = 36, gapY = 32;
+  const startX = (W - (gw * 2 + gapX)) / 2, startY = 195;
+
+  cards.forEach((c, i) => {
+    const localP = easeOutExpo((stepP - i * 0.08) * 2.1);
+    if (localP <= 0.01) return;
+    const col = i % 2, row = Math.floor(i / 2);
+    const x = startX + col * (gw + gapX);
+    const y = startY + row * (gh + gapY) + (1 - localP) * 28;
+
+    ctx.save();
+    ctx.globalAlpha = clamp(localP);
+    drawGlassCard(ctx, x, y, gw, gh, 26, 0.82, c.accent, 0.55);
+
+    // Top badge
+    ctx.font = `700 13px ${MONO}`;
+    ctx.fillStyle = c.accent;
+    ctx.textAlign = "left";
+    ctx.fillText(c.badge, x + 36, y + 46);
+
+    // Hero KPI metric
+    ctx.font = `700 64px ${SANS}`;
+    ctx.fillStyle = WHITE;
+    ctx.fillText(c.metric, x + 36, y + 132);
+
+    const mw = ctx.measureText(c.metric).width;
+    ctx.font = `600 22px ${SANS}`;
+    ctx.fillStyle = "#D1D1D6";
+    ctx.fillText(c.unit, x + 54 + mw, y + 126);
+
+    // Hairline divider
+    ctx.strokeStyle = "rgba(255,255,255,0.08)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x + 36, y + 176); ctx.lineTo(x + gw - 36, y + 176); ctx.stroke();
+
+    // Two-line crisp description
+    wrapText(ctx, c.desc, x + 36, y + 216, gw - 72, 31, `400 20px ${SANS}`, MUTED);
+    ctx.restore();
+  });
+}
+
+function wrapText(ctx, text, x, y, maxW, lineH, font, color) {
+  ctx.save();
+  ctx.font = font;
+  ctx.fillStyle = color;
+  ctx.textAlign = "left";
+  const words = text.split(" ");
+  let line = "";
+  let cy = y;
+  for (const w of words) {
+    const test = line ? line + " " + w : w;
+    if (ctx.measureText(test).width > maxW && line) {
+      ctx.fillText(line, x, cy);
+      line = w;
+      cy += lineH;
+    } else {
+      line = test;
+    }
+  }
+  if (line) ctx.fillText(line, x, cy);
+  ctx.restore();
+}
+
+// ============================================================================
+// SCENES 3–6: Sleek macOS Sequoia Floating Window + Live Full-Duplex Telemetry
+// ============================================================================
+function renderKeynoteDemoShell(ctx, t, chapterTag, chapterTitle, accent, frameA, frameB, crossP, speaker, telemetryRows, overlayBanner = null) {
+  drawAmbientBackdrop(ctx, t, accent, VIOLET);
+
+  // Top Keynote Navigation Bar
+  drawWordmark(ctx, 168, 56, 0.38, t);
+  drawPill(ctx, 520, 56, `${chapterTag}  ·  ${chapterTitle}`, accent, true, 14);
+
+  // Dual Real-Time Audio Spectrum Visualizers (Top-Right)
+  const uActive = speaker === "USER";
+  const aActive = speaker && speaker.startsWith("AI");
+  drawAudioMeterPill(ctx, 1250, 26, 286, 58, "USER MIC", BLUE, uActive, t, 0);
+  drawAudioMeterPill(ctx, 1554, 26, 286, 58, "CODIVE DUPLEX", GREEN, aActive, t, 1.7);
+
+  // Left Main Floating macOS Window Frame (1340 x 760)
+  const vx = 76, vy = 112, vw = 1340, vh = 744;
+  drawGlassCard(ctx, vx - 10, vy - 38, vw + 20, vh + 48, 22, 0.88, accent, 0.72);
+
+  // macOS Traffic Lights in Window Bezel
+  const lights = [["#FF5F57", 14], ["#FEBC2E", 34], ["#28C840", 54]];
+  for (const [col, dx] of lights) {
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(vx + dx, vy - 19, 5.5, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.font = `500 13px ${MONO}`;
+  ctx.fillStyle = MUTED;
+  ctx.textAlign = "center";
+  ctx.fillText("CoDive Live Desktop & Background Stage  ·  1080p Real Capture", vx + vw / 2, vy - 18);
+
+  // Clipped Rounded Screenshot Viewport
+  const dA = window.DEMO_IMAGES[frameA];
+  const dB = window.DEMO_IMAGES[frameB] || dA;
+  if (dA && dA.img) {
+    ctx.save();
+    roundRectPath(ctx, vx, vy, vw, vh, 14);
+    ctx.clip();
+    ctx.drawImage(dA.img, vx, vy, vw, vh);
+    if (dB && dB !== dA && crossP > 0) {
+      ctx.globalAlpha = clamp(crossP);
+      ctx.drawImage(dB.img, vx, vy, vw, vh);
+      ctx.globalAlpha = 1.0;
+    }
+    const curA = dA.cursor || [680, 380], curB = (dB && dB.cursor) || curA;
+    const mp = easeOutCubic(crossP);
+    drawCursorArrow(ctx, vx + lerp(curA[0], curB[0], mp), vy + lerp(curA[1], curB[1], mp));
+    ctx.restore();
+  }
+
+  // Right-Side Live Full-Duplex Action & RSI Telemetry Card
+  const px = 1446, py = 74, pw = 398, ph = 792;
+  drawGlassCard(ctx, px, py, pw, ph, 22, 0.86, null, 0.65);
+
+  ctx.font = `700 13px ${MONO}`;
+  ctx.fillStyle = CYAN;
+  ctx.textAlign = "left";
+  ctx.fillText("● FULL-DUPLEX ENGINE TELEMETRY", px + 26, py + 40);
+
+  ctx.strokeStyle = "rgba(255,255,255,0.09)";
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(px + 24, py + 62); ctx.lineTo(px + pw - 24, py + 62); ctx.stroke();
+
+  telemetryRows.forEach((row, i) => {
+    const ry = py + 86 + i * 94;
+    const rCol = row.col || BLUE;
+    roundRectPath(ctx, px + 22, ry, pw - 44, 76, 14);
+    ctx.fillStyle = hexAlpha(rCol, 0.11);
+    ctx.fill();
+    ctx.strokeStyle = hexAlpha(rCol, 0.36);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.font = `700 12px ${MONO}`;
+    ctx.fillStyle = rCol;
+    ctx.fillText(row.tag, px + 38, ry + 26);
+
+    ctx.font = `500 14.5px ${MONO}`;
+    ctx.fillStyle = WHITE;
+    ctx.fillText(row.cmd, px + 38, ry + 52);
+  });
+
+  // Bottom Engine Status Footer inside Telemetry Card
+  const fy = py + ph - 98;
+  ctx.strokeStyle = "rgba(255,255,255,0.08)";
+  ctx.beginPath(); ctx.moveTo(px + 24, fy); ctx.lineTo(px + pw - 24, fy); ctx.stroke();
+  ctx.font = `600 13px ${SANS}`;
+  ctx.fillStyle = MUTED;
+  ctx.fillText("Coordinate Harness: Auto (0 Tax)", px + 26, fy + 32);
+  ctx.fillStyle = VIOLET;
+  ctx.fillText("✦ 4-Layer RSI Engine: Online & Learning", px + 26, fy + 60);
+
+  // Optional Sleek Center Glass Banner (e.g. `<5ms` Barge-In Alert)
+  if (overlayBanner && overlayBanner.prog > 0) {
+    const bp = easeOutExpo(overlayBanner.prog);
+    ctx.save();
+    ctx.translate(vx + vw / 2, vy + vh / 2);
+    ctx.scale(0.92 + 0.08 * bp, 0.92 + 0.08 * bp);
+    ctx.globalAlpha = clamp(bp);
+    drawGlassCard(ctx, -330, -44, 660, 88, 44, 0.94, overlayBanner.col, 0.8);
+    ctx.font = `700 22px ${MONO}`;
+    ctx.fillStyle = WHITE;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(overlayBanner.text, 0, 1);
+    ctx.restore();
+  }
+}
+
+function drawAudioMeterPill(ctx, x, y, w, h, label, color, active, t, phase) {
+  drawGlassCard(ctx, x, y, w, h, 29, 0.82, active ? color : null, 0.35);
+  ctx.fillStyle = active ? color : DIM;
+  ctx.beginPath(); ctx.arc(x + 22, y + h / 2, 4.5, 0, Math.PI * 2); ctx.fill();
+
+  ctx.font = `700 12.5px ${MONO}`;
+  ctx.fillStyle = active ? WHITE : MUTED;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, x + 36, y + h / 2 + 0.5);
+
+  // 10 sleek spectrum bars
+  for (let b = 0; b < 10; b++) {
+    const wave = active ? (6 + Math.abs(Math.sin(t * 17 + b * 0.85 + phase)) * 22) : 4;
+    const bx = x + w - 108 + b * 8.5;
+    roundRectPath(ctx, bx, y + h / 2 - wave / 2, 4.5, wave, 2.2);
+    ctx.fillStyle = active ? color : "rgba(255,255,255,0.14)";
+    ctx.fill();
+  }
+}
+
+// ============================================================================
+// SCENE 7: 4-Layer RSI Self-Evolution Keynote Benchmark Slide
+// ============================================================================
+function renderRsiCurve(ctx, t, stepP) {
+  drawAmbientBackdrop(ctx, t, VIOLET, BLUE);
+  drawWordmark(ctx, 168, 56, 0.38, t);
+  drawPill(ctx, 535, 56, "4-LAYER RSI  ·  RECURSIVE SELF-IMPROVEMENT", VIOLET, true, 14);
+
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.font = `700 48px ${SANS}`;
+  ctx.fillStyle = WHITE;
+  ctx.fillText("Gets 7× Faster & Dead-Center Accurate With Use.", W / 2, 168);
+  ctx.font = `400 22px ${SANS}`;
+  ctx.fillStyle = MUTED;
+  ctx.fillText("System-2 visual trial-and-error recursively compiles into parameterized, self-healing System-1 skills.", W / 2, 216);
+  ctx.restore();
+
+  // Main RSI Benchmark Comparison Card
+  const cx = 150, cy = 268, cw = 1620, ch = 468;
+  drawGlassCard(ctx, cx, cy, cw, ch, 26, 0.84, VIOLET, 0.65);
+
+  const epochs = [
+    {
+      title: "Epoch 1  ·  Cold Start",
+      sub: "Blocking login modal + uncalibrated offset -> Red-✕ self-correction",
+      steps: 7,
+      barRatio: 1.0,
+      metric: "7 Tool Calls  ·  4.7 s",
+      tag: "Distills Esc Gene + 2D-dHash + Skill",
+      col: "#636366",
+    },
+    {
+      title: "Epoch 2  ·  Calibrated + Shifted UI (+32px)",
+      sub: "64-bit 2D Gradient dHash relocates shifted buttons in < 2 ms",
+      steps: 4,
+      barRatio: 4 / 7,
+      metric: "4 Tool Calls  ·  0 Misses",
+      tag: "100% DOM Verified",
+      col: BLUE,
+    },
+    {
+      title: "Epoch 3  ·  System-1 Compiled Skill",
+      sub: 'ACT: {"tool": "run_skill", "params": {"query": "<new_topic>"}}',
+      steps: 1,
+      barRatio: 1 / 7,
+      metric: "1 Skill Call  ·  0 Misses",
+      tag: "✦ 7× Action Compression",
+      col: VIOLET,
+    },
+  ];
+
+  epochs.forEach((ep, i) => {
+    const p = easeOutExpo((stepP - i * 0.14) * 2.2);
+    if (p <= 0.01) return;
+    const ry = cy + 44 + i * 138;
+    ctx.save();
+    ctx.globalAlpha = clamp(p);
+
+    ctx.font = `700 22px ${SANS}`;
+    ctx.fillStyle = WHITE;
+    ctx.textAlign = "left";
+    ctx.fillText(ep.title, cx + 48, ry + 20);
+
+    ctx.font = `400 15.5px ${MONO}`;
+    ctx.fillStyle = MUTED;
+    ctx.fillText(ep.sub, cx + 48, ry + 50);
+
+    // Animated horizontal bar track
+    const bx = cx + 670, bwMax = 385, bh = 38;
+    roundRectPath(ctx, bx, ry + 8, bwMax, bh, 12);
+    ctx.fillStyle = "rgba(255,255,255,0.05)";
+    ctx.fill();
+
+    const fillW = Math.max(52, bwMax * ep.barRatio * p);
+    roundRectPath(ctx, bx, ry + 8, fillW, bh, 12);
+    const bGrad = ctx.createLinearGradient(bx, 0, bx + fillW, 0);
+    bGrad.addColorStop(0, ep.col);
+    bGrad.addColorStop(1, i === 2 ? CYAN : hexAlpha(ep.col, 0.75));
+    ctx.fillStyle = bGrad;
+    ctx.fill();
+
+    ctx.font = `700 17px ${MONO}`;
+    ctx.fillStyle = WHITE;
+    ctx.fillText(ep.metric, bx + fillW + 20, ry + 33);
+
+    drawPill(ctx, cx + cw - 155, ry + 27, ep.tag, i === 2 ? VIOLET : (i === 1 ? GREEN : MUTED), i > 0, 12.5);
+    ctx.restore();
+  });
+
+  // 4-Layer Architecture Strip below card
+  const layers = [
+    ["L1 · Spatial & 2D-dHash", "Online model bias + <2ms patch lock", BLUE],
+    ["L2 · Skill Compiler", "Denoise + window_control + {slot}", VIOLET],
+    ["L3 · Policy Gene Pool", "Barge-in rules + UCB auto-pruning", GREEN],
+    ["L4 · Sleep-Time Self-Play", "codive --evolve 3 (0px OS mouse)", CYAN],
+  ];
+  layers.forEach((ly, i) => {
+    const lx = 150 + i * 412, lTop = 768;
+    drawGlassCard(ctx, lx, lTop, 390, 108, 18, 0.78, ly[2], 0.35);
+    ctx.font = `700 15px ${MONO}`; ctx.fillStyle = ly[2]; ctx.textAlign = "left";
+    ctx.fillText(ly[0], lx + 22, lTop + 38);
+    ctx.font = `400 15px ${SANS}`; ctx.fillStyle = "#D1D1D6";
+    ctx.fillText(ly[1], lx + 22, lTop + 72);
+  });
+}
+
+// ============================================================================
+// SCENE 8: Keynote Finale
+// ============================================================================
+function renderFinale(ctx, t, stepP) {
+  drawAmbientBackdrop(ctx, t, BLUE, VIOLET);
+  const p = easeOutExpo(stepP * 1.8);
+
+  drawPill(ctx, W / 2, 175, "OPEN SOURCE  ·  MIT LICENSE  ·  READY TODAY", GREEN, true, 13);
+  drawWordmark(ctx, W / 2, 275, 1.22, t);
+
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.font = `700 46px ${SANS}`;
+  ctx.fillStyle = WHITE;
+  ctx.fillText("Talk to your computer. Watch it work. Take control anytime.", W / 2, 398);
+
+  // 4 Verified KPI Glass Cards
+  const kpis = [
+    ["0 px", "BG Mouse Conflict", GREEN],
+    ["< 5 ms", "Voice Barge-In Flush", CYAN],
+    ["7 → 1", "4-Layer RSI Skill Call", VIOLET],
+    ["72 / 72", "Automated Tests Passed", BLUE],
+  ];
+  kpis.forEach((k, i) => {
+    const kx = 210 + i * 385, ky = 462;
+    drawGlassCard(ctx, kx, ky, 360, 132, 20, 0.82, k[2], 0.45);
+    ctx.font = `700 38px ${SANS}`; ctx.fillStyle = WHITE;
+    ctx.fillText(k[0], kx + 180, ky + 58);
+    ctx.font = `500 16px ${SANS}`; ctx.fillStyle = MUTED;
+    ctx.fillText(k[1], kx + 180, ky + 98);
+  });
+
+  // Sleek Dark Terminal Quickstart Capsule
+  const tw = 900, th = 78, tx = (W - tw) / 2, ty = 648;
+  drawGlassCard(ctx, tx, ty, tw, th, 20, 0.94, BLUE, 0.65);
+  ctx.font = `600 24px ${MONO}`;
+  ctx.fillStyle = CYAN;
+  ctx.fillText("$ pip install -e .  &&  codive --evolve 3", W / 2, ty + 47);
+
+  // GitHub Repository Callout
+  ctx.font = `600 26px ${MONO}`;
+  ctx.fillStyle = WHITE;
+  ctx.fillText("★  github.com/IatomicreactorI/CoDive", W / 2, 804);
+
+  ctx.font = `400 18px ${SANS}`;
+  ctx.fillStyle = MUTED;
+  ctx.fillText("Works with DeepSeek  ·  Qwen-Omni  ·  GPT-Realtime / 6.1-Terra  ·  Claude  ·  Gemini Live  ·  Ollama", W / 2, 858);
+  ctx.restore();
+}
+
+// ============================================================================
+// Master Frame Dispatcher
+// ============================================================================
+window.setTime = function(t) {
+  const tl = window.TIMELINE;
+  if (!tl) return;
+  const canvas = document.getElementById("stage");
+  const ctx = canvas.getContext("2d");
+
+  let active = tl.beats[tl.beats.length - 1];
+  for (const b of tl.beats) {
+    if (t < b.end) { active = b; break; }
+  }
+  const stepP = clamp((t - active.start) / Math.max(0.01, active.duration));
+
+  if (active.scene === "intro_hook") {
+    renderIntroHook(ctx, t, active.step, stepP);
+  } else if (active.scene === "intro_pillars") {
+    renderIntroPillars(ctx, t, stepP);
+  } else if (active.scene === "demo1_act") {
+    if (active.step === 0) {
+      renderKeynoteDemoShell(ctx, t, "DEMO 01", "ZERO-CONFLICT BACKGROUND SANDBOX", BLUE, "d1_initial", "d1_initial", 0, active.speaker, [
+        { tag: "EXECUTION SPACE", cmd: "1280×800 Headless CDP Sandbox", col: BLUE },
+        { tag: "FOREGROUND CURSOR", cmd: "0 px Interference · Focus Intact", col: GREEN },
+      ]);
+    } else {
+      const subA = stepP < 0.50;
+      const fA = subA ? "d1_initial" : "d1_autosum";
+      const fB = subA ? "d1_autosum" : "d1_chart";
+      const cP = subA ? (stepP / 0.50) : ((stepP - 0.50) / 0.50);
+      renderKeynoteDemoShell(ctx, t, "DEMO 01", "BACKGROUND SANDBOX + F10 STAGE PiP", BLUE, fA, fB, cP, active.speaker, [
+        { tag: "ACT #1 (BACKGROUND)", cmd: 'launch_app("powerpoint")', col: BLUE },
+        { tag: "ACT #2 (VIRTUAL CURSOR)", cmd: 'paste_text("Q4 Revenue +58%")', col: CYAN },
+        { tag: "STAGE MANAGER PiP (F10)", cmd: "SW_SHOWNOACTIVATE · 0 Focus Steal", col: GREEN },
+      ]);
+    }
+  } else if (active.scene === "demo2_teach") {
+    if (active.step === 0) {
+      renderKeynoteDemoShell(ctx, t, "DEMO 02", "TEACH ME · ZERO-TAKEOVER COACH", GREEN, "d2_step1", "d2_step1", 0, active.speaker, [
+        { tag: "COLLAB MODE", cmd: "TEACH ME (Visual HUD Guidance)", col: GREEN },
+        { tag: "OS MOUSE INJECTION", cmd: "LOCKED OFF · 100% Human Control", col: CYAN },
+      ]);
+    } else {
+      const cP = clamp((stepP - 0.35) / 0.55);
+      renderKeynoteDemoShell(ctx, t, "DEMO 02", "LIVE VISUAL ONBOARDING COACH", GREEN, "d2_step1", "d2_step2", cP, active.speaker, [
+        { tag: "HUD GUIDANCE #1", cmd: 'highlight_box("1. PivotTable")', col: GREEN },
+        { tag: "HUD GUIDANCE #2", cmd: 'point_at("2. Group by Region")', col: GREEN },
+        { tag: "LEARNER STEP WATCHER", cmd: "Verified user click → Advance ✓", col: BLUE },
+      ]);
+    }
+  } else if (active.scene === "demo3_interrupt") {
+    if (active.step === 0 || active.step === 1) {
+      renderKeynoteDemoShell(ctx, t, "DEMO 03", "FULL-DUPLEX VOICE & 2s AUTO-YIELD", AMBER, "d3_old_plan", "d3_old_plan", 0, active.speaker, [
+        { tag: "IN-FLIGHT STREAM", cmd: 'click(648, 66, "Export PDF")', col: BLUE },
+        { tag: "DUPLEX VAD LISTENER", cmd: "Monitoring mic (< 5 ms latency)", col: GREEN },
+      ]);
+    } else if (active.step === 2) {
+      renderKeynoteDemoShell(ctx, t, "DEMO 03", "MID-SENTENCE VOICE BARGE-IN", RED, "d3_old_plan", "d3_interrupted", clamp(stepP * 1.4), active.speaker, [
+        { tag: "⚡ BARGE-IN (< 5 ms)", cmd: "Audio Flushed · Epoch #1 Aborted", col: RED },
+        { tag: "INTENT ARBITER", cmd: 'REDIRECT → "Switch to Bar Chart"', col: AMBER },
+      ], { text: "⚡ BARGE-IN  ·  < 5 ms FLUSH  ·  EPOCH ABORTED", col: RED, prog: stepP * 2.2 });
+    } else {
+      renderKeynoteDemoShell(ctx, t, "DEMO 03", "INSTANT REDIRECT + 2.0s MOUSE LEASE", GREEN, "d3_interrupted", "d3_collab", clamp(stepP * 1.3), active.speaker, [
+        { tag: "EPOCH #2 REDIRECT", cmd: 'click(286, 66, "Bar Chart") ✓', col: GREEN },
+        { tag: "HUMAN MOUSE COURTESY", cmd: "2.0 s Auto-Yield → Auto-Resume", col: CYAN },
+        { tag: "RSI POLICY DISTILLED", cmd: "Saved user chart preference ✦", col: VIOLET },
+      ]);
+    }
+  } else if (active.scene === "demo4_mesh") {
+    const cP = active.step === 0 ? 0 : clamp(stepP * 1.25);
+    renderKeynoteDemoShell(ctx, t, "DEMO 04", "SDP/1.0 PC ↔ WIRELESS ANDROID MESH", CYAN, "d4_phone_fetch", "d4_pc_synced", cP, active.speaker, [
+      { tag: "SDP/1.0 BINARY STREAM", cmd: "0.28 ms LAN RTT · Zero Base64", col: CYAN },
+      { tag: "REMOTE ANDROID ACT", cmd: 'tap(phone, "Flight MU5108")', col: BLUE },
+      { tag: "SHARED CONTEXT VAULT", cmd: 'share_context("MU5108 · Gate B12")', col: GREEN },
+    ]);
+  } else if (active.scene === "rsi_curve") {
+    renderRsiCurve(ctx, t, stepP);
+  } else if (active.scene === "finale") {
+    renderFinale(ctx, t, stepP);
+  }
+
+  drawKeynoteSubtitle(ctx, active.caption, active.speaker);
+};
+</script>
+</body>
+</html>

@@ -37,7 +37,7 @@ from nano_skydive.background import find_local_chromium_binary
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_DIR = ROOT / "assets" / "_build_audio"
 ASSETS_DIR = ROOT / "assets"
-STAGE_HTML = ROOT / "scripts" / "hybrid_stage.html"
+STAGE_HTML = ROOT / "scripts" / "keynote_stage.html"
 FPS = 24
 BATCH_SIZE = 10
 
@@ -55,14 +55,14 @@ async def _render_async(preview_only: bool = False) -> None:
     sample_points: list[tuple[str, float]] = []
     for b in meta["beats"]:
         if (b["scene"], b["step"]) in {
+            ("intro_hook", 1),
             ("intro_pillars", 0),
             ("demo1_act", 1),
-            ("demo2_teach", 1),
             ("demo3_interrupt", 2),
-            ("demo4_mesh", 1),
+            ("rsi_curve", 0),
             ("finale", 0),
         }:
-            t_p = b["start"] + b["duration"] * (0.78 if b["scene"] == "demo1_act" else 0.62)
+            t_p = b["start"] + b["duration"] * (0.78 if b["scene"] in ("demo1_act", "rsi_curve") else 0.62)
             sample_points.append((f"{b['scene']}_s{b['step']}", t_p))
 
     chrome_bin = find_local_chromium_binary()
@@ -202,11 +202,11 @@ async def _render_async(preview_only: bool = False) -> None:
             print(f"[Render] MP4 complete in {time.monotonic() - t0:.1f}s -> {out_mp4} ({out_mp4.stat().st_size / 1048576:.2f} MB)")
 
             gif_filter = (
-                "select='not(mod(n\\,9))',setpts=N/(10*TB),scale=780:-1:flags=lanczos,"
-                "split[s0][s1];[s0]palettegen=max_colors=84[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3"
+                "select='not(mod(n\\,8))',setpts=N/(11*TB),scale=840:-1:flags=lanczos,"
+                "split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=4"
             )
             subprocess.run(
-                [ffmpeg_exe, "-y", "-i", str(out_mp4), "-vf", gif_filter, "-r", "10", str(out_gif)],
+                [ffmpeg_exe, "-y", "-i", str(out_mp4), "-vf", gif_filter, "-r", "11", str(out_gif)],
                 check=True,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
