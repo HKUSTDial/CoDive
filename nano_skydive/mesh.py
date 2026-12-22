@@ -1377,6 +1377,7 @@ def _build_multi_device_dispatcher_cls() -> Any:
             coord_profile: str = "norm_1000",
             rsi_engine: Optional[Any] = None,
             model_name: str = "default",
+            **kwargs: Any,
         ) -> None:
             super().__init__(
                 actor=actor,
@@ -1385,6 +1386,7 @@ def _build_multi_device_dispatcher_cls() -> Any:
                 coord_profile=coord_profile,
                 rsi_engine=rsi_engine,
                 model_name=model_name,
+                **kwargs,
             )
             self.hub = hub
             self.last_target_device: str = "pc"
@@ -1403,6 +1405,18 @@ def _build_multi_device_dispatcher_cls() -> Any:
                 return {"status": "interrupted", "reason": why}
 
             args = dict(raw_args or {})
+            if name in ("grab_context", "undo_last_action"):
+                if name == "grab_context":
+                    from .frontier import ContextBridge
+
+                    return await asyncio.to_thread(
+                        ContextBridge.grab,
+                        self.actor,
+                        str(args.get("source") or "auto"),
+                        int(args.get("max_chars") or 4000),
+                        self.hub.vault,
+                    )
+                return await super().dispatch(name, raw_args, act_epoch, _from_skill=_from_skill, _already_norm1000=_already_norm1000)
             if name == "share_context":
                 key = str(args.get("key") or "extracted_info").strip()
                 val = str(args.get("value") or "").strip()

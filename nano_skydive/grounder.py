@@ -65,13 +65,14 @@ def parse_grounded_xy(text: str) -> Optional[tuple[float, float]]:
 
 
 class VisualGrounder:
-    """Optional high-resolution System-2 coordinate refiner (full-frame or zero-extra-key `crop_zoom`)."""
+    """Optional high-resolution System-2 coordinate refiner (`auto` UI-Zoomer, `crop_zoom`, or full-frame)."""
 
     def __init__(self, config: Config, streamer: ScreenStreamer) -> None:
         self.mode = (config.grounder or "none").lower().strip()
         self.strict = config.grounder_strict
         self.provider = config.provider.lower().strip()
-        if self.mode == "crop_zoom":
+        self.dry_run = bool(config.dry_run)
+        if self.mode in ("crop_zoom", "auto"):
             custom_g_url = (os.getenv("CODIVE_GROUNDER_BASE_URL") or os.getenv("NANO_SKYDIVE_GROUNDER_BASE_URL") or "").strip()
             custom_g_model = (os.getenv("CODIVE_GROUNDER_MODEL") or os.getenv("NANO_SKYDIVE_GROUNDER_MODEL") or "").strip()
             self.base_url = (custom_g_url or config.openai_base_url).rstrip("/")
@@ -92,27 +93,39 @@ class VisualGrounder:
 
     @property
     def enabled(self) -> bool:
+        if self.mode == "auto":
+            return (not self.dry_run) and bool(self.api_key or self.gemini_key)
         return self.mode in ("crop_zoom", "openai_compat", "gemini")
 
     async def refine(
-        self, target: str, fallback_x: float, fallback_y: float, *, should_abort: Optional[Callable[[], bool]] = None
+        self,
+        target: str,
+        fallback_x: float,
+        fallback_y: float,
+        *,
+        should_abort: Optional[Callable[[], bool]] = None,
+        half_span: float = 180.0,
     ) -> GroundingResult:
         if not self.enabled or not target.strip():
             return GroundingResult("skipped", fallback_x, fallback_y)
+
+        use_crop = self.mode in ("crop_zoom", "auto")
 
         def capture():
             # A voice override can invalidate the action while the worker is queued.
             if should_abort and should_abort():
                 return None
-            if self.mode == "crop_zoom":
-                return self.streamer.capture_crop_zoom(fallback_x, fallback_y, half_span=180.0)
+            if use_crop:
+                if half_span == 180.0:
+                    return self.streamer.capture_crop_zoom(fallback_x, fallback_y)
+                return self.streamer.capture_crop_zoom(fallback_x, fallback_y, half_span=half_span)
             return self.streamer.capture_high_res()
 
         try:
             frame = await asyncio.to_thread(capture)
             if frame is None or (should_abort and should_abort()):
                 return GroundingResult("skipped", fallback_x, fallback_y)
-            if self.mode == "crop_zoom":
+            if use_crop:
                 jpg, x0, y0, x1, y1 = frame
                 use_gemini = self.provider == "gemini" and bool(self.gemini_key)
                 local_xy = await (self._query_gemini(jpg, target) if use_gemini else self._query_openai_compat(jpg, target))

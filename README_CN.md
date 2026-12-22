@@ -12,9 +12,9 @@
 </p>
 
 <p>
-  <a href="https://github.com/IatomicreactorI/CoDive/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/版本-0.3.0-0A84FF?style=flat-square" alt="Version 0.3.0" /></a>
+  <a href="https://github.com/IatomicreactorI/CoDive/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/版本-0.4.0-0A84FF?style=flat-square" alt="Version 0.4.0" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" /></a>
-  <a href="https://github.com/IatomicreactorI/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/测试-72%20%2F%2072%20全绿通过-30D158?style=flat-square" alt="72/72 Tests Passed" /></a>
+  <a href="https://github.com/IatomicreactorI/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/测试-80%20%2F%2080%20全绿通过-30D158?style=flat-square" alt="80/80 Tests Passed" /></a>
   <img src="https://img.shields.io/badge/前台鼠标抢占-0%20px%20(默认后台沙盒)-5E5CE6?style=flat-square" alt="0px Mouse Conflict" />
   <img src="https://img.shields.io/badge/四层%20RSI%20自进化-7步%20%E2%86%92%201次技能直调-BF5AF2?style=flat-square" alt="4-Layer RSI" />
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/开源协议-MIT-F5F5F7?style=flat-square" alt="MIT License" /></a>
@@ -43,7 +43,10 @@
 | **鼠标与焦点冲突** | 强抢物理鼠标与前台焦点，运行期间电脑没法用 | **`0 px` 零干扰默认后台沙盒** — 独立 `1280×800` 工作台 + 专属虚拟光标，按 **`F10`** 随时呼出画中画小窗 |
 | **人工介入体验** | 人一动鼠标就乱点，或每步弹窗逼你点“确认下一步” | **`2.0 秒` 自动礼让租约 + `15 ms` 幻影归位** — 人动鼠标即刻交还控制权，停手 2 秒自动衔接新画面继续 |
 | **全双工语音与打断** | 回合制等待；中途改口仍按旧计划把错事做完 | **`< 5 ms` 音频瞬清 + `< 25 ms` 动作中途截断** — `0.48 s` 流式分句识别 + `中止 / 追加 / 改向` 智能仲裁队列 |
-| **跨模型坐标“Harness 税”** | 写死单一模型坐标系，换国产轻量模型就点歪 | **通用多模型坐标适配层** — 自动对齐 Qwen (`0..1000`)、GPT/6.1-Terra/DeepSeek (`1080p` 像素)、Claude (`720p`)、Kimi (`0..1`) |
+| **跨模型精定位与小图标** | 写死单一坐标系，小图标点歪，每步放大重跑又慢又贵 | **`MoG` 混合零延迟定位 + 通用坐标层** — `~2 ms` 零 Token 控件吸附（自动防误点标签）+ 仅在密集歧义处触发 1:1 方形 `UI-Zoomer` |
+| **局部聚焦与隐私保护** | 每次上传全屏截图，既易泄露旁边微信隐私又看糊小字 | **屏幕框选聚焦（`F8` / `⌖ 框选`）** — 一拖即锁视野与操作边界，框外像素物理裁切零上传，框内小字清晰度翻倍 |
+| **后悔机制与安全护栏** | 点错无法后悔；模型漏标风险词就会误点支付/删除 | **时光回退（`↶` / 语音“撤回刚才那步”）+ 独立语义护栏** — 秒级恢复前一步表单/网页/窗口状态，本地零延迟拦截不可逆高危操作 |
+| **跨软件长文本流转** | 靠多轮滚屏截图硬做肉眼 OCR，又慢又易认错字 | **划词与剪贴板无损直通（`grab_context`）** — 划选任意长文或复制表格直接开口，`< 1 ms` 零错字直达后台生成 PPT/文档 |
 | **系统级动作空间** | 连“最小化微信”都要看图去猜 12px 标题栏小按钮 | **键鼠 + 原生系统命令融合** — `~2 ms` 免鼠标 `window_control`、剪贴板秒级中文 `paste_text`、长按三连、多点路径绘制 |
 | **越用越聪明（RSI）** | 无状态记忆，同样弹窗和偏移每天重复踩坑 | **四层 RSI 自进化引擎** — 在线拟合坐标偏差、2D `dHash` 追踪界面偏移、把多步视觉轨迹编译为 **1 次 `run_skill` 复合技能** |
 | **跨端协同能力** | 仅限单台电脑桌面 | **`0.28 ms` `SDP/1.0` 二进制双端协同** — 桌面 PC ↔ 无线安卓手机同屏操控 + 双端共享剪贴板保险箱 |
@@ -150,7 +153,7 @@ codive --mesh
 | **4K 高分精定位事件循环占用** | **`14.1 ms`** *(原 `78.3 ms`)* | 线程池异步截帧 `asyncio.to_thread` + `httpx.AsyncClient` 连接池复用 |
 | **原生窗口控制 (`window_control`)** | **`~2 ms`** (`0 px` 鼠标移动) | Win32 `EnumWindows` 进程别名直控（秒级最小化/聚焦/分屏微信、浏览器等） |
 | **`SDP/1.0` 手机↔电脑局域网延迟** | **`0.22 – 0.35 ms`** | 纯二进制 WebSocket 帧（`0x11` 画面流 / `0x13` 触控流），零 Base64 膨胀 |
-| **自动化单元、UI、RSI 与安全测试** | **`72 / 72 全部通过`** | 覆盖四层 RSI、多模型坐标、连接池复用、异步截帧取消、双端协同与密钥泄露扫描 |
+| **自动化单元、UI、RSI 与安全测试** | **`80 / 80 全部通过`** | 覆盖 MoG 混合定位、框选隐私裁剪、时光回退、语义护栏、四层 RSI、双端协同与密钥泄露扫描 |
 
 ---
 

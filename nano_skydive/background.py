@@ -31,8 +31,16 @@ from PIL import Image, ImageDraw
 import websockets
 
 from .actor import DANGEROUS_HOTKEYS, DesktopActor, SafetyGuard
+from .frontier import (
+    CDP_CAPTURE_DOM_STATE_JS,
+    CDP_EXTRACT_CLEAN_PAGE_JS,
+    CDP_EXTRACT_CONTROLS_JS,
+    StructuralGrounder,
+    UIControlNode,
+    build_cdp_restore_dom_js,
+)
 from .protocol import AgentState, CollabMode, MonitorRect, OverlayEvent, ScreenFrame
-from .screen import CoordinateMapper, ScreenStreamer
+from .screen import CoordinateMapper, ScreenStreamer, crop_square_zoom_pil
 
 BG_WIDTH = 1280
 BG_HEIGHT = 800
@@ -629,6 +637,89 @@ class BackgroundWorkspace:
             diff_score=100.0,
         )
 
+    def capture_crop_zoom(
+        self, center_x: float, center_y: float, half_span: float = 180.0, quality: int = 92
+    ) -> tuple[bytes, float, float, float, float]:
+        img = self.capture_pil(force_fresh=True)
+        return crop_square_zoom_pil(img, center_x, center_y, half_span=half_span, quality=quality)
+
+    def query_interactive_controls(self) -> list[UIControlNode]:
+        """Extract live interactive DOM bounding boxes & labels in ~2ms for zero-token MoG structural grounding."""
+        if self.dry_run or not self.browser_bin or self._closed:
+            return []
+        try:
+            res = self._run_coro(
+                self._cdp_call("Runtime.evaluate", {"expression": CDP_EXTRACT_CONTROLS_JS, "returnByValue": True}),
+                timeout=1.5,
+            )
+            raw_val = (res.get("result") or {}).get("value")
+            return StructuralGrounder.parse_controls_payload(raw_val)
+        except Exception:
+            return []
+
+    def capture_dom_checkpoint(self) -> dict[str, Any]:
+        """Snapshot form input values, scroll offset, and URL before a mutating action for Time-Machine `/undo`."""
+        if self.dry_run or not self.browser_bin or self._closed:
+            return {"url": self.current_url, "title": self.current_title, "sx": 0, "sy": 0, "fields": []}
+        try:
+            res = self._run_coro(
+                self._cdp_call("Runtime.evaluate", {"expression": CDP_CAPTURE_DOM_STATE_JS, "returnByValue": True}),
+                timeout=1.5,
+            )
+            raw_val = (res.get("result") or {}).get("value")
+            if isinstance(raw_val, str):
+                parsed = json.loads(raw_val)
+                if isinstance(parsed, dict):
+                    return parsed
+        except Exception:
+            pass
+        return {}
+
+    def restore_dom_checkpoint(self, snapshot: dict[str, Any]) -> dict[str, Any]:
+        """Rewind Background Workspace DOM state (URL navigation or form values + scroll) deterministically."""
+        if self.dry_run or not self.browser_bin or self._closed or not snapshot:
+            return {"restored": False, "dry_run": self.dry_run}
+        snap_url = str(snapshot.get("url") or "")
+        try:
+            cur_r = self._run_coro(
+                self._cdp_call("Runtime.evaluate", {"expression": "location.href", "returnByValue": True}),
+                timeout=1.5,
+            )
+            cur_url = str((cur_r.get("result") or {}).get("value") or "")
+            if snap_url and cur_url and snap_url != cur_url:
+                self._run_coro(self._cdp_call("Page.navigate", {"url": snap_url}), timeout=4.0)
+                time.sleep(0.22)
+            js = build_cdp_restore_dom_js(snapshot)
+            res = self._run_coro(
+                self._cdp_call("Runtime.evaluate", {"expression": js, "returnByValue": True}),
+                timeout=2.0,
+            )
+            raw_val = (res.get("result") or {}).get("value")
+            info = json.loads(raw_val) if isinstance(raw_val, str) else {}
+            self.capture_pil(force_fresh=True)
+            return {"restored": True, "method": "cdp_dom_restore", **(info if isinstance(info, dict) else {})}
+        except Exception as exc:
+            return {"restored": False, "error": str(exc)}
+
+    def extract_clean_page_text(self, max_chars: int = 4000) -> dict[str, Any]:
+        """Extract clean full-page visible text, input fields, and Markdown tables via CDP without OCR errors."""
+        if self.dry_run or not self.browser_bin or self._closed:
+            return {"title": self.current_title, "url": self.current_url, "content": "", "length": 0}
+        try:
+            js = CDP_EXTRACT_CLEAN_PAGE_JS.replace("(4000)", f"({max(200, min(12000, int(max_chars)))})")
+            res = self._run_coro(
+                self._cdp_call("Runtime.evaluate", {"expression": js, "returnByValue": True}),
+                timeout=2.0,
+            )
+            raw_val = (res.get("result") or {}).get("value")
+            if isinstance(raw_val, str):
+                parsed = json.loads(raw_val)
+                if isinstance(parsed, dict):
+                    return parsed
+        except Exception:
+            pass
+        return {"title": self.current_title, "url": self.current_url, "content": "", "length": 0}
+
     def pop_out_to_foreground(self) -> tuple[bool, str]:
         """Materialize the current background workspace page into the user's real foreground browser."""
         url = self.current_url
@@ -1013,10 +1104,20 @@ class BackgroundWorkspace:
 
             async def _do_type() -> None:
                 if px is not None and py is not None:
-                    await self._cdp_call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": px, "y": py})
-                    await self._cdp_call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": px, "y": py, "button": "left", "clickCount": 1})
-                    await self._cdp_call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": px, "y": py, "button": "left", "clickCount": 1})
-                    await asyncio.sleep(0.05)
+                    # Only click (px, py) if that element is not already focused — prevents wiping Ctrl+A selection or scrambling textarea caret!
+                    r_same = await self._cdp_call(
+                        "Runtime.evaluate",
+                        {
+                            "expression": f"(() => {{ const hit = document.elementFromPoint({px}, {py}); return !!(hit && hit === document.activeElement); }})()",
+                            "returnByValue": True,
+                        },
+                    )
+                    already_focused = bool((r_same.get("result") or {}).get("value"))
+                    if not already_focused:
+                        await self._cdp_call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": px, "y": py})
+                        await self._cdp_call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": px, "y": py, "button": "left", "clickCount": 1})
+                        await self._cdp_call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": px, "y": py, "button": "left", "clickCount": 1})
+                        await asyncio.sleep(0.04)
                 if clear_first:
                     await self._cdp_call(
                         "Runtime.evaluate",
@@ -1034,10 +1135,21 @@ class BackgroundWorkspace:
                         if chunk:
                             await self._cdp_call("Input.insertText", {"text": chunk})
                         if idx_l < len(lines) - 1:
-                            await self._send_cdp_key_tap("enter")
+                            # `Input.insertText("\n")` reliably inserts a real line break inside <textarea> & contenteditable in Chromium CDP!
+                            await self._cdp_call("Input.insertText", {"text": "\n"})
+                    await self._cdp_call(
+                        "Runtime.evaluate",
+                        {
+                            "expression": (
+                                "(() => { const el = document.activeElement; "
+                                "if (el) el.dispatchEvent(new Event('input', {bubbles:true})); })()"
+                            )
+                        },
+                    )
                 if press_enter:
                     await asyncio.sleep(0.04)
-                    await self._send_cdp_key_tap("enter")
+                    await self._send_cdp_key_event("keyDown", "enter")
+                    await self._send_cdp_key_event("keyUp", "enter")
                     await asyncio.sleep(0.15)
                     await self._refresh_title_url_async()
 
@@ -1301,6 +1413,13 @@ class WorkspaceRoutedStreamer:
             return self.bg_workspace.capture_high_res(max_dim=max_dim, quality=quality)
         return self.fg_streamer.capture_high_res(max_dim=max_dim, quality=quality)
 
+    def capture_crop_zoom(
+        self, center_x: float, center_y: float, half_span: float = 180.0, quality: int = 92
+    ) -> tuple[bytes, float, float, float, float]:
+        if self._use_bg_fn():
+            return self.bg_workspace.capture_crop_zoom(center_x, center_y, half_span=half_span, quality=quality)
+        return self.fg_streamer.capture_crop_zoom(center_x, center_y, half_span=half_span, quality=quality)
+
 
 class WorkspaceRoutedActor:
     """Routes PC actions to isolated `BackgroundWorkspace` by default, or `DesktopActor` in Foreground/Teach/Imitate."""
@@ -1357,6 +1476,11 @@ class WorkspaceRoutedActor:
     @property
     def mapper(self) -> CoordinateMapper:
         return self.bg_workspace.mapper if self.effective_background_active else self.fg_actor.mapper
+
+    def query_interactive_controls(self) -> list[UIControlNode]:
+        if self.effective_background_active:
+            return self.bg_workspace.query_interactive_controls()
+        return self.fg_actor.query_interactive_controls()
 
     def human_active_remaining(self, quiet_sec: Optional[float] = None) -> float:
         """In Background Mode, physical desktop mouse movement NEVER blocks AI — only Pop-Up human interaction does!"""

@@ -12,9 +12,9 @@
 </p>
 
 <p>
-  <a href="https://github.com/IatomicreactorI/CoDive/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/version-0.3.0-0A84FF?style=flat-square" alt="Version 0.3.0" /></a>
+  <a href="https://github.com/IatomicreactorI/CoDive/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/version-0.4.0-0A84FF?style=flat-square" alt="Version 0.4.0" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" /></a>
-  <a href="https://github.com/IatomicreactorI/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/tests-72%20%2F%2072%20passed-30D158?style=flat-square" alt="72/72 Tests Passed" /></a>
+  <a href="https://github.com/IatomicreactorI/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/tests-80%20%2F%2080%20passed-30D158?style=flat-square" alt="80/80 Tests Passed" /></a>
   <img src="https://img.shields.io/badge/mouse%20conflict-0%20px%20(Background%20Sandbox)-5E5CE6?style=flat-square" alt="0px Mouse Conflict" />
   <img src="https://img.shields.io/badge/4--Layer%20RSI-7%20%E2%86%92%201%20skill%20call-BF5AF2?style=flat-square" alt="4-Layer RSI" />
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/license-MIT-F5F5F7?style=flat-square" alt="MIT License" /></a>
@@ -43,7 +43,10 @@ Most GUI agents still trap you in a **1990s batch loop**: *type a prompt → wai
 | **Cursor & Focus** | Hijacks your physical OS mouse & steals active focus | **`0 px` Mouse Conflict** — isolated `1280×800` Background Sandbox + Virtual AI Cursor (`F10` live Stage PiP) |
 | **Human Co-Control** | Touching your mouse breaks the agent or requires manual confirm dialogs | **`2.0 s` Auto-Yield Lease** + **`15 ms` Phantom Snap-Back** — grab the mouse anytime; CoDive auto-resumes when you let go |
 | **Voice & Interruption** | Turn-based; ignores mid-run corrections until old actions finish | **`< 5 ms` Audio Flush & `< 25 ms` Mid-Step Abort** — streaming `0.48 s` clause ASR + `abort / append / redirect` scheduler |
-| **Cross-Model Grounding** | Locked to one model's coordinate grid ("Harness Tax") | **Universal Coordinate Harness** — zero-config `auto` alignment for Qwen (`0..1000`), GPT/Terra/DeepSeek (`1080p px`), Claude (`720p`), Kimi (`0..1`), Gemini |
+| **Cross-Model Grounding** | Locked to one model's coordinate grid ("Harness Tax") | **Mixture-of-Grounding (`MoG`) + Universal Harness** — `~2 ms` 0-token CDP/Win32 Structural Snap + Uncertainty-Gated 1:1 Square `UI-Zoomer` |
+| **Privacy & Focus Scope** | Sends full multi-window screenshot (leaks private chats & blurs tiny text) | **Spotlight Region Lens (`F8` / `⌖ 框选`)** — draw a box anywhere: 100% physical privacy crop + 2.5× small-text clarity + in-box action clamp |
+| **Rollback & Risk Safety** | No undo on mistakes; blind goal-directedness clicks destructive buttons | **Action Time-Machine (`↶` / `/undo` / Voice Undo) + Local Semantic Risk Guard** — instant DOM/window rewind & model-independent Pay/Delete hold |
+| **Cross-App Text Reading** | Slow multi-scroll screenshot OCR with typos | **Ambient Selection & Clipboard Bridge (`grab_context`)** — `< 1 ms` lossless read of highlighted text, clipboard, or full webpage tables |
 | **Action Primitives** | Blindly clicks 12px window buttons for everything | **OS-Native + Visual Hybrid** — `~2 ms` mouse-free `window_control`, instant Unicode `paste_text`, `long_press`, `draw_path` |
 | **Learning Over Time** | Stateless — makes the same mistakes & slow 8-step clicks forever | **4-Layer RSI Engine** — self-calibrates model offset, tracks shifted UI via 2D `dHash`, and compiles trajectories into **1-call `run_skill` macros** |
 | **Device Boundary** | Desktop screen only | **`0.28 ms` `SDP/1.0` Binary Continuity** — simultaneous Desktop PC ↔ Wireless Android Phone control + Shared Clipboard Vault |
@@ -196,7 +199,7 @@ flowchart LR
 | **OS-Native Window Management (`window_control`)** | **`~2 ms`** (`0 px` mouse) | Direct Win32 `EnumWindows` / process matching (minimize/focus/snap without clicking titlebars) |
 | **`SDP/1.0` PC ↔ Android LAN Round-Trip** | **`0.22 – 0.35 ms`** | Raw binary WebSocket frames (`0x11` JPEG, `0x13` touch) with zero Base64 overhead |
 | **RSI 3-Epoch Workflow Compression** | **`7 → 1` calls (`0` misses)** | Causal trajectory pruning + `{slot}` extraction + `< 2 ms` 64-bit 2D `dHash` relocation |
-| **Automated Test & Security Suite** | **`72 / 72 Passed`** (`0` leaked keys) | Unit, PyQt6 UI, HTTP pool, async capture cancel, `SDP/1.0` Mesh, 4-Layer RSI, secret scan |
+| **Automated Test & Security Suite** | **`80 / 80 Passed`** (`0` leaked keys) | Unit, PyQt6 UI, MoG Snap, Region Lens, Time-Machine Undo, `SDP/1.0` Mesh, 4-Layer RSI, secret scan |
 
 <details>
 <summary><strong>⌨️ Keyboard Shortcuts, Slash Commands & Benchmark Suite</strong></summary>
@@ -205,6 +208,8 @@ flowchart LR
 
 | Control / Command | Action |
 | :--- | :--- |
+| **`F8` / `⌖ 框选` Pill** | Draw a **Spotlight Region Lens** box (masks private sidebars + zooms tiny text + clamps clicks inside box) |
+| **`↶` Button / `/undo` / *"撤回"*** | **Action Time-Machine** — instantly rewind the last step (restores DOM inputs/URL, window placement, or OS undo) |
 | **`F10` / `视窗` Pill** | Show or hide the non-focus-stealing **Background Stage PiP** window |
 | **`⋯` → `后台 / 前台` Pill** | Live-switch between **Background Sandbox** *(default)* and **Foreground Desktop** |
 | **`✦ 进化·N` Pill / `/skills`** | View learned RSI skills, policy genes, and calibrated affordances (or `/rsi on` / `/rsi off`) |

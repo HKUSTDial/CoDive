@@ -9,3 +9,5 @@ build/
 *.log
 assets/_build_audio/
 benchmarks/results/
+wechat_press_bundle/
+CoDive_微信公众号投稿包.zip

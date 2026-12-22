@@ -175,6 +175,7 @@ class SkydiveCommandBar(QWidget):
         self._recording_demo = False
         self._proactive_ready = False
         self._collab_waiting = False
+        self._region_active = False
         self._drawer_open = False
         self._hovered = False
         self._drag_offset: Optional[QPoint] = None
@@ -191,7 +192,7 @@ class SkydiveCommandBar(QWidget):
 
         self._w_compact = min(430, max(340, monitor_geo.width() - 80))
         self._w_focused = min(620, max(460, monitor_geo.width() - 60))
-        self._w_drawer = min(915 if on_toggle_mesh else 855, max(660, monitor_geo.width() - 40))
+        self._w_drawer = min(995 if on_toggle_mesh else 935, max(700, monitor_geo.width() - 40))
         self._bar_h = 60
 
         self._anchor_cx = monitor_geo.x() + monitor_geo.width() // 2
@@ -295,6 +296,13 @@ class SkydiveCommandBar(QWidget):
         self.rsi_btn.clicked.connect(self._click_rsi)
         d_lay.addWidget(self.rsi_btn)
 
+        self.region_btn = QPushButton("⌖ 框选")
+        self.region_btn.setToolTip("屏幕框选聚焦 (F8)：圈出局部区域指哪办哪，框外隐私自动隔离")
+        self.region_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.region_btn.setFixedHeight(24)
+        self.region_btn.clicked.connect(self._click_region)
+        d_lay.addWidget(self.region_btn)
+
         self.mesh_btn = QPushButton("多端")
         self.mesh_btn.setToolTip("打开设备协同面板 (Android ↔ PC)")
         self.mesh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -312,6 +320,14 @@ class SkydiveCommandBar(QWidget):
         self.tts_btn.setToolTip("切换语音播报")
         self.tts_btn.clicked.connect(self._click_tts)
         d_lay.addWidget(self.tts_btn)
+
+        self.undo_btn = QPushButton("↶")
+        self.undo_btn.setToolTip("时光回退：一键撤回上一步操作 (/undo)")
+        self.undo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.undo_btn.setFixedSize(24, 24)
+        self.undo_btn.setStyleSheet(self._circle_btn_css("rgba(255, 255, 255, 14)", "#AEAEB2"))
+        self.undo_btn.clicked.connect(self._click_undo)
+        d_lay.addWidget(self.undo_btn)
 
         self.pause_btn = QPushButton("⏸")
         self.pause_btn.setToolTip("暂停 / 恢复 (F9)")
@@ -351,6 +367,7 @@ class SkydiveCommandBar(QWidget):
         self._refresh_imitate_ui()
         self._refresh_bg_ui()
         self._refresh_rsi_ui()
+        self._refresh_region_ui()
         self._init_media_player()
 
         self._fg_timer = QTimer(self)
@@ -713,6 +730,34 @@ class SkydiveCommandBar(QWidget):
         if "affordances_count" in payload:
             self._rsi_affordances_count = int(payload["affordances_count"])
         self._refresh_rsi_ui()
+
+    def _refresh_region_ui(self) -> None:
+        if self._region_active:
+            self.region_btn.setText("● 框选")
+            self.region_btn.setStyleSheet(
+                self._pill_css("rgba(10, 132, 255, 45)", "#64D2FF", "rgba(100, 210, 255, 130)")
+            )
+        else:
+            self.region_btn.setText("⌖ 框选")
+            self.region_btn.setStyleSheet(
+                self._pill_css("rgba(255, 255, 255, 13)", "#AEAEB2", "rgba(255, 255, 255, 18)")
+            )
+
+    def _click_region(self) -> None:
+        self._restore_external_focus()
+        if self._region_active:
+            self._on_submit("/region clear")
+        else:
+            self._on_submit("/region pick")
+
+    def _click_undo(self) -> None:
+        self._restore_external_focus()
+        self.stop_speech()
+        self._on_submit("/undo")
+
+    def update_region_badge(self, active: bool) -> None:
+        self._region_active = bool(active)
+        self._refresh_region_ui()
 
     def show_voice_status(self, status_text: str, speaking_now: bool = False) -> None:
         self._refresh_mic_ui(listening_speech=speaking_now)
@@ -1259,6 +1304,8 @@ class SkydiveOverlay(QWidget):
         self._boxes: list[_HighlightBox] = []
         self._t0 = time.monotonic()
         self._bg_mode_active = True
+        self._active_region_norm: Optional[tuple[float, float, float, float]] = None
+        self._region_selector: Optional["_SkydiveRegionSelector"] = None
         self.command_bar: Optional[SkydiveCommandBar] = None
         self.mesh_panel: Optional["SkydiveMeshPanel"] = None
         self.bg_popup: Optional[SkydiveBackgroundPopup] = None
@@ -1290,6 +1337,11 @@ class SkydiveOverlay(QWidget):
         self.bg_popup = popup
 
     def close(self) -> bool:  # type: ignore[override]
+        if self._region_selector is not None:
+            try:
+                self._region_selector.close()
+            except RuntimeError:
+                pass
         if self.bg_popup is not None:
             try:
                 self.bg_popup.close()
@@ -1432,6 +1484,20 @@ class SkydiveOverlay(QWidget):
             self.command_bar.update_mesh_badge(int(p.get("count", 0)), bool(p.get("phone_online", False)))
         elif ev.kind == "rsi_badge" and self.command_bar is not None:
             self.command_bar.update_rsi_badge(p)
+        elif ev.kind == "region_badge":
+            if bool(p.get("active", False)):
+                self._active_region_norm = (
+                    float(p.get("x1", 0.0)),
+                    float(p.get("y1", 0.0)),
+                    float(p.get("x2", 1000.0)),
+                    float(p.get("y2", 1000.0)),
+                )
+            else:
+                self._active_region_norm = None
+            if self.command_bar is not None:
+                self.command_bar.update_region_badge(bool(p.get("active", False)))
+        elif ev.kind == "start_region_pick":
+            self._launch_region_selector()
         elif ev.kind == "bg_mode_changed":
             enabled = bool(p.get("enabled", True))
             self._bg_mode_active = enabled
@@ -1467,6 +1533,8 @@ class SkydiveOverlay(QWidget):
             self._draw_coach_card(painter, w)
         for box in self._boxes:
             self._draw_highlight_box(painter, box, now)
+        if self._active_region_norm is not None:
+            self._draw_region_lens_brackets(painter)
         for ptr in self._pointers:
             self._draw_pointer(painter, ptr, now)
         for rip in self._ripples:
@@ -1601,6 +1669,48 @@ class SkydiveOverlay(QWidget):
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
             fm.elidedText(text, Qt.TextElideMode.ElideRight, int(rect.width() - 28)),
         )
+
+    def _launch_region_selector(self) -> None:
+        if self._region_selector is not None:
+            try:
+                self._region_selector.close()
+            except RuntimeError:
+                pass
+
+        def _on_picked(nx1: float, ny1: float, nx2: float, ny2: float) -> None:
+            if self.command_bar is not None:
+                self.command_bar._on_submit(f"/region {nx1:.1f} {ny1:.1f} {nx2:.1f} {ny2:.1f}")
+                self.command_bar.activateWindow()
+                self.command_bar.input.setFocus()
+
+        self._region_selector = _SkydiveRegionSelector(
+            target_geo=self.geometry(),
+            on_picked=_on_picked,
+            exclude_from_capture=self._exclude_from_capture,
+        )
+        self._region_selector.show()
+        self._region_selector.activateWindow()
+
+    def _draw_region_lens_brackets(self, painter: QPainter) -> None:
+        if self._active_region_norm is None:
+            return
+        nx1, ny1, nx2, ny2 = self._active_region_norm
+        w, h = float(self.width()), float(self.height())
+        rx1, ry1 = (nx1 / 1000.0) * w, (ny1 / 1000.0) * h
+        rx2, ry2 = (nx2 / 1000.0) * w, (ny2 / 1000.0) * h
+        arm = min(18.0, max(8.0, min(rx2 - rx1, ry2 - ry1) * 0.18))
+        pen = QPen(QColor(100, 210, 255, 210), 2.2)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for cx, cy, dx, dy in (
+            (rx1, ry1, arm, arm),
+            (rx2, ry1, -arm, arm),
+            (rx1, ry2, arm, -arm),
+            (rx2, ry2, -arm, -arm),
+        ):
+            painter.drawLine(QPointF(cx, cy), QPointF(cx + dx, cy))
+            painter.drawLine(QPointF(cx, cy), QPointF(cx, cy + dy))
 
 
 class _QRWidget(QWidget):
@@ -2222,3 +2332,105 @@ class SkydiveMeshPanel(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
         self._drag_offset = None
+
+
+class _SkydiveRegionSelector(QWidget):
+    """Interactive dark-glass rubber-band screen region selector (`F8` / `⌖ 框选`)."""
+
+    def __init__(
+        self,
+        target_geo,
+        on_picked: Callable[[float, float, float, float], None],
+        exclude_from_capture: bool = True,
+    ) -> None:
+        super().__init__(None)
+        self._on_picked = on_picked
+        self._exclude_from_capture = exclude_from_capture
+        self._origin: Optional[QPointF] = None
+        self._current: Optional[QPointF] = None
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.setGeometry(target_geo)
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        if sys.platform == "win32" and self._exclude_from_capture:
+            try:
+                ctypes.windll.user32.SetWindowDisplayAffinity(int(self.winId()), 0x00000011)
+            except Exception:
+                pass
+
+    def keyPressEvent(self, event) -> None:  # type: ignore[override]
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+            return
+        super().keyPressEvent(event)
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.RightButton:
+            self.close()
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._origin = event.position()
+            self._current = event.position()
+            self.update()
+
+    def mouseMoveEvent(self, event) -> None:  # type: ignore[override]
+        if self._origin is not None:
+            self._current = event.position()
+            self.update()
+
+    def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton and self._origin is not None and self._current is not None:
+            w = max(1.0, float(self.width()))
+            h = max(1.0, float(self.height()))
+            x1, x2 = sorted((self._origin.x(), self._current.x()))
+            y1, y2 = sorted((self._origin.y(), self._current.y()))
+            self._origin = None
+            self._current = None
+            self.close()
+            if (x2 - x1) >= 24.0 and (y2 - y1) >= 24.0:
+                self._on_picked(
+                    max(0.0, min(1000.0, (x1 / w) * 1000.0)),
+                    max(0.0, min(1000.0, (y1 / h) * 1000.0)),
+                    max(0.0, min(1000.0, (x2 / w) * 1000.0)),
+                    max(0.0, min(1000.0, (y2 / h) * 1000.0)),
+                )
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = float(self.width()), float(self.height())
+
+        full_path = QPainterPath()
+        full_path.addRect(QRectF(0, 0, w, h))
+        sel_rect: Optional[QRectF] = None
+        if self._origin is not None and self._current is not None:
+            x1, x2 = sorted((self._origin.x(), self._current.x()))
+            y1, y2 = sorted((self._origin.y(), self._current.y()))
+            sel_rect = QRectF(x1, y1, max(2.0, x2 - x1), max(2.0, y2 - y1))
+            hole = QPainterPath()
+            hole.addRoundedRect(sel_rect, 8.0, 8.0)
+            full_path = full_path.subtracted(hole)
+
+        p.fillPath(full_path, QColor(8, 10, 16, 128))
+        if sel_rect is not None:
+            p.setPen(QPen(QColor(100, 210, 255, 240), 2.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(sel_rect, 8.0, 8.0)
+
+        banner = "⌖ 拖拽框选专注区域（框外隐私自动屏蔽 · 右键或 Esc 取消）"
+        p.setFont(QFont("Microsoft YaHei UI", 10, QFont.Weight.DemiBold))
+        tw = p.fontMetrics().horizontalAdvance(banner) + 36
+        brect = QRectF((w - tw) / 2.0, 24.0, tw, 34.0)
+        p.setPen(QPen(QColor(100, 210, 255, 110), 1.0))
+        p.setBrush(QColor(18, 19, 26, 238))
+        p.drawRoundedRect(brect, 17.0, 17.0)
+        p.setPen(QColor(245, 245, 247))
+        p.drawText(brect, Qt.AlignmentFlag.AlignCenter, banner)
+        p.end()

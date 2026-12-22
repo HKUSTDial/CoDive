@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "codive"
-version = "0.3.0"
-description = "CoDive — A Full-Duplex Computer & Mobile Agent That Works With You (Zero-Conflict Background Sandbox, Live Visual Coach, 2s Mouse Auto-Yield, SDP/1.0 Continuity & 4-Layer RSI)."
+version = "0.4.0"
+description = "CoDive — A Full-Duplex Computer & Mobile Agent That Works With You (Background Sandbox, MoG Zero-Latency Grounding, F8 Region Lens, Time-Machine Undo, Live Coach, SDP/1.0 Continuity & 4-Layer RSI)."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

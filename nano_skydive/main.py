@@ -54,7 +54,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--text-only", action="store_true", help="Mute AI voice output and disable mic audio.")
     p.add_argument("--no-overlay", action="store_true", help="Run headless without desktop HUD or floating bar.")
     p.add_argument("--capture-overlay", action="store_true", help="Make HUD & floating bar visible to OBS / screen recorders.")
-    p.add_argument("--grounder", choices=["none", "crop_zoom", "openai_compat", "gemini"], help="Optional System-2 high-res grounder.")
+    p.add_argument("--grounder", choices=["auto", "none", "crop_zoom", "openai_compat", "gemini"], help="System-2 high-res grounder (default: auto = MoG Structural Snap + UI-Zoomer).")
+    p.add_argument("--no-mog", action="store_true", help="Disable zero-latency Mixture-of-Grounding (CDP DOM / Win32 structural control snap).")
+    p.add_argument(
+        "--region",
+        nargs=4,
+        type=float,
+        metavar=("X1", "Y1", "X2", "Y2"),
+        help="Scope vision & clicks to normalized [0..1000] Spotlight region (privacy shield + high-res zoom).",
+    )
     p.add_argument("--grounder-strict", action="store_true", help="Abort click instead of falling back if grounder fails.")
     p.add_argument("--grounder-url", help="Base URL for openai_compat grounder (e.g. Ollama / vLLM / UI-TARS).")
     p.add_argument("--grounder-model", help="Model name for System-2 visual grounder.")
@@ -123,6 +131,8 @@ def load_config(argv: Optional[list[str]] = None) -> tuple[Config, argparse.Name
         cfg.overlay_enabled = False
     if args.grounder:
         cfg.grounder = args.grounder
+    if getattr(args, "no_mog", False):
+        cfg.mog_enabled = False
     if args.grounder_strict:
         cfg.grounder_strict = True
     if args.grounder_url:
@@ -239,6 +249,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     guard.on_collab_continue = lambda: ui_cmd_queue.put("/continue")
     guard.on_toggle_popup = lambda: emit_overlay(OverlayEvent("toggle_bg_popup", {}))
+    guard.on_toggle_region = lambda: ui_cmd_queue.put("/region")
     guard.start_listeners()
 
     fg_actor = DesktopActor(
@@ -327,6 +338,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             ),
             rsi_engine=rsi_engine,
             model_name=active_model_name,
+            mog_enabled=cfg.mog_enabled,
         )
     else:
         dispatcher = ToolDispatcher(
@@ -340,6 +352,13 @@ def main(argv: Optional[list[str]] = None) -> int:
             ),
             rsi_engine=rsi_engine,
             model_name=active_model_name,
+            mog_enabled=cfg.mog_enabled,
+        )
+    if getattr(args, "region", None):
+        rx1, ry1, rx2, ry2 = args.region
+        rb = dispatcher.region_lens.set_region(rx1, ry1, rx2, ry2, label="CLI")
+        emit_overlay(
+            OverlayEvent("region_badge", {"active": True, "x1": rb.x1, "y1": rb.y1, "x2": rb.x2, "y2": rb.y2})
         )
 
     if cfg.evolve_rounds > 0:

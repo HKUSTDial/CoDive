@@ -23,6 +23,15 @@ from google.genai import types
 from .actor import DesktopActor, SafetyGuard
 from .audio import AudioDuplex, synthesize_tts_mp3
 from .coords import CoordinateHarness, infer_coord_profile
+from .frontier import (
+    ActionTimeMachine,
+    ContextBridge,
+    RegionLens,
+    SemanticRiskGuard,
+    StructuralGrounder,
+    detect_ambient_context_intent,
+    is_undo_utterance,
+)
 from .grounder import VisualGrounder
 from .imitate import DemoStep, LearnerStepWatcher, TrajectoryRecorder, build_imitation_prompt
 from .protocol import (
@@ -90,7 +99,7 @@ class ActionStreamParser:
 
 
 class ToolDispatcher:
-    """Bridges tool/streamed actions -> Multi-Model CoordinateHarness -> RSI L1/L2 -> System-2 Grounder -> Actor."""
+    """Bridges tool/streamed actions -> CoordinateHarness -> RegionLens -> RSI -> MoG + UI-Zoomer -> TimeMachine -> Actor."""
 
     def __init__(
         self,
@@ -100,12 +109,19 @@ class ToolDispatcher:
         coord_profile: str = "norm_1000",
         rsi_engine: Optional[RSIEngine] = None,
         model_name: str = "default",
+        mog_enabled: bool = True,
+        region_lens: Optional[RegionLens] = None,
+        time_machine: Optional[ActionTimeMachine] = None,
     ) -> None:
         self.actor, self.grounder, self.emit_overlay = actor, grounder, emit_overlay
         self.coord_harness = CoordinateHarness(profile=coord_profile)
         self.rsi_engine = rsi_engine
         self.model_name = model_name
+        self.mog_enabled = bool(mog_enabled)
+        self.region_lens = region_lens if region_lens is not None else RegionLens()
+        self.time_machine = time_machine if time_machine is not None else ActionTimeMachine()
         self._latest_frame_jpeg: Optional[bytes] = None
+        self._last_action_missed: bool = False
 
     def _grab_fresh_jpeg(self) -> Optional[bytes]:
         try:
@@ -132,6 +148,26 @@ class ToolDispatcher:
 
         def should_abort() -> bool:
             return self.actor.guard.should_abort(act_epoch)[0]
+
+        if name == "grab_context":
+            rargs_ctx = dict(raw_args or {})
+            return await asyncio.to_thread(
+                ContextBridge.grab,
+                self.actor,
+                str(rargs_ctx.get("source") or "auto"),
+                int(rargs_ctx.get("max_chars") or 4000),
+            )
+
+        if name == "undo_last_action":
+            rargs_undo = dict(raw_args or {})
+            steps_n = int(rargs_undo.get("steps") or 1)
+            ures = await asyncio.to_thread(self.time_machine.rewind_last, self.actor, steps_n)
+            if ures.get("status") == "ok":
+                joined_s = ", ".join(ures.get("rewound_steps") or [])
+                self.emit_overlay(OverlayEvent("toast", {"text": f"↶ 已时光回退: {joined_s[:36]}", "duration": 3.0}))
+            else:
+                self.emit_overlay(OverlayEvent("toast", {"text": str(ures.get("reason", "无可撤回步骤"))}))
+            return ures
 
         # Layer-2 RSI Fast-Skill execution (`run_skill` or dynamic `skill_*` schema)
         if (
@@ -160,6 +196,11 @@ class ToolDispatcher:
             if (_from_skill or _already_norm1000)
             else self.coord_harness.normalize_tool_args(name, dict(raw_args or {}), device="pc")
         )
+        # Spotlight Region Lens: remap region-local [0..1000] coords into global screen [0..1000] clamped inside box
+        bg_now = bool(getattr(self.actor, "effective_background_active", False))
+        if not _from_skill and not _already_norm1000 and not bg_now and self.region_lens.active:
+            args = self.region_lens.remap_tool_args_to_global(name, args)
+
         rsi_meta: dict[str, Any] = {}
         rsi_locked_anchor = False
         if not _from_skill and self.rsi_engine is not None and self.rsi_engine.enabled:
@@ -173,17 +214,77 @@ class ToolDispatcher:
             )
             rsi_locked_anchor = rsi_meta.get("rsi_calibration") in ("affordance_visual_dhash", "affordance_anchor")
 
+        # Stage-1 Mixture-of-Grounding (MoG): ~2ms zero-token Structural Control Snap + Uncertainty Gate
+        mog_meta: dict[str, Any] = {}
+        mog_locked = False
+        mog_needs_zoom = True
+        mog_half_span = 180.0
+        matched_ctl_label = ""
+        if (
+            not _from_skill
+            and not rsi_locked_anchor
+            and self.mog_enabled
+            and name in ("click", "long_press", "type_text", "paste_text")
+            and args.get("x") is not None
+            and args.get("y") is not None
+        ):
+            q_fn = getattr(self.actor, "query_interactive_controls", None)
+            controls_raw = await asyncio.to_thread(q_fn) if callable(q_fn) else None
+            if isinstance(controls_raw, list) and controls_raw:
+                mog_res = StructuralGrounder.resolve(
+                    tool_name=name,
+                    raw_x=float(args["x"]),
+                    raw_y=float(args["y"]),
+                    target=str(args.get("target") or ""),
+                    controls=controls_raw,
+                    previous_missed=self._last_action_missed,
+                )
+                matched_ctl_label = mog_res.matched_label
+                mog_needs_zoom = mog_res.needs_vlm_zoom
+                mog_half_span = mog_res.recommended_half_span
+                if mog_res.status == "structural_snap":
+                    args["x"], args["y"] = mog_res.x, mog_res.y
+                    mog_locked = True
+                    mog_meta["mog"] = "structural_snap"
+                    if matched_ctl_label:
+                        mog_meta["matched_control"] = matched_ctl_label[:48]
+                elif mog_res.status == "structural_verified":
+                    mog_locked = True
+                    mog_meta["mog"] = "structural_verified"
+                    if matched_ctl_label:
+                        mog_meta["matched_control"] = matched_ctl_label[:48]
+            elif self.grounder.mode == "auto":
+                # In auto mode without DOM controls, trigger VLM zoom only on previous miss or fine-icon target
+                mog_res = StructuralGrounder.resolve(
+                    tool_name=name,
+                    raw_x=float(args["x"]),
+                    raw_y=float(args["y"]),
+                    target=str(args.get("target") or ""),
+                    controls=[],
+                    previous_missed=self._last_action_missed,
+                )
+                mog_needs_zoom = mog_res.needs_vlm_zoom
+                mog_half_span = mog_res.recommended_half_span
+
+        # Stage-2 VisualGrounder (explicit modes always run; `auto` runs ONLY when MoG flags uncertainty!)
+        run_vlm_grounder = self.grounder.enabled and (
+            self.grounder.mode != "auto" or (not mog_locked and mog_needs_zoom)
+        )
         grounding_meta: dict[str, Any] = {}
         if (
             not rsi_locked_anchor
-            and self.grounder.enabled
+            and run_vlm_grounder
             and name in ("click", "long_press", "type_text")
             and args.get("target")
             and args.get("x") is not None
             and args.get("y") is not None
         ):
             gres = await self.grounder.refine(
-                str(args["target"]), float(args["x"]), float(args["y"]), should_abort=should_abort
+                str(args["target"]),
+                float(args["x"]),
+                float(args["y"]),
+                should_abort=should_abort,
+                half_span=mog_half_span if self.grounder.mode == "auto" else 180.0,
             )
             if should_abort():
                 return {"status": "interrupted", "reason": "Interrupted during grounding"}
@@ -197,7 +298,7 @@ class ToolDispatcher:
             elif gres.status == "failed":
                 self.emit_overlay(OverlayEvent("toast", {"text": f"Grounder failed: {gres.reason}"}))
                 return {"status": "grounding_failed", "grounding": "failed", "reason": gres.reason}
-        elif self.grounder.enabled and name == "drag":
+        elif run_vlm_grounder and name == "drag":
             x1 = args.get("x1", args.get("from_x", args.get("start_x")))
             y1 = args.get("y1", args.get("from_y", args.get("start_y")))
             x2 = args.get("x2", args.get("to_x", args.get("end_x")))
@@ -217,10 +318,26 @@ class ToolDispatcher:
                     args["x2"], args["y2"] = g2.x, g2.y
                     grounding_meta["grounding"] = "grounded"
 
+        # Independent Semantic Risk Guardrail on matched DOM/Win32 control label
+        if matched_ctl_label and not args.get("sensitive"):
+            risk = SemanticRiskGuard.assess(name, args, matched_control_label=matched_ctl_label)
+            if risk.is_high_risk:
+                args["sensitive"] = True
+                mog_meta["risk_intercepted"] = risk.category
+
+        # Capture pre-action Time-Machine state checkpoint before executing mutation
+        if not _from_skill:
+            await asyncio.to_thread(
+                self.time_machine.capture_before_action, name, args, self.actor, self._latest_frame_jpeg
+            )
+
         res = await asyncio.to_thread(self.actor.execute, name, args, act_epoch)
-        res["norm_args"] = dict(args)
-        res.update(grounding_meta)
-        res.update(rsi_meta)
+        if isinstance(res, dict):
+            self._last_action_missed = res.get("verified_change") is False
+            res["norm_args"] = dict(args)
+            res.update(mog_meta)
+            res.update(grounding_meta)
+            res.update(rsi_meta)
         return res
 
 
@@ -411,9 +528,65 @@ def _handle_runtime_command(
     emit_overlay: Callable[[OverlayEvent], None],
     mesh_hub: Optional[Any] = None,
     rsi_engine: Optional[RSIEngine] = None,
+    region_lens: Optional[RegionLens] = None,
+    time_machine: Optional[ActionTimeMachine] = None,
 ) -> bool:
-    """Handle live slash commands (/mode act|teach|collab|auto, /rsi, /skills, /pause, /resume) without restarting."""
+    """Handle live slash commands (/mode, /rsi, /region, /undo, /pause, /resume) without restarting."""
     low = text.strip().lower()
+    if low == "/region" or low == "/region pick":
+        if region_lens is not None and region_lens.active:
+            region_lens.clear()
+            emit_overlay(OverlayEvent("region_badge", {"active": False}))
+            emit_overlay(OverlayEvent("toast", {"text": "⌖ 已解除框选聚焦，恢复全屏视野"}))
+        else:
+            emit_overlay(OverlayEvent("start_region_pick", {}))
+        return True
+    if low in ("/region clear", "/region off", "/unfocus"):
+        if region_lens is not None:
+            region_lens.clear()
+            emit_overlay(OverlayEvent("region_badge", {"active": False}))
+            emit_overlay(OverlayEvent("toast", {"text": "⌖ 已解除框选聚焦，恢复全屏视野"}))
+        return True
+    if low.startswith("/region "):
+        parts = text.strip().split()
+        if region_lens is not None and len(parts) >= 5:
+            try:
+                rb = region_lens.set_region(
+                    float(parts[1]),
+                    float(parts[2]),
+                    float(parts[3]),
+                    float(parts[4]),
+                    label=" ".join(parts[5:]),
+                )
+                # Spotlight region operates on foreground desktop region unless user stays in bg
+                if hasattr(actor, "set_background_mode") and getattr(actor, "background_mode", False):
+                    actor.set_background_mode(False, source="region")
+                emit_overlay(
+                    OverlayEvent(
+                        "region_badge",
+                        {"active": True, "x1": rb.x1, "y1": rb.y1, "x2": rb.x2, "y2": rb.y2, "label": rb.label},
+                    )
+                )
+                emit_overlay(
+                    OverlayEvent(
+                        "toast",
+                        {"text": f"⌖ 已锁定框选区域 ({rb.x1:.0f},{rb.y1:.0f})–({rb.x2:.0f},{rb.y2:.0f}) · 框外隐私已隔离", "duration": 3.5},
+                    )
+                )
+                return True
+            except ValueError:
+                pass
+    if is_undo_utterance(low) and time_machine is not None:
+        guard.interrupt("Time-Machine undo requested")
+        parts_u = low.split()
+        steps_u = int(parts_u[1]) if (len(parts_u) >= 2 and parts_u[1].isdigit()) else 1
+        ures = time_machine.rewind_last(actor, steps=steps_u)
+        if ures.get("status") == "ok":
+            joined_s = ", ".join(ures.get("rewound_steps") or [])
+            emit_overlay(OverlayEvent("toast", {"text": f"↶ 已撤回: {joined_s[:38]}", "duration": 3.2}))
+        else:
+            emit_overlay(OverlayEvent("toast", {"text": str(ures.get("reason", "当前没有可撤回的操作"))}))
+        return True
     if low in ("/rsi", "/skills"):
         if rsi_engine is not None:
             st = rsi_engine.stats_summary()
@@ -1025,7 +1198,11 @@ class OpenAICompatBrain:
                     self.emit_overlay,
                     mesh_hub=self.mesh_hub,
                     rsi_engine=self.rsi_engine,
+                    region_lens=getattr(self.dispatcher, "region_lens", None),
+                    time_machine=getattr(self.dispatcher, "time_machine", None),
                 ):
+                    if is_undo_utterance(task_str):
+                        await self._cancel_and_await(active_task)
                     if task_str.strip().lower().startswith("/mode ") and self.dispatcher.actor.collab_mode != CollabMode.COLLAB:
                         self._collab_session_active = False
                         self.emit_overlay(OverlayEvent("collab_resumed", {}))
@@ -1227,8 +1404,21 @@ class OpenAICompatBrain:
         is_teach_mode = effective_mode == CollabMode.TEACH
         is_collab_mode = effective_mode == CollabMode.COLLAB
         self._collab_session_active = is_collab_mode
+        # Ambient Selection / Clipboard Bridge: zero-turn lossless data attachment when user says "选中的..." or "剪贴板..."
+        ambient_src = detect_ambient_context_intent(raw_goal or task)
+        if ambient_src is not None:
+            grabbed = await asyncio.to_thread(ContextBridge.grab, self.dispatcher.actor, ambient_src, 5000)
+            g_txt = str(grabbed.get("content") or "").strip()
+            if g_txt:
+                task = (
+                    f"{task}\n\n[LIVE CAPTURED USER {ambient_src.upper()} CONTENT ({len(g_txt)} chars, lossless — no OCR needed)]:\n"
+                    f"```\n{g_txt}\n```"
+                )
+
         has_phone_init = bool(self.mesh_hub is not None and self.mesh_hub.has_device("phone"))
         bg_active_init = bool(getattr(self.dispatcher.actor, "effective_background_active", False))
+        r_lens = getattr(self.dispatcher, "region_lens", None)
+        reg_hint_init = r_lens.prompt_hint() if (r_lens is not None and r_lens.active and not bg_active_init) else ""
         messages: list[dict[str, Any]] = [
             {
                 "role": "system",
@@ -1237,6 +1427,7 @@ class OpenAICompatBrain:
                     streaming_protocol=use_stream_act,
                     multi_device=has_phone_init,
                     background_mode=bg_active_init,
+                    region_hint=reg_hint_init,
                 ),
             }
         ]
@@ -1335,6 +1526,8 @@ class OpenAICompatBrain:
                                 if c.get("type") != "image_url" and not str(c.get("text", "")).startswith("[LIVE SCREEN ")
                             ]
                     frame = await (self.perception.grab_fresh(0.18) if step == 0 else asyncio.to_thread(self.streamer.capture_stream_frame, True))
+                    if frame is not None and r_lens is not None and r_lens.active and not bg_active_now:
+                        frame = await asyncio.to_thread(r_lens.crop_frame, frame, self.config.max_frame_dim)
                     c_harness = getattr(self.dispatcher, "coord_harness", None)
                     if frame is not None and c_harness is not None:
                         c_harness.update_sent_image_size("pc", frame.width, frame.height)
@@ -1365,6 +1558,7 @@ class OpenAICompatBrain:
                         background_mode=bg_active_now,
                         coord_hint=c_harness.prompt_hint(has_phone=has_phone) if c_harness is not None else "",
                         rsi_hint=rsi_addendum,
+                        region_hint=r_lens.prompt_hint() if (r_lens is not None and r_lens.active and not bg_active_now) else "",
                     )
 
                     stagnation_note = ""

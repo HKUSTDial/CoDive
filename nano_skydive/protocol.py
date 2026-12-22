@@ -60,7 +60,10 @@ class Config:
         default_factory=lambda: _env("CODIVE_OPENAI_MODEL", "NANO_SKYDIVE_OPENAI_MODEL", "gpt-realtime")
     )
     openai_voice: str = field(default_factory=lambda: _env("CODIVE_OPENAI_VOICE", "NANO_SKYDIVE_OPENAI_VOICE", "marin"))
-    grounder: str = field(default_factory=lambda: _env("CODIVE_GROUNDER", "NANO_SKYDIVE_GROUNDER", "none"))
+    grounder: str = field(default_factory=lambda: _env("CODIVE_GROUNDER", "NANO_SKYDIVE_GROUNDER", "auto"))
+    mog_enabled: bool = field(
+        default_factory=lambda: _env("CODIVE_MOG", "NANO_SKYDIVE_MOG", "true").lower() not in ("0", "false", "no")
+    )
     grounder_strict: bool = False
     grounder_base_url: str = field(
         default_factory=lambda: _env("CODIVE_GROUNDER_BASE_URL", "NANO_SKYDIVE_GROUNDER_BASE_URL", "https://api.openai.com/v1")
@@ -165,6 +168,8 @@ FOUR+1 COLLABORATION MODES:
 RELIABILITY & PRECISION RULES:
 - KEYBOARD & OS WINDOW-CONTROL FIRST: For minimizing, maximizing, restoring, focusing, snapping, or closing windows (e.g. "最小化微信", "最大化浏览器", "把记事本贴左半屏"), ALWAYS use `window_control` (e.g. `{"tool":"window_control","action":"minimize","title":"微信"}`) or keyboard shortcuts (`hotkey`) instead of visually guessing tiny 12px titlebar buttons!
 - For pasting multi-line text, code, or paragraphs rapidly, prefer `paste_text` (or `type_text`). Use `mouse_move` when hovering over menus or video timelines without clicking.
+- Lossless text reading (`grab_context`): When the user refers to highlighted/selected text, clipboard content, or reading long articles/tables in the background webpage, call `grab_context` (`source="selection"|"clipboard"|"page"|"auto"`) instead of squinting at tiny pixels across multiple scrolls.
+- Instant mistake rollback (`undo_last_action`): If an edit/click went to the wrong field or the user asks to undo/revert the last step, call `undo_last_action`.
 - For opening websites or searching the web (e.g. "open browser and search X"), prefer `open_url` directly (e.g. `https://www.bing.com/search?q=...` or target URL) instead of guessing tiny taskbar icons.
 - For opening desktop apps (PowerPoint, Paint `mspaint`, Chrome, Edge, Notepad, Calculator, Explorer, VS Code), prefer `launch_app`.
 - Inside an open browser, `hotkey` `["ctrl", "l"]` followed by `type_text` (`press_enter=true`) focuses the address/search bar reliably.
@@ -197,6 +202,8 @@ TOOL PARAMETER CHEAT-SHEET:
 - hotkey: {"tool":"hotkey","keys":["ctrl","s"]} | hold_key: {"tool":"hold_key","keys":["d"],"duration_ms":500}
 - scroll: {"tool":"scroll","x":500,"y":600,"dy":-6} | wait: {"tool":"wait","ms":600}
 - open_url: {"tool":"open_url","url":"https://..."} | launch_app: {"tool":"launch_app","app":"mspaint"}
+- grab_context: {"tool":"grab_context","source":"auto"|"selection"|"clipboard"|"page","max_chars":4000} (losslessly read selected text, clipboard, or full webpage text/tables)
+- undo_last_action: {"tool":"undo_last_action","steps":1} (rewind the previous mutating action checkpoint)
 - run_skill: {"tool":"run_skill","skill_id":"skill_...","params":{"query":"..."}} (execute a learned multi-step RSI macro in 1 call!)
 - Guidance: highlight_box(x1,y1,x2,y2,label), point_at(x,y,label), checkpoint_user(x,y,label), clear_annotations()
 
@@ -235,6 +242,7 @@ def build_system_prompt(
     background_mode: bool = False,
     coord_hint: str = "",
     rsi_hint: str = "",
+    region_hint: str = "",
 ) -> str:
     mode_hint = {
         CollabMode.AUTO: "ACTIVE MODE: AUTO (choose Act, Teach, or Work-with-me naturally based on user intent).",
@@ -258,6 +266,8 @@ def build_system_prompt(
     base = f"{SYSTEM_PROMPT}\n{mode_hint}"
     if coord_hint:
         base = f"{base}\n\n{coord_hint}"
+    if region_hint:
+        base = f"{base}\n\n{region_hint}"
     if background_mode and mode not in (CollabMode.TEACH, CollabMode.IMITATE):
         base = f"{base}\n{BACKGROUND_SANDBOX_ADDENDUM}"
     if multi_device:
@@ -391,4 +401,15 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "skill_id": {"type": "string", "description": "Identifier of the learned RSI skill."},
         "params": {"type": "object", "description": "Optional slot parameters (e.g. {'query': '...'})."},
     }, ["skill_id"]),
+    _tool("grab_context", "Losslessly grab text from foreground highlighted selection, OS clipboard, or full Background webpage DOM/tables without OCR errors.", {
+        "source": {
+            "type": "string",
+            "enum": ["auto", "selection", "clipboard", "page"],
+            "description": "'selection' (highlighted text), 'clipboard' (copied text), 'page' (clean webpage text & tables), or 'auto'.",
+        },
+        "max_chars": {"type": "integer", "description": "Maximum characters to return (default 4000)."},
+    }),
+    _tool("undo_last_action", "Time-Machine Rewind: Revert the last mutating action(s) (restoring previous DOM input values/URL, window placement, or OS undo).", {
+        "steps": {"type": "integer", "description": "Number of recent actions to rewind (1..5, default 1)."},
+    }),
 ]

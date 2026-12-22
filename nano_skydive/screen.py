@@ -228,25 +228,39 @@ class ScreenStreamer:
     def capture_crop_zoom(
         self, center_x: float, center_y: float, half_span: float = 180.0, quality: int = 92
     ) -> tuple[bytes, float, float, float, float]:
-        """Grab a native-res zoomed ROI patch around normalized (center_x, center_y) for small-icon precision."""
+        """Grab a strict 1:1 pixel-square native-res zoomed ROI patch around normalized (center_x, center_y)."""
         img, _ = self._grab_pil()
-        w, h = img.size
-        span = max(80.0, min(500.0, half_span * 2.0))
-        cx = max(0.0, min(NORM_SCALE, float(center_x)))
-        cy = max(0.0, min(NORM_SCALE, float(center_y)))
+        return crop_square_zoom_pil(img, center_x, center_y, half_span=half_span, quality=quality)
 
-        x0 = max(0.0, min(NORM_SCALE - span, cx - span / 2.0))
-        y0 = max(0.0, min(NORM_SCALE - span, cy - span / 2.0))
-        x1 = min(NORM_SCALE, x0 + span)
-        y1 = min(NORM_SCALE, y0 + span)
 
-        px0, py0 = round((x0 / NORM_SCALE) * w), round((y0 / NORM_SCALE) * h)
-        px1, py1 = max(px0 + 16, round((x1 / NORM_SCALE) * w)), max(py0 + 16, round((y1 / NORM_SCALE) * h))
-        patch = img.crop((px0, py0, px1, py1))
-        if patch.width < 640:
-            up = 640.0 / float(max(1, patch.width))
-            patch = patch.resize((round(patch.width * up), round(patch.height * up)), Image.Resampling.LANCZOS)
+def crop_square_zoom_pil(
+    img: Image.Image, center_x: float, center_y: float, half_span: float = 180.0, quality: int = 92
+) -> tuple[bytes, float, float, float, float]:
+    """Extract an aspect-distortion-free 1:1 square pixel crop (2026 UI-Zoomer geometry) and its [0..1000] bounds."""
+    w, h = max(16, img.width), max(16, img.height)
+    span = max(80.0, min(560.0, float(half_span) * 2.0))
+    cx = max(0.0, min(NORM_SCALE, float(center_x)))
+    cy = max(0.0, min(NORM_SCALE, float(center_y)))
 
-        buf = io.BytesIO()
-        patch.save(buf, format="JPEG", quality=quality)
-        return buf.getvalue(), x0, y0, x1, y1
+    side_px = max(24, min(w, h, round(min(w, h) * (span / NORM_SCALE))))
+    cpx = round((cx / NORM_SCALE) * w)
+    cpy = round((cy / NORM_SCALE) * h)
+
+    px0 = max(0, min(w - side_px, cpx - side_px // 2))
+    py0 = max(0, min(h - side_px, cpy - side_px // 2))
+    px1 = min(w, px0 + side_px)
+    py1 = min(h, py0 + side_px)
+
+    x0 = round((px0 / float(w)) * NORM_SCALE, 2)
+    y0 = round((py0 / float(h)) * NORM_SCALE, 2)
+    x1 = round((px1 / float(w)) * NORM_SCALE, 2)
+    y1 = round((py1 / float(h)) * NORM_SCALE, 2)
+
+    patch = img.crop((px0, py0, px1, py1))
+    if patch.width < 640:
+        up = 640.0 / float(max(1, patch.width))
+        patch = patch.resize((round(patch.width * up), round(patch.height * up)), Image.Resampling.LANCZOS)
+
+    buf = io.BytesIO()
+    patch.save(buf, format="JPEG", quality=quality)
+    return buf.getvalue(), x0, y0, x1, y1

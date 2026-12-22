@@ -134,6 +134,7 @@ class SafetyGuard:
         self.gentle_yield_on_move: bool = True
         self.on_collab_continue: Optional[Callable[[], None]] = None
         self.on_toggle_popup: Optional[Callable[[], None]] = None
+        self.on_toggle_region: Optional[Callable[[], None]] = None
         self._last_raw_pos: Optional[tuple[float, float]] = None
         self._last_human_move_ts: float = 0.0
         self._last_human_click_ts: float = 0.0
@@ -435,8 +436,11 @@ class SafetyGuard:
                 self.resume("Resumed via F9")
             elif self.state != AgentState.STOPPED:
                 self.pause("Paused via F9 (press F9 to resume)")
-        elif key == getattr(keyboard.Key, "f8", None) and self.on_collab_continue is not None:
-            self.on_collab_continue()
+        elif key == getattr(keyboard.Key, "f8", None):
+            if self.on_toggle_region is not None:
+                self.on_toggle_region()
+            elif self.on_collab_continue is not None:
+                self.on_collab_continue()
         elif key == getattr(keyboard.Key, "f10", None) and self.on_toggle_popup is not None:
             self.on_toggle_popup()
 
@@ -477,6 +481,14 @@ class DesktopActor:
     @collab_mode.setter
     def collab_mode(self, mode: CollabMode) -> None:
         self._collab_mode = mode
+
+    def query_interactive_controls(self) -> list[Any]:
+        """Extract foreground Win32 interactive child controls when operating live on physical Windows desktop."""
+        if self.dry_run:
+            return []
+        from .frontier import query_win32_foreground_controls
+
+        return query_win32_foreground_controls(self.mapper.monitor)
 
     def execute(self, name: str, args: dict[str, Any], epoch: Optional[int] = None) -> dict[str, Any]:
         act_epoch = self.guard.current_epoch if epoch is None else epoch
@@ -582,12 +594,14 @@ class DesktopActor:
         except Exception:
             return None
 
-    def _is_sensitive(self, name: str, args: dict[str, Any]) -> bool:
+    def _is_sensitive(self, name: str, args: dict[str, Any], matched_label: str = "") -> bool:
         if bool(args.get("sensitive", False)):
             return True
         if name == "hotkey":
             return tuple(str(k).lower().strip() for k in args.get("keys", [])) in DANGEROUS_HOTKEYS
-        return False
+        from .frontier import SemanticRiskGuard
+
+        return SemanticRiskGuard.assess(name, args, matched_control_label=matched_label).is_high_risk
 
     def _exec_guidance(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "clear_annotations":
