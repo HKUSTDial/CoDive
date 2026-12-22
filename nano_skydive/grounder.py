@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
 import re
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import httpx
 from google import genai
@@ -93,12 +94,26 @@ class VisualGrounder:
     def enabled(self) -> bool:
         return self.mode in ("crop_zoom", "openai_compat", "gemini")
 
-    async def refine(self, target: str, fallback_x: float, fallback_y: float) -> GroundingResult:
+    async def refine(
+        self, target: str, fallback_x: float, fallback_y: float, *, should_abort: Optional[Callable[[], bool]] = None
+    ) -> GroundingResult:
         if not self.enabled or not target.strip():
             return GroundingResult("skipped", fallback_x, fallback_y)
-        try:
+
+        def capture():
+            # A voice override can invalidate the action while the worker is queued.
+            if should_abort and should_abort():
+                return None
             if self.mode == "crop_zoom":
-                jpg, x0, y0, x1, y1 = self.streamer.capture_crop_zoom(fallback_x, fallback_y, half_span=180.0)
+                return self.streamer.capture_crop_zoom(fallback_x, fallback_y, half_span=180.0)
+            return self.streamer.capture_high_res()
+
+        try:
+            frame = await asyncio.to_thread(capture)
+            if frame is None or (should_abort and should_abort()):
+                return GroundingResult("skipped", fallback_x, fallback_y)
+            if self.mode == "crop_zoom":
+                jpg, x0, y0, x1, y1 = frame
                 use_gemini = self.provider == "gemini" and bool(self.gemini_key)
                 local_xy = await (self._query_gemini(jpg, target) if use_gemini else self._query_openai_compat(jpg, target))
                 if local_xy is not None:
@@ -107,7 +122,6 @@ class VisualGrounder:
                     return GroundingResult("grounded", gx, gy)
                 reason = f"Target {target!r} not resolved in crop_zoom window"
             else:
-                frame = self.streamer.capture_high_res()
                 if self.mode == "gemini":
                     coords = await self._query_gemini(frame.jpeg_bytes, target)
                 else:
