@@ -136,6 +136,7 @@ def _run_async(
     coro_fn: Callable[[asyncio.Event, dict[str, str], str], Any],
     cfg: Config,
     guard: SafetyGuard,
+    grounder: VisualGrounder,
     timeout_sec: float = 160.0,
     stop_when: Optional[Callable[[], bool]] = None,
 ) -> None:
@@ -174,8 +175,11 @@ def _run_async(
             t.cancel()
         if pending:
             loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-        loop.run_until_complete(loop.shutdown_asyncgens())
-        loop.close()
+        try:
+            loop.run_until_complete(grounder.aclose())
+            loop.run_until_complete(loop.shutdown_asyncgens())
+        finally:
+            loop.close()
 
 
 # ==============================================================================
@@ -199,6 +203,7 @@ def run_s1_creative_paint(base_cfg: Config) -> ScenarioResult:
             lambda stop_ev, headers, base_url: brain.run_task(prompt, base_url, headers, stop_ev),
             cfg,
             guard,
+            dispatcher.grounder,
             timeout_sec=120.0,
             stop_when=lambda: "PAINT_SAVED_" in cdp.get_title(),
         )
@@ -250,6 +255,7 @@ def run_s2_4wave_game(base_cfg: Config) -> ScenarioResult:
             lambda stop_ev, headers, base_url: brain.run_task(prompt, base_url, headers, stop_ev),
             cfg,
             guard,
+            dispatcher.grounder,
             timeout_sec=130.0,
             stop_when=_poll_wave,
         )
@@ -285,6 +291,7 @@ def run_s3_file_explorer(base_cfg: Config) -> ScenarioResult:
             lambda stop_ev, headers, base_url: brain.run_task(prompt, base_url, headers, stop_ev),
             cfg,
             guard,
+            dispatcher.grounder,
             timeout_sec=150.0,
             stop_when=lambda: "EXPLORER_ARCHIVE_VERIFIED_2_FILES" in cdp.get_title(),
         )
@@ -320,6 +327,7 @@ def run_s4_kanban_slider_precision(base_cfg: Config) -> ScenarioResult:
             lambda stop_ev, headers, base_url: brain.run_task(prompt, base_url, headers, stop_ev),
             cfg,
             guard,
+            dispatcher.grounder,
             timeout_sec=140.0,
             stop_when=lambda: "KANBAN_PRECISION_ALL_PASSED" in cdp.get_title(),
         )
@@ -409,6 +417,7 @@ def run_s5_interactive_teach_coach(base_cfg: Config) -> ScenarioResult:
             lambda stop_ev, headers, base_url: brain.run_task(prompt, base_url, headers, stop_ev),
             cfg,
             guard,
+            dispatcher.grounder,
             timeout_sec=120.0,
             stop_when=_poll_teach,
         )
@@ -494,6 +503,7 @@ def run_s6_trajectory_imitation(base_cfg: Config) -> ScenarioResult:
             ),
             cfg,
             guard,
+            dispatcher.grounder,
             timeout_sec=130.0,
             stop_when=lambda: "IMITATION_BATCH_DONE_4_OF_4" in cdp.get_title(),
         )
@@ -560,6 +570,7 @@ def run_s7_popups_and_human_redirect(base_cfg: Config) -> ScenarioResult:
             _coro,
             cfg,
             guard,
+            dispatcher.grounder,
             timeout_sec=140.0,
             stop_when=lambda: "CHAOS_REDIRECT_ORDER_ENTERPRISE_5_URGENT_OK" in cdp.get_title(),
         )
@@ -704,7 +715,7 @@ def run_s8_bilibili_triple_like_redirect_3slide_ppt(base_cfg: Config) -> Scenari
             all_traces.extend(brain.last_trace)
 
     try:
-        _run_async(_marathon, cfg, guard, timeout_sec=320.0)
+        _run_async(_marathon, cfg, guard, dispatcher.grounder, timeout_sec=320.0)
         evaluator.evaluate_trace(all_traces)
         for ev in all_traces:
             if ev.get("kind") == "act" and ev.get("tool") == "long_press" and ev.get("result", {}).get("status") == "ok":
