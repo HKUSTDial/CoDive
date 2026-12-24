@@ -221,7 +221,7 @@ flowchart LR
 | **`Esc` twice (`< 450 ms`)** | Hardware **`STOPPED`** emergency stop — aborts drags/typing mid-step immediately |
 
 ```bash
-# Run the full 72-test regression suite:
+# Run the full regression test suite:
 pytest -v
 
 # Run live VLM 3-Epoch RSI learning curve benchmark:

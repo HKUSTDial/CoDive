@@ -476,6 +476,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         mapper=fg_mapper,
         ignore_rect_fn=lambda: overlay.command_bar.physical_rect() if getattr(overlay, "command_bar", None) else None,
         on_proactive_offer=lambda summary, _steps: emit_overlay(OverlayEvent("proactive_offer", {"summary": summary})),
+        controls_provider=fg_actor.query_interactive_controls,
     )
     if app is not None and not args.demo_once and not cfg.initial_task:
         recorder.start_passive_watch()

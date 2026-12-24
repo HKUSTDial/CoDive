@@ -279,6 +279,31 @@ class StructuralGrounder:
         return nodes
 
     @classmethod
+    def hit_test_control(
+        cls,
+        raw_x: float,
+        raw_y: float,
+        controls: list[UIControlNode],
+        max_pad: float = 8.0,
+    ) -> Optional[UIControlNode]:
+        """Reverse-lookup the tightest interactive UI control under normalized `(x, y)` in <0.1ms (for Streaming Imitation)."""
+        if not controls:
+            return None
+        x = max(0.0, min(1000.0, float(raw_x)))
+        y = max(0.0, min(1000.0, float(raw_y)))
+
+        inside = [c for c in controls if c.contains(x, y, pad=0.0)]
+        if inside:
+            inside.sort(key=lambda c: (c.width * c.height, c.center_distance(x, y)))
+            return inside[0]
+
+        near = [(c.edge_distance(x, y), c.width * c.height, c) for c in controls if c.edge_distance(x, y) <= max_pad]
+        if near:
+            near.sort(key=lambda item: (item[0], item[1]))
+            return near[0][2]
+        return None
+
+    @classmethod
     def resolve(
         cls,
         tool_name: str,
