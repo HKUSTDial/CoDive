@@ -12,9 +12,10 @@
 </p>
 
 <p>
-  <a href="https://github.com/IatomicreactorI/CoDive/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/版本-0.5.0-0A84FF?style=flat-square" alt="Version 0.5.0" /></a>
+  <a href="https://github.com/HKUSTDial"><img src="https://img.shields.io/badge/HKUST(GZ)-DIAL%20%E5%AE%9E%E9%AA%8C%E5%AE%A4-003366?style=flat-square" alt="HKUST(GZ) DIAL Lab" /></a>
+  <a href="https://github.com/HKUSTDial/CoDive/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/版本-0.5.0-0A84FF?style=flat-square" alt="Version 0.5.0" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" /></a>
-  <a href="https://github.com/IatomicreactorI/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/测试-84%20%2F%2084%20全绿通过-30D158?style=flat-square" alt="84/84 Tests Passed" /></a>
+  <a href="https://github.com/HKUSTDial/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/测试-85%20%2F%2085%20全绿通过-30D158?style=flat-square" alt="85/85 Tests Passed" /></a>
   <img src="https://img.shields.io/badge/前台鼠标抢占-0%20px%20(默认后台沙盒)-5E5CE6?style=flat-square" alt="0px Mouse Conflict" />
   <img src="https://img.shields.io/badge/四层%20RSI%20自进化-7步%20%E2%86%92%201次技能直调-BF5AF2?style=flat-square" alt="4-Layer RSI" />
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/开源协议-MIT-F5F5F7?style=flat-square" alt="MIT License" /></a>
@@ -97,7 +98,7 @@
 ### 1. 安装
 
 ```bash
-git clone https://github.com/IatomicreactorI/CoDive.git
+git clone https://github.com/HKUSTDial/CoDive.git
 cd CoDive
 python -m venv .venv
 
@@ -156,13 +157,13 @@ codive --mesh
 | **`SDP/1.0` 手机↔电脑局域网延迟** | **`0.22 – 0.35 ms`** | 纯二进制 WebSocket 帧（`0x11` 画面流 / `0x13` 触控流），零 Base64 膨胀 |
 | **I/P 帧脏块增量编码 (`0x14`) 与中央凹压缩** | **节省 `75% – 90%` 画面带宽** | `8×5` 宏块差分合并脏矩形补丁 + 大模型静态区降熵与 `[Δ P-FRAME]` 局部变化高清特写 |
 | **预测投机连发与 P 帧残差刹车** | **`< 4 ms` 异常残差急停** | 单轮连发 `获焦→输入→提交` 预测链；遇突发遮挡弹窗或前置空点立即截断后续预测动作 |
-| **自动化单元、UI、RSI 与安全测试** | **`84 / 84 全部通过`** | 覆盖 I/P 帧编解码、残差刹车、MoG 定位、框选裁剪、时光回退、四层 RSI、双端协同与密钥扫描 |
+| **自动化单元、UI、RSI 与安全测试** | **`85 / 85 全部通过`** | 覆盖 I/P 帧编解码、残差刹车、MoG 定位、框选裁剪、时光回退、四层 RSI、双端协同与密钥扫描 |
 
 ---
 
-## 🤝 致谢与开源共建
+## 🤝 维护团队与开源致谢
 
-感谢 [@souvenir20](https://github.com/souvenir20)（Grounder HTTP 连接池复用与异步可中断截帧优化）与 [@ziyangliu-666](https://github.com/ziyangliu-666)（[流式模仿 Streaming Imitation 提案](docs/proposals/streaming-imitation.md)）的精彩贡献！欢迎提交 Issue、PR 或分享你蒸馏出的 RSI 技能包。
+本项目由 **香港科技大学（广州）数据智能与分析实验室（DIAL Lab @ HKUST(GZ)，[HKUSTDial](https://github.com/HKUSTDial)）** 开源维护，核心作者 [@IatomicreactorI](https://github.com/IatomicreactorI)，并特别感谢 [@souvenir20](https://github.com/souvenir20)（Grounder HTTP 连接池复用与异步可中断截帧优化）与 [@ziyangliu-666](https://github.com/ziyangliu-666)（[流式模仿 Streaming Imitation 提案](docs/proposals/streaming-imitation.md)）的精彩贡献！欢迎提交 Issue、PR 或分享你蒸馏出的 RSI 技能包。
 
 ## 📄 开源协议
 

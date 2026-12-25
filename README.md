@@ -12,9 +12,10 @@
 </p>
 
 <p>
-  <a href="https://github.com/IatomicreactorI/CoDive/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/version-0.5.0-0A84FF?style=flat-square" alt="Version 0.5.0" /></a>
+  <a href="https://github.com/HKUSTDial"><img src="https://img.shields.io/badge/HKUST(GZ)-DIAL%20Lab-003366?style=flat-square" alt="HKUST(GZ) DIAL Lab" /></a>
+  <a href="https://github.com/HKUSTDial/CoDive/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/version-0.5.0-0A84FF?style=flat-square" alt="Version 0.5.0" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" /></a>
-  <a href="https://github.com/IatomicreactorI/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/tests-84%20%2F%2084%20passed-30D158?style=flat-square" alt="84/84 Tests Passed" /></a>
+  <a href="https://github.com/HKUSTDial/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/tests-85%20%2F%2085%20passed-30D158?style=flat-square" alt="85/85 Tests Passed" /></a>
   <img src="https://img.shields.io/badge/mouse%20conflict-0%20px%20(Background%20Sandbox)-5E5CE6?style=flat-square" alt="0px Mouse Conflict" />
   <img src="https://img.shields.io/badge/4--Layer%20RSI-7%20%E2%86%92%201%20skill%20call-BF5AF2?style=flat-square" alt="4-Layer RSI" />
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/license-MIT-F5F5F7?style=flat-square" alt="MIT License" /></a>
@@ -118,7 +119,7 @@ Different VLMs are trained on incompatible coordinate spaces—a major reason li
 ### 1. Install
 
 ```bash
-git clone https://github.com/IatomicreactorI/CoDive.git
+git clone https://github.com/HKUSTDial/CoDive.git
 cd CoDive
 python -m venv .venv
 
@@ -202,7 +203,7 @@ flowchart LR
 | **RSI 3-Epoch Workflow Compression** | **`7 → 1` calls (`0` misses)** | Causal trajectory pruning + `{slot}` extraction + `< 2 ms` 64-bit 2D `dHash` relocation |
 | **I/P-Frame Dirty-Macroblock Delta (`0x14`)** | **`75% – 90%` Bandwidth Saved** | `8×5` vectorized NumPy block diff + coalesced JPEG patches + foveated VLM `[Δ P-FRAME]` zoom |
 | **Predictive Residual Multi-Action Gate** | **`< 4 ms` Residual Brake** | Executes 2–3 chained `ACT:` steps in 1 turn; aborts tail instantly on popup/dead-click residual |
-| **Automated Test & Security Suite** | **`84 / 84 Passed`** (`0` leaked keys) | Unit, PyQt6 UI, I/P-Frame Codec, Residual Brake, MoG, Region Lens, Time-Machine, `SDP/1.0`, RSI |
+| **Automated Test & Security Suite** | **`85 / 85 Passed`** (`0` leaked keys) | Unit, PyQt6 UI, I/P-Frame Codec, Residual Brake, MoG, Region Lens, Time-Machine, `SDP/1.0`, RSI |
 
 <details>
 <summary><strong>⌨️ Keyboard Shortcuts, Slash Commands & Benchmark Suite</strong></summary>
@@ -238,9 +239,9 @@ python -m benchmarks.omnibus_boundary_bench
 
 ---
 
-## 🤝 Contributors & Community Proposals
+## 🤝 Maintainers & Community Contributors
 
-Thank you to everyone making CoDive faster and smarter—including [@souvenir20](https://github.com/souvenir20) (persistent grounder HTTP pooling & off-loop interruptible capture) and [@ziyangliu-666](https://github.com/ziyangliu-666) ([Streaming Imitation RFC](docs/proposals/streaming-imitation.md)). PRs and new RSI skill packs are warmly welcome!
+Developed at **Data Intelligence and Analytics Lab (DIAL) @ HKUST(GZ)** ([HKUSTDial](https://github.com/HKUSTDial)), led by [@IatomicreactorI](https://github.com/IatomicreactorI), with awesome community contributions from [@souvenir20](https://github.com/souvenir20) (persistent grounder HTTP pooling & off-loop interruptible capture) and [@ziyangliu-666](https://github.com/ziyangliu-666) ([Streaming Imitation RFC](docs/proposals/streaming-imitation.md)). PRs and new RSI skill packs are warmly welcome!
 
 ## 📄 License
 
