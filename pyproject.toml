@@ -9,6 +9,14 @@ description = "CoDive — A Full-Duplex Computer & Mobile Agent That Works With 
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
+authors = [
+    { name = "IatomicreactorI & Data Intelligence and Analytics Lab (DIAL) @ HKUST(GZ)" },
+]
+
+[project.urls]
+Homepage = "https://github.com/HKUSTDial/CoDive"
+Repository = "https://github.com/HKUSTDial/CoDive"
+Issues = "https://github.com/HKUSTDial/CoDive/issues"
 dependencies = [
     "mss>=9.0.0",
     "Pillow>=10.0.0",

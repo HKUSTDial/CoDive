@@ -37,9 +37,17 @@ def _ensure_stdio_for_pythonw() -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from . import __org__, __version__
+
     p = argparse.ArgumentParser(
         prog="codive",
-        description="CoDive — A Full-Duplex Computer Agent That Works With You.",
+        description="CoDive — A Full-Duplex Computer Agent That Works With You (HKUST(GZ) DIAL Lab).",
+    )
+    p.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"codive {__version__} ({__org__})",
     )
     p.add_argument("--provider", choices=["gemini", "openai", "openai_compat", "mock"], help="System-1 model provider.")
     p.add_argument("--mode", choices=["auto", "act", "teach", "collab", "imitate"], help="Collaboration mode (Act / Teach / Collab / Imitate).")

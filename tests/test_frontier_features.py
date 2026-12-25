@@ -292,3 +292,21 @@ def test_pyqt6_region_selector_and_capsule_undo_buttons() -> None:
     finally:
         ov.close()
 
+
+def test_package_version_exports_and_cli_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
+    import codive
+    from nano_skydive.main import build_parser
+
+    assert codive.__version__ == "0.5.0"
+    assert codive.__org__ == "HKUSTDial"
+    assert "HKUSTDial/CoDive" in codive.__repo_url__
+    assert hasattr(codive, "TemporalFrameCodec")
+    assert hasattr(codive, "StructuralGrounder")
+
+    with pytest.raises(SystemExit) as exc:
+        build_parser().parse_args(["--version"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "codive 0.5.0 (HKUSTDial)" in out
+
+
