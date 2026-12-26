@@ -1173,3 +1173,94 @@ class ContextBridge:
             "length": len(text[:lim]),
             **meta,
         }
+
+
+# ---------------------------------------------------------------------------
+# 5. Event-Driven CDP DOM + rAF + Bounded Network-Quiet Settle Probe
+# ---------------------------------------------------------------------------
+
+
+def build_cdp_await_dom_settle_js(quiet_ms: int = 55, max_ms: int = 520) -> str:
+    """Build a self-cleaning CDP Promise expression that resolves on DOM MutationObserver + fetch/XHR quiet + rAF."""
+    q_ms = max(15, min(1000, int(quiet_ms)))
+    m_ms = max(q_ms + 25, min(3000, int(max_ms)))
+    return f"""
+(() => new Promise((resolve) => {{
+  const quietMs = {q_ms};
+  const maxMs = {m_ms};
+  const t0 = performance.now();
+  if (!window.__codiveNetHooked) {{
+    window.__codiveNetHooked = true;
+    window.__codiveInflight = 0;
+    if (typeof window.fetch === "function") {{
+      const origFetch = window.fetch;
+      window.fetch = function(...args) {{
+        window.__codiveInflight = (window.__codiveInflight || 0) + 1;
+        let p;
+        try {{
+          p = origFetch.apply(this, args);
+        }} catch (err) {{
+          window.__codiveInflight = Math.max(0, (window.__codiveInflight || 1) - 1);
+          throw err;
+        }}
+        return Promise.resolve(p).finally(() => {{
+          window.__codiveInflight = Math.max(0, (window.__codiveInflight || 1) - 1);
+        }});
+      }};
+    }}
+    if (typeof XMLHttpRequest !== "undefined") {{
+      const origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send = function(...args) {{
+        window.__codiveInflight = (window.__codiveInflight || 0) + 1;
+        this.addEventListener("loadend", () => {{
+          window.__codiveInflight = Math.max(0, (window.__codiveInflight || 1) - 1);
+        }}, {{ once: true }});
+        return origSend.apply(this, args);
+      }};
+    }}
+  }}
+  let lastMut = performance.now();
+  let mutCount = 0;
+  let done = false;
+  let obs = null;
+  const root = document.documentElement || document.body;
+  if (root && typeof MutationObserver !== "undefined") {{
+    obs = new MutationObserver((list) => {{
+      mutCount += list.length;
+      lastMut = performance.now();
+    }});
+    obs.observe(root, {{ childList: true, subtree: true, attributes: true, characterData: true }});
+  }}
+  function finish(settled) {{
+    if (done) return;
+    done = true;
+    if (obs) {{ try {{ obs.disconnect(); }} catch (e) {{}} }}
+    resolve(JSON.stringify({{
+      settled: Boolean(settled),
+      elapsed_ms: Math.round((performance.now() - t0) * 10) / 10,
+      mutations: mutCount,
+      inflight: Math.max(0, window.__codiveInflight || 0),
+      ready_state: String(document.readyState || "")
+    }}));
+  }}
+  const timer = setInterval(() => {{
+    const now = performance.now();
+    const elapsed = now - t0;
+    const inflight = Math.max(0, window.__codiveInflight || 0);
+    const ready = document.readyState === "complete" || document.readyState === "interactive";
+    if (elapsed >= maxMs) {{
+      clearInterval(timer);
+      finish(false);
+      return;
+    }}
+    if (ready && inflight === 0 && (now - lastMut) >= quietMs) {{
+      clearInterval(timer);
+      if (typeof requestAnimationFrame === "function") {{
+        requestAnimationFrame(() => finish(true));
+      }} else {{
+        finish(true);
+      }}
+    }}
+  }}, 16);
+}}))()
+""".strip()

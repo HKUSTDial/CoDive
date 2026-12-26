@@ -284,6 +284,18 @@ def build_system_prompt(
     return out
 
 
+def compose_epilogue_runtime_hints(
+    coord_hint: str = "",
+    rsi_hint: str = "",
+    region_hint: str = "",
+) -> str:
+    """Pack volatile per-step coordinate/region/RSI hints for the tail user turn so `messages[0]` stays KV-cache immutable."""
+    blocks = [b.strip() for b in (coord_hint, region_hint, rsi_hint) if b and b.strip()]
+    if not blocks:
+        return ""
+    return "[RUNTIME HARNESS & MEMORY CONTEXT]\n" + "\n\n".join(blocks)
+
+
 def _tool(name: str, desc: str, props: dict[str, Any], req: list[str] | None = None) -> dict[str, Any]:
     schema: dict[str, Any] = {"type": "object", "properties": props}
     if req:

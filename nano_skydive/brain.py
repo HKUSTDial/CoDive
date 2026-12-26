@@ -41,6 +41,7 @@ from .protocol import (
     Config,
     OverlayEvent,
     build_system_prompt,
+    compose_epilogue_runtime_hints,
 )
 from .rsi import RSIEngine, compute_patch_dhash, detect_active_app_context
 from .screen import ScreenStreamer
@@ -1307,9 +1308,7 @@ class OpenAICompatBrain:
     async def _wait_for_ui_settle(
         self, epoch: int, min_sec: float = 0.14, max_sec: float = 0.65, target_device: str = "pc"
     ) -> None:
-        """Fast adaptive UI settle (~140ms-650ms) backed by quick thumbnails."""
-        t0 = time.monotonic()
-        await asyncio.sleep(min_sec)
+        """Fast adaptive UI settle: event-driven CDP MutationObserver/fetch-quiet in Background Sandbox, or thumbnail diff."""
         if self.guard.should_abort(epoch)[0]:
             return
         active_streamer = (
@@ -1317,6 +1316,19 @@ class OpenAICompatBrain:
             if (self.mesh_hub is not None and target_device == "phone")
             else self.streamer
         )
+        if target_device != "phone":
+            dom_settle_fn = getattr(active_streamer, "wait_for_dom_settle", None)
+            if callable(dom_settle_fn):
+                q_ms = max(35, min(180, int(round(min_sec * 400))))
+                m_ms = max(q_ms + 40, min(1500, int(round(max_sec * 800))))
+                dom_res = await asyncio.to_thread(dom_settle_fn, q_ms, m_ms)
+                if isinstance(dom_res, dict):
+                    return
+
+        t0 = time.monotonic()
+        await asyncio.sleep(min_sec)
+        if self.guard.should_abort(epoch)[0]:
+            return
         try:
             prev = await asyncio.to_thread(active_streamer.quick_thumb)
         except Exception:
@@ -1419,7 +1431,7 @@ class OpenAICompatBrain:
         has_phone_init = bool(self.mesh_hub is not None and self.mesh_hub.has_device("phone"))
         bg_active_init = bool(getattr(self.dispatcher.actor, "effective_background_active", False))
         r_lens = getattr(self.dispatcher, "region_lens", None)
-        reg_hint_init = r_lens.prompt_hint() if (r_lens is not None and r_lens.active and not bg_active_init) else ""
+        frozen_sys_sig = (effective_mode, use_stream_act, has_phone_init, bg_active_init)
         messages: list[dict[str, Any]] = [
             {
                 "role": "system",
@@ -1428,7 +1440,6 @@ class OpenAICompatBrain:
                     streaming_protocol=use_stream_act,
                     multi_device=has_phone_init,
                     background_mode=bg_active_init,
-                    region_hint=reg_hint_init,
                 ),
             }
         ]
@@ -1554,11 +1565,17 @@ class OpenAICompatBrain:
                         dyn_schemas = self.rsi_engine.dynamic_tool_schemas(app_dom_now, raw_goal or task)
                         tools = [{"type": "function", "function": s} for s in (TOOL_SCHEMAS + dyn_schemas)]
 
-                    messages[0]["content"] = build_system_prompt(
-                        effective_mode,
-                        streaming_protocol=use_stream_act,
-                        multi_device=has_phone,
-                        background_mode=bg_active_now,
+                    # Keep `messages[0]` strictly frozen for Prefix KV-Cache / RadixAttention hit stability unless topology flips
+                    cur_sys_sig = (effective_mode, use_stream_act, has_phone, bg_active_now)
+                    if cur_sys_sig != frozen_sys_sig:
+                        frozen_sys_sig = cur_sys_sig
+                        messages[0]["content"] = build_system_prompt(
+                            effective_mode,
+                            streaming_protocol=use_stream_act,
+                            multi_device=has_phone,
+                            background_mode=bg_active_now,
+                        )
+                    epilogue_hints = compose_epilogue_runtime_hints(
                         coord_hint=c_harness.prompt_hint(has_phone=has_phone) if c_harness is not None else "",
                         rsi_hint=rsi_addendum,
                         region_hint=r_lens.prompt_hint() if (r_lens is not None and r_lens.active and not bg_active_now) else "",
@@ -1636,6 +1653,8 @@ class OpenAICompatBrain:
                         vault_ctx = self.mesh_hub.vault.format_for_prompt()
                         if vault_ctx:
                             prompt = f"{prompt}\n\n{vault_ctx}"
+                    if epilogue_hints:
+                        prompt = f"{prompt}\n\n{epilogue_hints}"
 
                     user_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
                     if step == 0 and demo_map_jpeg:

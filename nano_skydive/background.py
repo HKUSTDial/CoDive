@@ -37,6 +37,7 @@ from .frontier import (
     CDP_EXTRACT_CONTROLS_JS,
     StructuralGrounder,
     UIControlNode,
+    build_cdp_await_dom_settle_js,
     build_cdp_restore_dom_js,
 )
 from .protocol import AgentState, CollabMode, MonitorRect, OverlayEvent, ScreenFrame
@@ -642,6 +643,30 @@ class BackgroundWorkspace:
     ) -> tuple[bytes, float, float, float, float]:
         img = self.capture_pil(force_fresh=True)
         return crop_square_zoom_pil(img, center_x, center_y, half_span=half_span, quality=quality)
+
+    def wait_for_dom_settle(self, quiet_ms: int = 55, max_ms: int = 520) -> Optional[dict[str, Any]]:
+        """Event-driven CDP DOM MutationObserver + in-flight fetch/XHR + rAF settle barrier (0 screenshot overhead)."""
+        if self.dry_run or not self.browser_bin or self._closed:
+            return None
+        try:
+            js = build_cdp_await_dom_settle_js(quiet_ms=quiet_ms, max_ms=max_ms)
+            res = self._run_coro(
+                self._cdp_call(
+                    "Runtime.evaluate",
+                    {"expression": js, "awaitPromise": True, "returnByValue": True},
+                ),
+                timeout=max(1.0, (max_ms / 1000.0) + 0.75),
+            )
+            raw_val = (res.get("result") or {}).get("value")
+            if isinstance(raw_val, str):
+                parsed = json.loads(raw_val)
+                if isinstance(parsed, dict):
+                    with self._lock:
+                        self._cached_pil_ts = 0.0
+                    return parsed
+        except Exception:
+            pass
+        return None
 
     def query_interactive_controls(self) -> list[UIControlNode]:
         """Extract live interactive DOM bounding boxes & labels in ~2ms for zero-token MoG structural grounding."""
@@ -1350,6 +1375,13 @@ class BackgroundWorkspace:
 
     def close(self) -> None:
         self._closed = True
+        ws = self._ws
+        self._ws = None
+        if ws is not None and self._loop is not None and self._loop.is_running():
+            try:
+                asyncio.run_coroutine_threadsafe(ws.close(), self._loop).result(timeout=0.8)
+            except Exception:
+                pass
         proc = self._proc
         self._proc = None
         if proc is not None:
@@ -1366,6 +1398,8 @@ class BackgroundWorkspace:
                 self._loop.call_soon_threadsafe(self._loop.stop)
             except Exception:
                 pass
+        if self._loop_thread is not None and self._loop_thread.is_alive():
+            self._loop_thread.join(timeout=0.8)
         if self._user_data_dir and os.path.isdir(self._user_data_dir):
             shutil.rmtree(self._user_data_dir, ignore_errors=True)
 
@@ -1419,6 +1453,11 @@ class WorkspaceRoutedStreamer:
         if self._use_bg_fn():
             return self.bg_workspace.capture_crop_zoom(center_x, center_y, half_span=half_span, quality=quality)
         return self.fg_streamer.capture_crop_zoom(center_x, center_y, half_span=half_span, quality=quality)
+
+    def wait_for_dom_settle(self, quiet_ms: int = 55, max_ms: int = 520) -> Optional[dict[str, Any]]:
+        if self._use_bg_fn():
+            return self.bg_workspace.wait_for_dom_settle(quiet_ms=quiet_ms, max_ms=max_ms)
+        return None
 
 
 class WorkspaceRoutedActor:
