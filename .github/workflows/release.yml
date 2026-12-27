@@ -42,19 +42,46 @@ jobs:
           python scripts/gen_app_icon.py
           python scripts/build_release_exe.py --release
 
+      - name: Smoke-test compiled single-file CoDive.exe on clean Windows runner
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $p = Start-Process -FilePath "dist/release/CoDive.exe" -ArgumentList "--demo-once" -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            throw "Single-file CoDive.exe --demo-once exited with code $($p.ExitCode)"
+          }
+          Write-Host "Clean runner smoke test passed (exit code 0)!"
+
       - name: Upload assets to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $files = @(Get-ChildItem "dist/release" -File | ForEach-Object { $_.FullName })
+          Write-Host "Uploading release assets for ${tag}:"
+          $files | ForEach-Object { Write-Host "  - $_" }
+
+          $sums = Get-Content "dist/release/SHA256SUMS.txt" -Raw
+          $notesTemplate = "docs/RELEASE_NOTES_$tag.md"
+          $notesOut = "$env:RUNNER_TEMP/release_notes_$tag.md"
+          if (Test-Path $notesTemplate) {
+            $body = Get-Content $notesTemplate -Raw -Encoding UTF8
+            $fence = '```'
+            $fullNotes = $body + "`n---`n`n### 🔐 SHA-256 校验值 (``SHA256SUMS.txt``)`n`n" + $fence + "text`n" + $sums.Trim() + "`n" + $fence + "`n"
+            Set-Content -Path $notesOut -Value $fullNotes -Encoding UTF8
+          }
+
           $existing = gh release view $tag --json assets --jq ".assets[].name" 2>$null
           if ($LASTEXITCODE -eq 0) {
             if ("${{ inputs.clobber }}" -eq "true" -or -not ($existing -contains "CoDive.exe")) {
-              gh release upload $tag dist/release/* --clobber
+              gh release upload $tag @files --clobber
             } else {
               Write-Host "Release $tag already has verified CoDive.exe uploaded; skipping clobber."
             }
           } else {
-            gh release create $tag dist/release/* --title "CoDive $tag — Windows 零门槛单文件版" --generate-notes
+            if (Test-Path $notesOut) {
+              gh release create $tag @files --title "CoDive $tag — Windows 零门槛单文件版 (Standalone EXE)" --notes-file $notesOut --latest
+            } else {
+              gh release create $tag @files --title "CoDive $tag — Windows 零门槛单文件版 (Standalone EXE)" --generate-notes --latest
+            }
           }
