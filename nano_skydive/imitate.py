@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections
 import io
 import math
+import re
 import threading
 import time
 from dataclasses import asdict, dataclass
@@ -14,8 +15,25 @@ import numpy as np
 from PIL import Image, ImageDraw
 from pynput import keyboard, mouse
 
+from .frontier import StructuralGrounder
 from .protocol import AgentState
 from .screen import CoordinateMapper, ScreenStreamer
+
+
+def normalize_control_signature(role: str, desc: str) -> str:
+    """Normalize row/index digits in a UI control label so repeated actions across cards/rows share one signature."""
+    r = re.sub(r"\s+", " ", (role or "").strip().lower())
+    d = (desc or "").strip().lower()
+    if "|" in d:
+        # Keep the primary human-facing segment before noisy DOM id suffixes when multiple parts exist
+        parts = [p.strip() for p in d.split("|") if p.strip()]
+        if parts:
+            d = parts[0]
+    d = re.sub(r"\d+", "#", d)
+    d = re.sub(r"\s+", " ", d).strip()[:48]
+    if not d and not r:
+        return ""
+    return f"{r}:{d}" if (r and d) else (d or r)
 
 
 @dataclass
@@ -30,12 +48,26 @@ class DemoStep:
     text: str = ""
     keys: tuple[str, ...] = ()
     dt_sec: float = 0.0
+    target_role: str = ""
+    target_desc: str = ""
+
+    def _semantic_badge(self) -> str:
+        role = self.target_role.strip()
+        desc = self.target_desc.strip()
+        if role and desc:
+            return f" [{role}: {desc[:56]}]"
+        if desc:
+            return f" [{desc[:56]}]"
+        if role:
+            return f" [{role}]"
+        return ""
 
     def to_summary(self) -> str:
+        badge = self._semantic_badge()
         if self.action in ("click", "double_click", "right_click"):
-            return f"#{self.index} {self.action} at ({self.x:.0f}, {self.y:.0f})"
+            return f"#{self.index} {self.action}{badge} at ({self.x:.0f}, {self.y:.0f})"
         if self.action == "drag":
-            return f"#{self.index} drag ({self.x:.0f}, {self.y:.0f}) -> ({self.x2:.0f}, {self.y2:.0f})"
+            return f"#{self.index} drag{badge} ({self.x:.0f}, {self.y:.0f}) -> ({self.x2:.0f}, {self.y2:.0f})"
         if self.action == "scroll":
             return f"#{self.index} scroll dy={self.dy} at ({self.x:.0f}, {self.y:.0f})"
         if self.action == "type_text":
@@ -58,9 +90,13 @@ class ProactivePatternDetector:
 
     @staticmethod
     def _signature(step: DemoStep) -> str:
-        """Structural action token invariant to vertical row progression in lists/tables."""
+        """Structural action token invariant to 2D grid progression, window shifts, and vertical row scrolling."""
         if step.action in ("click", "double_click", "right_click"):
-            # Quantize X column to 80-unit bands so clicking down rows (same X column, shifting Y) matches!
+            if step.target_desc or step.target_role:
+                sem = normalize_control_signature(step.target_role, step.target_desc)
+                if sem:
+                    return f"{step.action}:sem:{sem}"
+            # Fallback when no semantic control tree is available: quantize X column to 80-unit bands
             qx = int(round(step.x / 80.0))
             return f"{step.action}:col{qx}"
         if step.action == "drag":
@@ -107,17 +143,21 @@ class TrajectoryRecorder:
         mapper: CoordinateMapper,
         ignore_rect_fn: Optional[Callable[[], Optional[tuple[int, int, int, int]]]] = None,
         on_proactive_offer: Optional[Callable[[str, list[DemoStep]], None]] = None,
+        controls_provider: Optional[Callable[[], list[Any]]] = None,
     ) -> None:
         self.streamer = streamer
         self.mapper = mapper
         self.ignore_rect_fn = ignore_rect_fn
+        self.controls_provider = controls_provider
         self.recording = False
         self.passive_watch = False
         self._lock = threading.Lock()
         self._steps: list[DemoStep] = []
         self._start_pil: Optional[Image.Image] = None
         self._last_ts: float = 0.0
-        self._press_xy: Optional[tuple[int, int, float, Any]] = None
+        self._press_xy: Optional[tuple[int, int, float, Any, str, str]] = None
+        self._cached_controls: list[Any] = []
+        self._cached_controls_ts: float = 0.0
         self._text_buf: list[str] = []
         self._held_mods: set[str] = set()
         self._mouse_listener: Optional[mouse.Listener] = None
@@ -229,6 +269,23 @@ class TrajectoryRecorder:
         if self.passive_watch:
             self.detector.feed(step)
 
+    def _resolve_pre_action_control(self, nx: float, ny: float) -> tuple[str, str]:
+        """Hit-test the live UI control under `(nx, ny)` on mouse-down BEFORE the click mutates or closes the UI."""
+        if self.controls_provider is None:
+            return "", ""
+        now = time.monotonic()
+        try:
+            if (now - self._cached_controls_ts) > 0.25 or not self._cached_controls:
+                raw = self.controls_provider()
+                self._cached_controls = list(raw) if isinstance(raw, list) else []
+                self._cached_controls_ts = now
+            node = StructuralGrounder.hit_test_control(nx, ny, self._cached_controls)
+            if node is not None:
+                return str(node.role or node.tag or "").strip(), str(node.label or "").strip()
+        except Exception:
+            pass
+        return "", ""
+
     def _on_click(self, x: float, y: float, button: Any, pressed: bool) -> None:
         if not (self.recording or self.passive_watch):
             return
@@ -237,12 +294,15 @@ class TrajectoryRecorder:
             return
         now = time.monotonic()
         if pressed:
-            self._press_xy = (sx, sy, now, button)
+            nx_pre, ny_pre = self.mapper.to_norm(sx, sy)
+            pre_role, pre_desc = self._resolve_pre_action_control(nx_pre, ny_pre)
+            self._press_xy = (sx, sy, now, button, pre_role, pre_desc)
             return
         if self._press_xy is None:
             return
-        px, py, p_ts, p_btn = self._press_xy
+        px, py, p_ts, p_btn, pre_role, pre_desc = self._press_xy
         self._press_xy = None
+        self._cached_controls_ts = 0.0  # Invalidate cached control tree after click mutates UI
         nx1, ny1 = self.mapper.to_norm(px, py)
         nx2, ny2 = self.mapper.to_norm(sx, sy)
         dist = math.hypot(sx - px, sy - py)
@@ -252,7 +312,19 @@ class TrajectoryRecorder:
             dt = round(max(0.0, now - self._last_ts), 2)
             self._last_ts = now
             if dist >= 32 and p_btn == mouse.Button.left:
-                self._record_step_locked(DemoStep(index=1, action="drag", x=nx1, y=ny1, x2=nx2, y2=ny2, dt_sec=dt))
+                self._record_step_locked(
+                    DemoStep(
+                        index=1,
+                        action="drag",
+                        x=nx1,
+                        y=ny1,
+                        x2=nx2,
+                        y2=ny2,
+                        dt_sec=dt,
+                        target_role=pre_role,
+                        target_desc=pre_desc,
+                    )
+                )
                 return
 
             act = "right_click" if p_btn == mouse.Button.right else "click"
@@ -268,7 +340,17 @@ class TrajectoryRecorder:
                 self._steps[-1].action = "double_click"
                 return
 
-            self._record_step_locked(DemoStep(index=1, action=act, x=nx2, y=ny2, dt_sec=dt))
+            self._record_step_locked(
+                DemoStep(
+                    index=1,
+                    action=act,
+                    x=nx2,
+                    y=ny2,
+                    dt_sec=dt,
+                    target_role=pre_role,
+                    target_desc=pre_desc,
+                )
+            )
 
     def _on_scroll(self, x: float, y: float, _dx: int, dy: int) -> None:
         if not (self.recording or self.passive_watch) or dy == 0:

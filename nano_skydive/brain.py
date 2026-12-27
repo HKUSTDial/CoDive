@@ -442,6 +442,10 @@ _PURE_STOP_PHRASES = {
     "停", "停下", "停止", "停一下", "等等", "等一下", "别动", "别点了", "算了", "取消",
     "stop", "wait", "hold on", "cancel", "abort", "pause",
 }
+_BACKCHANNEL_PHRASES = {
+    "嗯", "嗯嗯", "嗯哼", "哦", "噢", "好", "好的", "好嘞", "行", "可以", "对", "对的", "是的", "没错", "明白", "知道了", "收到",
+    "uh-huh", "uh huh", "mm-hmm", "mmhmm", "mhm", "yeah", "yep", "yup", "ok", "okay", "got it", "right", "i see", "sure",
+}
 _OVERRIDE_TOKENS = (
     "别", "不要", "不对", "不是", "改成", "换成", "改搜", "换一", "重新", "错了", "停", "等等", "取消", "算了",
     "stop", "wait", "hold on", "cancel", "instead", "change to", "switch to", "no,", "not that", "wrong",
@@ -452,14 +456,22 @@ _APPEND_PREFIXES = (
 )
 
 
+def is_backchannel_utterance(text: str) -> bool:
+    """Return True if utterance is a short conversational acknowledgment ('嗯', '好的', 'uh-huh') rather than a command."""
+    low = re.sub(r"[\s。.!！?？,，~～…]+", " ", (text or "").strip().lower()).strip()
+    return low in _BACKCHANNEL_PHRASES
+
+
 def classify_followup_intent(text: str, was_running: bool) -> str:
-    """Classify incoming user utterance while a task is active: 'abort' | 'append' | 'redirect' | 'new'."""
+    """Classify incoming user utterance while a task is active: 'abort' | 'backchannel' | 'append' | 'redirect' | 'new'."""
     clean = text.strip()
     low = clean.lower().rstrip("。.!！?？,，")
     if low in _PURE_STOP_PHRASES:
         return "abort"
     if not was_running:
         return "new"
+    if is_backchannel_utterance(clean):
+        return "backchannel"
     if any(tok in low for tok in _OVERRIDE_TOKENS):
         return "redirect"
     if any(low.startswith(p) for p in _APPEND_PREFIXES) or len(clean) <= 36:
@@ -1220,6 +1232,10 @@ class OpenAICompatBrain:
                     await self._cancel_and_await(active_task)
                     self.guard.set_state(AgentState.WATCHING, "已停止当前动作")
                     self.emit_overlay(OverlayEvent("toast", {"text": "已立即停止当前任务"}))
+                    continue
+
+                if intent == "backchannel" and was_running:
+                    # Absorb conversational acknowledgments ('嗯', '好的', 'uh-huh') without interrupting active work
                     continue
 
                 if intent == "append" and was_running:

@@ -7,6 +7,7 @@ import collections
 import io
 import os
 import queue
+import re
 import tempfile
 import threading
 import time
@@ -36,6 +37,8 @@ class AudioDuplex:
         self._out_stream: Optional[sd.RawOutputStream] = None
         self.has_input = False
         self.has_output = False
+        self._ducked = False
+        self._duck_gain = 0.22
         self.recent_errors: collections.deque[str] = collections.deque(maxlen=5)
 
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -85,6 +88,13 @@ class AudioDuplex:
         """Flush speaker output immediately when user interrupts (barge-in) or stops."""
         with self._out_lock:
             self._out_buf.clear()
+            self._ducked = False
+
+    def set_ducking(self, ducked: bool, gain: float = 0.22) -> None:
+        """Soft-duck speaker volume during brief onset grace windows before hard barge-in confirmation."""
+        with self._out_lock:
+            self._ducked = bool(ducked)
+            self._duck_gain = max(0.05, min(1.0, float(gain)))
 
     def _mic_callback(self, indata, frames: int, time_info, status) -> None:
         if self._loop is not None:
@@ -105,15 +115,48 @@ class AudioDuplex:
         needed = frames * 2
         with self._out_lock:
             avail = len(self._out_buf)
+            ducked = self._ducked
+            gain = self._duck_gain
             if avail >= needed:
-                outdata[:] = self._out_buf[:needed]
+                chunk = bytes(self._out_buf[:needed])
                 del self._out_buf[:needed]
             elif avail > 0:
-                outdata[:avail] = self._out_buf
-                outdata[avail:] = b"\x00" * (needed - avail)
+                chunk = bytes(self._out_buf) + (b"\x00" * (needed - avail))
                 self._out_buf.clear()
             else:
                 outdata[:] = b"\x00" * needed
+                return
+        if ducked and gain < 0.99:
+            arr = np.frombuffer(chunk, dtype=np.int16).astype(np.float32) * gain
+            chunk = np.clip(arr, -32768, 32767).astype(np.int16).tobytes()
+        outdata[:] = chunk
+
+
+_ZH_DANGLING_SUFFIXES = (
+    "那个", "这个", "把", "将", "并且", "或者", "以及", "然后", "接着", "顺便",
+    "它的", "里的", "上的", "下的", "改成", "换成", "切换成", "调整为", "输入为",
+)
+_EN_DANGLING_PATTERN = re.compile(
+    r"(?:^|\s)(?:the|a|an|to|into|onto|from|with|for|and|or|but|then|also|"
+    r"instead of|change to|switch to|search for|click on|type in|uh|um)$",
+    re.IGNORECASE,
+)
+
+
+def is_incomplete_clause(text: str) -> bool:
+    """Zero-dependency <0.05ms syntactic check for mid-thought pauses ending on dangling prepositions/determiners."""
+    raw = (text or "").strip()
+    if not raw or raw[-1] in ".。!！?？":
+        return False
+    clean = re.sub(r"[,，、…~～\s]+$", "", raw)
+    if not clean:
+        return False
+    low = clean.lower()
+    if any(low.endswith(sfx) for sfx in _ZH_DANGLING_SUFFIXES):
+        return True
+    if _EN_DANGLING_PATTERN.search(low):
+        return True
+    return False
 
 
 class VoiceListener:
@@ -126,12 +169,14 @@ class VoiceListener:
         on_status: Callable[[str, bool], None],
         is_tts_playing: Optional[Callable[[], bool]] = None,
         sample_rate: int = 16000,
+        clause_hold_sec: float = 0.85,
     ) -> None:
         self.on_transcript = on_transcript
         self.on_barge_in = on_barge_in
         self.on_status = on_status
         self.is_tts_playing = is_tts_playing
         self.sample_rate = sample_rate
+        self.clause_hold_sec = max(0.0, float(clause_hold_sec))
         self._active = False
         self._stream: Optional[sd.RawInputStream] = None
         self._q: queue.Queue[bytes] = queue.Queue()
@@ -181,10 +226,21 @@ class VoiceListener:
         self.on_status("输入指令，或开口说话…", False)
 
     def _asr_loop(self) -> None:
-        """Decoupled streaming clause transcriber so microphone capture never drops frames during HTTP ASR."""
+        """Decoupled streaming clause transcriber with mid-thought dangling-clause coalescing."""
+        pending_clause = ""
+        pending_deadline = 0.0
         while self._active:
+            wait_sec = 0.2
+            if pending_clause:
+                rem = pending_deadline - time.monotonic()
+                if rem <= 0.0:
+                    flushed, pending_clause = pending_clause, ""
+                    self.on_status(f"已听清: {flushed}", False)
+                    self.on_transcript(flushed)
+                    continue
+                wait_sec = min(0.2, max(0.02, rem))
             try:
-                pcm_data = self._asr_q.get(timeout=0.2)
+                pcm_data = self._asr_q.get(timeout=wait_sec)
             except Exception:
                 continue
             if pcm_data is None or not self._active:
@@ -193,9 +249,16 @@ class VoiceListener:
             if not self._active:
                 break
             if text:
-                self.on_status(f"已听清: {text}", False)
-                self.on_transcript(text)
-            else:
+                merged = f"{pending_clause} {text}".strip() if pending_clause else text
+                if self.clause_hold_sec > 0.0 and is_incomplete_clause(merged):
+                    pending_clause = merged
+                    pending_deadline = time.monotonic() + self.clause_hold_sec
+                    self.on_status(f"聆听续接中: {merged}…", True)
+                    continue
+                pending_clause = ""
+                self.on_status(f"已听清: {merged}", False)
+                self.on_transcript(merged)
+            elif not pending_clause:
                 self.on_status("语音聆听中…", False)
 
     def _vad_loop(self) -> None:
