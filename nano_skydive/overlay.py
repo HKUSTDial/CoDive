@@ -8,9 +8,10 @@ import queue
 import sys
 import threading
 import time
+import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from PyQt6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, QVariantAnimation
 from PyQt6.QtGui import (
@@ -24,6 +25,7 @@ from PyQt6.QtGui import (
     QPolygonF,
 )
 from PyQt6.QtWidgets import (
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -33,6 +35,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .onboarding import (
+    DEEPSEEK_DEFAULT_BASE_URL,
+    DEEPSEEK_DEFAULT_MODEL,
+    DEEPSEEK_KEY_PORTAL_URL,
+    clean_pasted_api_key,
+    save_user_settings,
+    verify_deepseek_api_key,
+)
 from .protocol import AgentState, CollabMode, MonitorRect, OverlayEvent
 from .qr_mini import encode_qr_matrix
 
@@ -144,15 +154,18 @@ class SkydiveCommandBar(QWidget):
         on_toggle_bg_mode: Optional[Callable[[bool], None]] = None,
         on_toggle_popup: Optional[Callable[[], None]] = None,
         on_toggle_rsi: Optional[Callable[[bool], None]] = None,
+        on_open_apikey: Optional[Callable[[], None]] = None,
         rsi_active: bool = True,
         rsi_skills_count: int = 0,
         background_mode: bool = True,
         exclude_from_capture: bool = True,
         mic_active: bool = False,
         tts_active: bool = True,
+        simple_ui: bool = True,
     ) -> None:
         super().__init__(None)
         self._exclude_from_capture = exclude_from_capture
+        self._simple_ui = bool(simple_ui)
         self._monitor_geo = monitor_geo
         self._on_submit = on_submit_command
         self._on_toggle_mic = on_toggle_mic
@@ -163,6 +176,7 @@ class SkydiveCommandBar(QWidget):
         self._on_toggle_bg_mode = on_toggle_bg_mode
         self._on_toggle_popup = on_toggle_popup
         self._on_toggle_rsi = on_toggle_rsi
+        self._on_open_apikey = on_open_apikey
         self._rsi_active = bool(rsi_active)
         self._rsi_skills_count = int(rsi_skills_count)
         self._rsi_policies_count = 0
@@ -180,6 +194,7 @@ class SkydiveCommandBar(QWidget):
         self._hovered = False
         self._drag_offset: Optional[QPoint] = None
         self._last_external_hwnd: int = 0
+        self._agent_state: AgentState = AgentState.WATCHING
         self._player = None
         self._audio_out = None
 
@@ -190,9 +205,10 @@ class SkydiveCommandBar(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
-        self._w_compact = min(430, max(340, monitor_geo.width() - 80))
+        self._w_compact = min(445, max(345, monitor_geo.width() - 80))
         self._w_focused = min(620, max(460, monitor_geo.width() - 60))
-        self._w_drawer = min(995 if on_toggle_mesh else 935, max(700, monitor_geo.width() - 40))
+        drawer_target = (735 if on_toggle_mesh else 685) if self._simple_ui else (995 if on_toggle_mesh else 935)
+        self._w_drawer = min(drawer_target, max(620, monitor_geo.width() - 40))
         self._bar_h = 60
 
         self._anchor_cx = monitor_geo.x() + monitor_geo.width() // 2
@@ -229,8 +245,9 @@ class SkydiveCommandBar(QWidget):
         outer.addWidget(self.mic_btn)
 
         # 3. Seamless Single-Dialog Spotlight Input (Unified Auto+Collab!)
+        self._default_placeholder = "打字或点左侧语音，告诉我你想做什么…"
         self.input = QLineEdit()
-        self.input.setPlaceholderText("输入指令，或开口说话…")
+        self.input.setPlaceholderText(self._default_placeholder)
         self.input.setFixedHeight(30)
         self.input.setStyleSheet(
             f"QLineEdit {{ background: transparent; color: #F5F5F7; border: none; "
@@ -240,6 +257,14 @@ class SkydiveCommandBar(QWidget):
         self.input.returnPressed.connect(self._submit_input)
         self.input.installEventFilter(self)
         outer.addWidget(self.input, stretch=1)
+
+        # Smart Morphing Send / Stop Primary Button (eliminates guessing Enter or Escx2 for novices!)
+        self.action_btn = QPushButton("发送")
+        self.action_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.action_btn.setFixedHeight(26)
+        self.action_btn.setToolTip("发送指令")
+        self.action_btn.clicked.connect(self._click_primary_action)
+        outer.addWidget(self.action_btn)
 
         # Optional transient continue pill (only shown on explicit sensitive checkpoint)
         self.continue_btn = QPushButton("继续")
@@ -321,13 +346,25 @@ class SkydiveCommandBar(QWidget):
         self.tts_btn.clicked.connect(self._click_tts)
         d_lay.addWidget(self.tts_btn)
 
-        self.undo_btn = QPushButton("↶")
-        self.undo_btn.setToolTip("时光回退：一键撤回上一步操作 (/undo)")
+        self.undo_btn = QPushButton("↶ 撤回" if self._simple_ui else "↶")
+        self.undo_btn.setToolTip("撤回上一步操作")
         self.undo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.undo_btn.setFixedSize(24, 24)
-        self.undo_btn.setStyleSheet(self._circle_btn_css("rgba(255, 255, 255, 14)", "#AEAEB2"))
+        if self._simple_ui:
+            self.undo_btn.setFixedHeight(24)
+            self.undo_btn.setStyleSheet(self._pill_css("rgba(255, 255, 255, 13)", "#D1D1D6", "rgba(255, 255, 255, 20)"))
+        else:
+            self.undo_btn.setFixedSize(24, 24)
+            self.undo_btn.setStyleSheet(self._circle_btn_css("rgba(255, 255, 255, 14)", "#AEAEB2"))
         self.undo_btn.clicked.connect(self._click_undo)
         d_lay.addWidget(self.undo_btn)
+
+        self.apikey_btn = QPushButton("🔑 密钥")
+        self.apikey_btn.setToolTip("填写或更换 DeepSeek API 密钥")
+        self.apikey_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.apikey_btn.setFixedHeight(24)
+        self.apikey_btn.setStyleSheet(self._pill_css("rgba(255, 255, 255, 13)", "#D1D1D6", "rgba(255, 255, 255, 20)"))
+        self.apikey_btn.clicked.connect(self._click_apikey)
+        d_lay.addWidget(self.apikey_btn)
 
         self.pause_btn = QPushButton("⏸")
         self.pause_btn.setToolTip("暂停 / 恢复 (F9)")
@@ -336,6 +373,18 @@ class SkydiveCommandBar(QWidget):
         self.pause_btn.setStyleSheet(self._circle_btn_css("rgba(255, 255, 255, 14)", "#AEAEB2"))
         self.pause_btn.clicked.connect(self._on_toggle_pause)
         d_lay.addWidget(self.pause_btn)
+
+        # In foolproof novice mode (`simple_ui=True`), hide geek/developer pills so only 4 clear actions show!
+        if self._simple_ui:
+            for adv_btn in (
+                self.bg_mode_btn,
+                self.imitate_btn,
+                self.rsi_btn,
+                self.region_btn,
+                self.tts_btn,
+                self.pause_btn,
+            ):
+                adv_btn.hide()
 
         self.drawer.hide()
         outer.addWidget(self.drawer)
@@ -362,6 +411,7 @@ class SkydiveCommandBar(QWidget):
         outer.addWidget(self.quit_btn)
 
         self._refresh_mic_ui()
+        self._refresh_action_btn_ui()
         self._refresh_tts_ui()
         self._refresh_mode_ui()
         self._refresh_imitate_ui()
@@ -543,7 +593,8 @@ class SkydiveCommandBar(QWidget):
         else:
             self.continue_btn.hide()
             if not self._recording_demo and not self._proactive_ready:
-                self.input.setPlaceholderText("输入指令，或开口说话…")
+                self.input.setPlaceholderText(self._default_placeholder)
+        self._refresh_action_btn_ui()
 
     def _click_continue(self) -> None:
         self.set_collab_waiting(False)
@@ -585,10 +636,11 @@ class SkydiveCommandBar(QWidget):
     def notify_proactive_pattern(self, summary: str) -> None:
         if not self._recording_demo:
             self._proactive_ready = True
+            self.imitate_btn.show()
             self._drawer_open = True
             self._refresh_imitate_ui()
             self._sync_target_width()
-            self.input.setPlaceholderText(f"{summary} — 点右侧【自动接力】完成剩余操作")
+            self.input.setPlaceholderText(f"{summary} — 点右侧【主动接力】完成剩余操作")
 
     def physical_rect(self) -> tuple[int, int, int, int]:
         if sys.platform == "win32":
@@ -626,7 +678,43 @@ class SkydiveCommandBar(QWidget):
         self._on_submit(text)
         self._collapse_timer.start(220)
 
+    def _refresh_action_btn_ui(self) -> None:
+        if self._collab_waiting:
+            self.action_btn.hide()
+            return
+        self.action_btn.show()
+        if self._agent_state == AgentState.PAUSED:
+            self.action_btn.setText("▶ 继续")
+            self.action_btn.setToolTip("继续执行")
+            self.action_btn.setStyleSheet(self._pill_css("rgba(255, 159, 10, 225)", "#111114", "rgba(255,255,255,45)"))
+        elif self._agent_state in (AgentState.ACTING, AgentState.GUIDING):
+            self.action_btn.setText("■ 停止")
+            self.action_btn.setToolTip("立即停止当前 AI 操作")
+            self.action_btn.setStyleSheet(self._pill_css("rgba(255, 69, 58, 225)", "#FFFFFF", "rgba(255,255,255,55)"))
+        else:
+            self.action_btn.setText("发送")
+            self.action_btn.setToolTip("发送指令")
+            self.action_btn.setStyleSheet(self._pill_css("rgba(10, 132, 255, 215)", "#FFFFFF", "rgba(255,255,255,40)"))
+
+    def _click_primary_action(self) -> None:
+        if self._agent_state == AgentState.PAUSED:
+            self._on_toggle_pause()
+            return
+        if self._agent_state in (AgentState.ACTING, AgentState.GUIDING) and not self.input.text().strip():
+            self._restore_external_focus()
+            self.stop_speech()
+            self._on_submit("/stop")
+            return
+        self._submit_input()
+
+    def _click_apikey(self) -> None:
+        if self._on_open_apikey is not None:
+            self._on_open_apikey()
+        else:
+            self._on_submit("/apikey")
+
     def update_agent_state(self, state: AgentState) -> None:
+        self._agent_state = state
         self._set_dot_rgb(STATE_COLORS.get(state, (10, 132, 255)))
         if state == AgentState.PAUSED:
             self.pause_btn.setText("▶")
@@ -634,8 +722,10 @@ class SkydiveCommandBar(QWidget):
         else:
             self.pause_btn.setText("⏸")
             self.pause_btn.setStyleSheet(self._circle_btn_css("rgba(255, 255, 255, 14)", "#AEAEB2"))
+        self._refresh_action_btn_ui()
 
     def _refresh_bg_ui(self) -> None:
+        view_lbl = "看画面" if self._simple_ui else "视窗"
         if self._bg_mode:
             self.bg_mode_btn.setText("后台")
             self.bg_mode_btn.setToolTip("当前：独立后台工作台（默认开启，不抢鼠标）— 点击切换至前台桌面")
@@ -643,12 +733,12 @@ class SkydiveCommandBar(QWidget):
                 self._pill_css("rgba(255, 255, 255, 24)", "#F5F5F7", "rgba(255, 255, 255, 42)")
             )
             if self._bg_busy:
-                self.popup_btn.setText("● 视窗")
+                self.popup_btn.setText(f"● {view_lbl}")
                 self.popup_btn.setStyleSheet(
                     self._pill_css("rgba(48, 209, 88, 38)", "#30D158", "rgba(48, 209, 88, 110)")
                 )
             else:
-                self.popup_btn.setText("视窗")
+                self.popup_btn.setText(view_lbl)
                 self.popup_btn.setStyleSheet(
                     self._pill_css("rgba(255, 255, 255, 13)", "#D1D1D6", "rgba(255, 255, 255, 20)")
                 )
@@ -658,7 +748,7 @@ class SkydiveCommandBar(QWidget):
             self.bg_mode_btn.setStyleSheet(
                 self._pill_css("rgba(10, 132, 255, 42)", "#64D2FF", "rgba(10, 132, 255, 115)")
             )
-            self.popup_btn.setText("视窗")
+            self.popup_btn.setText(view_lbl)
             self.popup_btn.setStyleSheet(
                 self._pill_css("rgba(255, 255, 255, 8)", "#636366", "rgba(255, 255, 255, 12)")
             )
@@ -1306,6 +1396,9 @@ class SkydiveOverlay(QWidget):
         self._bg_mode_active = True
         self._active_region_norm: Optional[tuple[float, float, float, float]] = None
         self._region_selector: Optional["_SkydiveRegionSelector"] = None
+        self._apikey_dialog: Optional["SkydiveApiKeyDialog"] = None
+        self._get_current_key_fn: Optional[Callable[[], str]] = None
+        self._on_apikey_saved_fn: Optional[Callable[[str, str, str, str], None]] = None
         self.command_bar: Optional[SkydiveCommandBar] = None
         self.mesh_panel: Optional["SkydiveMeshPanel"] = None
         self.bg_popup: Optional[SkydiveBackgroundPopup] = None
@@ -1336,10 +1429,49 @@ class SkydiveOverlay(QWidget):
     def attach_bg_popup(self, popup: SkydiveBackgroundPopup) -> None:
         self.bg_popup = popup
 
+    def attach_apikey_handler(
+        self,
+        get_current_key_fn: Callable[[], str],
+        on_saved_fn: Callable[[str, str, str, str], None],
+    ) -> None:
+        self._get_current_key_fn = get_current_key_fn
+        self._on_apikey_saved_fn = on_saved_fn
+
+    def open_apikey_dialog(self, reason: str = "", pending_task: str = "") -> None:
+        if self._apikey_dialog is not None and self._apikey_dialog.isVisible():
+            self._apikey_dialog.set_pending_context(reason=reason, pending_task=pending_task)
+            self._apikey_dialog.raise_()
+            self._apikey_dialog.activateWindow()
+            return
+        cur_key = self._get_current_key_fn() if callable(self._get_current_key_fn) else ""
+
+        def _saved(api_key: str, base_url: str, model: str, resume_task: str) -> None:
+            if callable(self._on_apikey_saved_fn):
+                self._on_apikey_saved_fn(api_key, base_url, model, resume_task)
+
+        dlg = SkydiveApiKeyDialog(
+            monitor_geo=self.geometry(),
+            initial_key=cur_key,
+            reason=reason,
+            pending_task=pending_task,
+            allow_demo_fallback=False,
+            on_saved=_saved,
+            exclude_from_capture=self._exclude_from_capture,
+        )
+        self._apikey_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
     def close(self) -> bool:  # type: ignore[override]
         if self._region_selector is not None:
             try:
                 self._region_selector.close()
+            except RuntimeError:
+                pass
+        if self._apikey_dialog is not None:
+            try:
+                self._apikey_dialog.close()
             except RuntimeError:
                 pass
         if self.bg_popup is not None:
@@ -1517,6 +1649,27 @@ class SkydiveOverlay(QWidget):
         elif ev.kind == "toggle_bg_popup":
             if self.bg_popup is not None:
                 self.bg_popup.toggle_popup()
+        elif ev.kind == "open_apikey_dialog":
+            self.open_apikey_dialog(
+                reason=str(p.get("reason", "")),
+                pending_task=str(p.get("pending_task", "")),
+            )
+        elif ev.kind == "confirm_action":
+            summary = str(p.get("summary", "执行敏感操作"))
+            res_box = p.get("result")
+            done_ev = p.get("event")
+            approved = False
+            try:
+                approved = SkydiveConfirmDialog.ask(
+                    monitor_geo=self.geometry(),
+                    summary=summary,
+                    exclude_from_capture=self._exclude_from_capture,
+                )
+            finally:
+                if isinstance(res_box, list) and res_box:
+                    res_box[0] = bool(approved)
+                if hasattr(done_ev, "set"):
+                    done_ev.set()
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
         now = time.monotonic()
@@ -1674,6 +1827,11 @@ class SkydiveOverlay(QWidget):
         if self._region_selector is not None:
             try:
                 self._region_selector.close()
+            except RuntimeError:
+                pass
+        if self._apikey_dialog is not None:
+            try:
+                self._apikey_dialog.close()
             except RuntimeError:
                 pass
 
@@ -2434,3 +2592,324 @@ class _SkydiveRegionSelector(QWidget):
         p.setPen(QColor(245, 245, 247))
         p.drawText(brect, Qt.AlignmentFlag.AlignCenter, banner)
         p.end()
+
+
+class SkydiveApiKeyDialog(QDialog):
+    """One-time foolproof DeepSeek API Key onboarding card for non-technical desktop users."""
+
+    def __init__(
+        self,
+        monitor_geo,
+        initial_key: str = "",
+        reason: str = "",
+        pending_task: str = "",
+        allow_demo_fallback: bool = True,
+        on_saved: Optional[Callable[[str, str, str, str], None]] = None,
+        exclude_from_capture: bool = True,
+    ) -> None:
+        super().__init__(None)
+        self._exclude_from_capture = exclude_from_capture
+        self._on_saved = on_saved
+        self._pending_task = pending_task
+        self._demo_requested = False
+        self._verify_result: Optional[dict[str, Any]] = None
+        self._drag_offset: Optional[QPoint] = None
+
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Dialog
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        w, h = 480, 305
+        self.setFixedSize(w, h)
+        cx = monitor_geo.x() + (monitor_geo.width() - w) // 2
+        cy = monitor_geo.y() + max(60, (monitor_geo.height() - h) // 2 - 30)
+        self.move(cx, cy)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(28, 24, 28, 24)
+        root.setSpacing(12)
+
+        top_row = QHBoxLayout()
+        title = QLabel("✦ 欢迎使用 CoDive 智能电脑助手")
+        title.setStyleSheet(f"color: #F5F5F7; font-size: 16.5px; font-weight: 700; font-family: {APPLE_FONT_CSS}; background: transparent;")
+        top_row.addWidget(title)
+        top_row.addStretch(1)
+        close_btn = QPushButton("×")
+        close_btn.setFixedSize(26, 26)
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.setStyleSheet(
+            "QPushButton { background: rgba(255,255,255,14); color: #AEAEB2; border: none; border-radius: 13px; font-size: 15px; }"
+            "QPushButton:hover { background: rgba(255,69,58,210); color: #FFFFFF; }"
+        )
+        close_btn.clicked.connect(self.reject)
+        top_row.addWidget(close_btn)
+        root.addLayout(top_row)
+
+        sub = QLabel("只需粘贴一次 DeepSeek API 密钥，以后打开就能直接打字或说话让电脑帮你做事。")
+        sub.setWordWrap(True)
+        sub.setStyleSheet(f"color: #AEAEB2; font-size: 12.5px; line-height: 1.45; font-family: {APPLE_FONT_CSS}; background: transparent;")
+        root.addWidget(sub)
+
+        inp_row = QHBoxLayout()
+        inp_row.setSpacing(7)
+        self.key_input = QLineEdit()
+        self.key_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key_input.setPlaceholderText("在此粘贴 sk- 开头的 DeepSeek 密钥…")
+        if initial_key:
+            self.key_input.setText(initial_key)
+        self.key_input.setFixedHeight(38)
+        self.key_input.setStyleSheet(
+            f"QLineEdit {{ background: rgba(255,255,255,12); color: #F5F5F7; border: 1px solid rgba(255,255,255,32); "
+            f"border-radius: 10px; padding: 0 12px; font-size: 13px; font-family: {APPLE_FONT_CSS}; }}"
+            "QLineEdit:focus { border: 1px solid #0A84FF; background: rgba(255,255,255,18); }"
+        )
+        self.key_input.returnPressed.connect(self._click_save)
+        inp_row.addWidget(self.key_input, stretch=1)
+
+        self.paste_btn = QPushButton("粘贴")
+        self.paste_btn.setFixedHeight(38)
+        self.paste_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.paste_btn.setStyleSheet(
+            f"QPushButton {{ background: rgba(255,255,255,16); color: #F5F5F7; border: 1px solid rgba(255,255,255,26); "
+            f"border-radius: 10px; padding: 0 13px; font-size: 12.5px; font-weight: 600; font-family: {APPLE_FONT_CSS}; }}"
+            "QPushButton:hover { background: rgba(255,255,255,28); }"
+        )
+        self.paste_btn.clicked.connect(self._paste_clipboard)
+        inp_row.addWidget(self.paste_btn)
+
+        self.eye_btn = QPushButton("显示")
+        self.eye_btn.setFixedHeight(38)
+        self.eye_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.eye_btn.setStyleSheet(
+            f"QPushButton {{ background: rgba(255,255,255,10); color: #AEAEB2; border: 1px solid rgba(255,255,255,20); "
+            f"border-radius: 10px; padding: 0 11px; font-size: 12px; font-family: {APPLE_FONT_CSS}; }}"
+            "QPushButton:hover { color: #FFFFFF; }"
+        )
+        self.eye_btn.clicked.connect(self._toggle_echo)
+        inp_row.addWidget(self.eye_btn)
+        root.addLayout(inp_row)
+
+        link_btn = QPushButton("没有密钥？点此打开 DeepSeek 官网 30 秒免费获取 ↗")
+        link_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        link_btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: #64D2FF; border: none; text-align: left; "
+            f"padding: 2px 0; font-size: 12px; font-weight: 600; font-family: {APPLE_FONT_CSS}; }}"
+            "QPushButton:hover { color: #99E2FF; text-decoration: underline; }"
+        )
+        link_btn.clicked.connect(lambda: webbrowser.open(DEEPSEEK_KEY_PORTAL_URL))
+        root.addWidget(link_btn)
+
+        self.status_lbl = QLabel(reason or "密钥仅加密保存在您自己的电脑本地，绝不上传第三方。")
+        self.status_lbl.setWordWrap(True)
+        self.status_lbl.setStyleSheet(
+            f"color: {'#FF9F0A' if reason else '#8E8E93'}; font-size: 12px; font-family: {APPLE_FONT_CSS}; background: transparent;"
+        )
+        root.addWidget(self.status_lbl)
+        root.addStretch(1)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+        if allow_demo_fallback:
+            self.secondary_btn = QPushButton("先免密钥体验演示")
+            self.secondary_btn.clicked.connect(self._choose_demo)
+        else:
+            self.secondary_btn = QPushButton("稍后再说")
+            self.secondary_btn.clicked.connect(self.reject)
+        self.secondary_btn.setFixedHeight(38)
+        self.secondary_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.secondary_btn.setStyleSheet(
+            f"QPushButton {{ background: rgba(255,255,255,12); color: #D1D1D6; border: 1px solid rgba(255,255,255,22); "
+            f"border-radius: 11px; padding: 0 16px; font-size: 12.5px; font-weight: 600; font-family: {APPLE_FONT_CSS}; }}"
+            "QPushButton:hover { background: rgba(255,255,255,22); color: #FFFFFF; }"
+        )
+        btn_row.addWidget(self.secondary_btn)
+        btn_row.addStretch(1)
+
+        self.save_btn = QPushButton("保存并开始使用")
+        self.save_btn.setFixedHeight(38)
+        self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.save_btn.setStyleSheet(
+            f"QPushButton {{ background: #0A84FF; color: #FFFFFF; border: none; "
+            f"border-radius: 11px; padding: 0 22px; font-size: 13.5px; font-weight: 700; font-family: {APPLE_FONT_CSS}; }}"
+            "QPushButton:hover { background: #2B95FF; }"
+            "QPushButton:disabled { background: rgba(10,132,255,110); color: rgba(255,255,255,160); }"
+        )
+        self.save_btn.clicked.connect(self._click_save)
+        btn_row.addWidget(self.save_btn)
+        root.addLayout(btn_row)
+
+        self._poll_timer = QTimer(self)
+        self._poll_timer.timeout.connect(self._check_verify_done)
+
+    @property
+    def demo_requested(self) -> bool:
+        return self._demo_requested
+
+    def set_pending_context(self, reason: str = "", pending_task: str = "") -> None:
+        if pending_task:
+            self._pending_task = pending_task
+        if reason:
+            self.status_lbl.setText(reason)
+            self.status_lbl.setStyleSheet(f"color: #FF9F0A; font-size: 12px; font-family: {APPLE_FONT_CSS}; background: transparent;")
+
+    def _paste_clipboard(self) -> None:
+        clip = QGuiApplication.clipboard()
+        txt = clean_pasted_api_key(clip.text() if clip is not None else "")
+        if txt:
+            self.key_input.setText(txt)
+            self.status_lbl.setText("✓ 已从剪贴板粘贴，点击右下角【保存并开始使用】即可。")
+            self.status_lbl.setStyleSheet(f"color: #30D158; font-size: 12px; font-family: {APPLE_FONT_CSS}; background: transparent;")
+
+    def _toggle_echo(self) -> None:
+        if self.key_input.echoMode() == QLineEdit.EchoMode.Password:
+            self.key_input.setEchoMode(QLineEdit.EchoMode.Normal)
+            self.eye_btn.setText("隐藏")
+        else:
+            self.key_input.setEchoMode(QLineEdit.EchoMode.Password)
+            self.eye_btn.setText("显示")
+
+    def _choose_demo(self) -> None:
+        self._demo_requested = True
+        self.reject()
+
+    def _click_save(self) -> None:
+        cleaned = clean_pasted_api_key(self.key_input.text())
+        if not cleaned or len(cleaned) < 10:
+            self.status_lbl.setText("请先粘贴完整的 DeepSeek API 密钥（以 sk- 开头）。")
+            self.status_lbl.setStyleSheet(f"color: #FF453A; font-size: 12px; font-family: {APPLE_FONT_CSS}; background: transparent;")
+            return
+        self.key_input.setText(cleaned)
+        self.save_btn.setEnabled(False)
+        self.save_btn.setText("正在连接验证…")
+        self.status_lbl.setText("正在连接 DeepSeek 验证密钥可用性…")
+        self.status_lbl.setStyleSheet(f"color: #64D2FF; font-size: 12px; font-family: {APPLE_FONT_CSS}; background: transparent;")
+        self._verify_result = None
+
+        def _worker() -> None:
+            self._verify_result = verify_deepseek_api_key(
+                cleaned,
+                base_url=DEEPSEEK_DEFAULT_BASE_URL,
+                preferred_model=DEEPSEEK_DEFAULT_MODEL,
+            )
+
+        threading.Thread(target=_worker, name="codive-key-verify", daemon=True).start()
+        self._poll_timer.start(40)
+
+    def _check_verify_done(self) -> None:
+        res = self._verify_result
+        if res is None:
+            return
+        self._poll_timer.stop()
+        self.save_btn.setEnabled(True)
+        self.save_btn.setText("保存并开始使用")
+        if not res.get("ok"):
+            self.status_lbl.setText(str(res.get("error") or "验证未通过，请检查密钥是否正确。"))
+            self.status_lbl.setStyleSheet(f"color: #FF453A; font-size: 12px; font-family: {APPLE_FONT_CSS}; background: transparent;")
+            return
+        key = str(res["api_key"])
+        base = str(res.get("base_url") or DEEPSEEK_DEFAULT_BASE_URL)
+        model = str(res.get("model") or DEEPSEEK_DEFAULT_MODEL)
+        save_user_settings(api_key=key, base_url=base, model=model, provider="openai_compat")
+        if self._on_saved is not None:
+            self._on_saved(key, base, model, self._pending_task)
+        self.accept()
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        _paint_glass_surface(self, radius=20.0, pad=8.0, bg_alpha=246, rim_alpha=44)
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        if sys.platform == "win32" and self._exclude_from_capture:
+            try:
+                ctypes.windll.user32.SetWindowDisplayAffinity(int(self.winId()), 0x00000011)
+            except Exception:
+                pass
+        self.key_input.setFocus()
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() < 52:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, event) -> None:  # type: ignore[override]
+        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+
+    def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
+        self._drag_offset = None
+
+
+class SkydiveConfirmDialog(QDialog):
+    """Plain-Chinese GUI safety confirmation card replacing console-only `input()` for sensitive actions."""
+
+    def __init__(self, monitor_geo, summary: str, exclude_from_capture: bool = True) -> None:
+        super().__init__(None)
+        self._exclude_from_capture = exclude_from_capture
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Dialog
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        w, h = 435, 225
+        self.setFixedSize(w, h)
+        cx = monitor_geo.x() + (monitor_geo.width() - w) // 2
+        cy = monitor_geo.y() + max(80, (monitor_geo.height() - h) // 2)
+        self.move(cx, cy)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(26, 22, 26, 22)
+        root.setSpacing(12)
+
+        title = QLabel("🛡️ 安全保护：请确认此操作")
+        title.setStyleSheet(f"color: #FF9F0A; font-size: 15.5px; font-weight: 700; font-family: {APPLE_FONT_CSS}; background: transparent;")
+        root.addWidget(title)
+
+        desc = QLabel(f"CoDive 即将执行可能涉及提交、删除或付款的动作：\n{summary[:140]}")
+        desc.setWordWrap(True)
+        desc.setStyleSheet(f"color: #F5F5F7; font-size: 12.8px; line-height: 1.45; font-family: {APPLE_FONT_CSS}; background: transparent;")
+        root.addWidget(desc)
+        root.addStretch(1)
+
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        cancel_btn = QPushButton("取消，不要执行")
+        cancel_btn.setFixedHeight(36)
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_btn.setStyleSheet(
+            f"QPushButton {{ background: rgba(255,255,255,15); color: #F5F5F7; border: 1px solid rgba(255,255,255,28); "
+            f"border-radius: 10px; padding: 0 18px; font-size: 12.5px; font-weight: 600; font-family: {APPLE_FONT_CSS}; }}"
+            "QPushButton:hover { background: rgba(255,255,255,28); }"
+        )
+        cancel_btn.clicked.connect(self.reject)
+        row.addWidget(cancel_btn)
+        row.addStretch(1)
+
+        ok_btn = QPushButton("允许执行")
+        ok_btn.setFixedHeight(36)
+        ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        ok_btn.setStyleSheet(
+            f"QPushButton {{ background: #FF9F0A; color: #111114; border: none; "
+            f"border-radius: 10px; padding: 0 22px; font-size: 13px; font-weight: 700; font-family: {APPLE_FONT_CSS}; }}"
+            "QPushButton:hover { background: #FFB340; }"
+        )
+        ok_btn.clicked.connect(self.accept)
+        row.addWidget(ok_btn)
+        root.addLayout(row)
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        _paint_glass_surface(self, radius=18.0, pad=8.0, bg_alpha=246, rim_alpha=44)
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        if sys.platform == "win32" and self._exclude_from_capture:
+            try:
+                ctypes.windll.user32.SetWindowDisplayAffinity(int(self.winId()), 0x00000011)
+            except Exception:
+                pass
+
+    @classmethod
+    def ask(cls, monitor_geo, summary: str, exclude_from_capture: bool = True) -> bool:
+        dlg = cls(monitor_geo=monitor_geo, summary=summary, exclude_from_capture=exclude_from_capture)
+        return dlg.exec() == int(QDialog.DialogCode.Accepted)

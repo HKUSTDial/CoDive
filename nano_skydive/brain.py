@@ -17,8 +17,12 @@ import httpx
 import numpy as np
 from PIL import Image, ImageDraw
 import websockets
-from google import genai
-from google.genai import types
+try:
+    from google import genai
+    from google.genai import types
+except Exception:  # pragma: no cover - optional in slim standalone DeepSeek .exe builds
+    genai = None  # type: ignore[assignment]
+    types = None  # type: ignore[assignment]
 
 from .actor import DesktopActor, SafetyGuard
 from .audio import AudioDuplex, synthesize_tts_mp3
@@ -35,6 +39,7 @@ from .frontier import (
 )
 from .grounder import VisualGrounder
 from .imitate import DemoStep, LearnerStepWatcher, TrajectoryRecorder, build_imitation_prompt
+from .onboarding import format_friendly_api_error, has_usable_api_key
 from .protocol import (
     TOOL_SCHEMAS,
     AgentState,
@@ -436,7 +441,10 @@ _COLLAB_PHRASES = (
     "一步步", "一步一步", "分步", "和我一起", "一起挑", "每步问我",
     "我自己点", "我自己选", "step by step", "work with me",
 )
-_TEACH_PHRASES = ("手把手教我", "教我怎么", "别替我点", "实时指引", "teach me how")
+_TEACH_PHRASES = (
+    "手把手教我", "教我怎么", "别替我点", "实时指引", "只指路", "指给我看",
+    "在哪点", "点哪里", "怎么操作", "teach me how",
+)
 
 
 _PURE_STOP_PHRASES = {
@@ -1062,9 +1070,42 @@ class OpenAICompatBrain:
         self._task_lock = asyncio.Lock()
         self.perception = ContinuousPerceptionBuffer(streamer, fps=5.0)
         self.rsi_engine: Optional[RSIEngine] = getattr(dispatcher, "rsi_engine", None)
+        self._text_only_fallback: bool = False
         resolved_profile = infer_coord_profile(config.openai_model, config.provider, config.coord_space)
         if hasattr(self.dispatcher, "coord_harness"):
             self.dispatcher.coord_harness.profile = resolved_profile
+
+    def _current_endpoint_and_headers(self) -> tuple[str, dict[str, str]]:
+        """Read latest base_url & API key dynamically so GUI key updates work immediately without restart."""
+        base_url = self.config.openai_base_url.rstrip("/")
+        headers = {"Content-Type": "application/json"}
+        if self.config.openai_api_key:
+            headers["Authorization"] = f"Bearer {self.config.openai_api_key}"
+        return base_url, headers
+
+    async def _build_structural_screen_text_fallback(self) -> str:
+        """Build a 0-screenshot normalized (0..1000) UI control tree + clean page text for text-only endpoints (e.g. deepseek-chat)."""
+        lines = [
+            "[STRUCTURAL UI SNAPSHOT — Text-mode coordinate tree (normalized 0..1000 screen grid, top-left=(0,0))]:"
+        ]
+        actor_obj = getattr(self.dispatcher, "actor", None)
+        q_fn = getattr(actor_obj, "query_interactive_controls", None)
+        controls = await asyncio.to_thread(q_fn) if callable(q_fn) else []
+        if isinstance(controls, list) and controls:
+            lines.append(f"Interactive UI Controls ({min(80, len(controls))} items — pass center (x, y) to click/type_text):")
+            for idx, c in enumerate(controls[:80], 1):
+                ed = " [editable]" if getattr(c, "is_editable", False) else ""
+                lbl = str(getattr(c, "label", "") or getattr(c, "tag", "control"))[:72]
+                role = str(getattr(c, "role", "") or getattr(c, "tag", "el"))
+                lines.append(f"  [{idx}] {role}{ed} {lbl!r} -> center=({c.cx:.0f}, {c.cy:.0f})")
+        else:
+            lines.append("  (No active DOM/Win32 controls opened yet — use `open_url` to search/open web pages or `launch_app` / `window_control`!)")
+        if actor_obj is not None and getattr(actor_obj, "effective_background_active", False):
+            p_info = await asyncio.to_thread(ContextBridge.grab, actor_obj, "page", 1800)
+            p_txt = str(p_info.get("content") or "").strip()
+            if p_txt:
+                lines.append(f"Visible Page Text:\n{p_txt[:1800]}")
+        return "\n".join(lines)
 
     def _collect_partner_clicks_norm(self) -> list[Any]:
         out: list[Any] = []
@@ -1124,10 +1165,7 @@ class OpenAICompatBrain:
             pass
 
     async def run(self, stop_event: asyncio.Event) -> None:
-        base_url = self.config.openai_base_url.rstrip("/")
-        headers = {"Content-Type": "application/json"}
-        if self.config.openai_api_key:
-            headers["Authorization"] = f"Bearer {self.config.openai_api_key}"
+        base_url, headers = self._current_endpoint_and_headers()
         if self.mesh_hub is not None:
             await self.mesh_hub.start()
         self.perception.start(stop_event)
@@ -1143,7 +1181,7 @@ class OpenAICompatBrain:
                 stop_event.set()
             return
 
-        print(f"[CoDive] Ready ({self.config.openai_model}). Use floating desktop bar, 🎙️ mic, 👣 示范, or terminal:")
+        print(f"[CoDive] Ready ({self.config.openai_model}). Use floating desktop bar, 🎙️ mic, or terminal:")
         text_q: asyncio.Queue[str] = asyncio.Queue()
         reader = asyncio.create_task(_stdin_line_reader(text_q, stop_event))
         ui_reader = asyncio.create_task(_ui_queue_reader(text_q, self.ui_queue, stop_event))
@@ -1151,10 +1189,21 @@ class OpenAICompatBrain:
         try:
             while not stop_event.is_set() and self.guard.state != AgentState.STOPPED:
                 task_str = await text_q.get()
+                base_url, headers = self._current_endpoint_and_headers()
                 low = task_str.strip().lower()
                 if low in ("/quit", "/exit"):
                     stop_event.set()
                     break
+                if low in ("/apikey", "/key", "/settings"):
+                    self.emit_overlay(OverlayEvent("open_apikey_dialog", {}))
+                    continue
+                if low == "/stop":
+                    self._followup_queue.clear()
+                    self.guard.interrupt("User clicked Stop button")
+                    await self._cancel_and_await(active_task)
+                    self.guard.set_state(AgentState.WATCHING, "已停止当前操作")
+                    self.emit_overlay(OverlayEvent("toast", {"text": "⏹ 已停止当前操作"}))
+                    continue
                 if low == "/clear_context":
                     self._unfinished_goal = ""
                     self._completed_steps.clear()
@@ -1414,6 +1463,34 @@ class OpenAICompatBrain:
     ) -> None:
         task_epoch = self.guard.current_task_epoch
         self.last_trace = []
+        cfg_base, dyn_headers = self._current_endpoint_and_headers()
+        base_url = (base_url or cfg_base).rstrip("/")
+        if headers:
+            merged_hdr = dict(headers)
+            if "Authorization" not in merged_hdr and "Authorization" in dyn_headers:
+                merged_hdr["Authorization"] = dyn_headers["Authorization"]
+            headers = merged_hdr
+        else:
+            headers = dyn_headers
+
+        # Foolproof consumer guard: if user submitted a task before entering an API key (and not running mock/local),
+        # gently pop open the 1-time DeepSeek API key card instead of failing with a raw HTTP 401!
+        if (
+            not has_usable_api_key(self.config)
+            and "127.0.0.1" not in base_url
+            and "localhost" not in base_url
+        ):
+            self.emit_overlay(
+                OverlayEvent(
+                    "open_apikey_dialog",
+                    {
+                        "reason": "只需填入一次 DeepSeek 密钥即可开始帮你操作",
+                        "pending_task": raw_goal or task,
+                    },
+                )
+            )
+            self.emit_overlay(OverlayEvent("toast", {"text": "🔑 请先粘贴一次 DeepSeek API 密钥即可开始使用", "duration": 4.5}))
+            return
         if not self._unfinished_goal:
             self._unfinished_goal = raw_goal or task
         elif raw_goal:
@@ -1672,19 +1749,23 @@ class OpenAICompatBrain:
                         prompt = f"{prompt}\n\n{epilogue_hints}"
 
                     user_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-                    if step == 0 and demo_map_jpeg:
+                    if self._text_only_fallback:
+                        struct_snap = await self._build_structural_screen_text_fallback()
+                        user_parts.append({"type": "text", "text": struct_snap})
+                    elif step == 0 and demo_map_jpeg:
                         b64_demo = base64.b64encode(demo_map_jpeg).decode("ascii")
                         user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_demo}"}})
-                    if has_phone and b64_phone:
-                        user_parts.append({"type": "text", "text": '[LIVE SCREEN 1 — device="pc" (Desktop PC, normalized 0..1000)]:'})
-                        user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
-                        user_parts.append({"type": "text", "text": '[LIVE SCREEN 2 — device="phone" (Android Phone, normalized 0..1000)]:'})
-                        user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_phone}"}})
-                    else:
-                        user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
-                        if delta_zoom_b64:
-                            user_parts.append({"type": "text", "text": "[Δ HIGH-RES CHANGED P-FRAME PATCH (newly updated UI region closeup)]:"})
-                            user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{delta_zoom_b64}"}})
+                    if not self._text_only_fallback:
+                        if has_phone and b64_phone:
+                            user_parts.append({"type": "text", "text": '[LIVE SCREEN 1 — device="pc" (Desktop PC, normalized 0..1000)]:'})
+                            user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+                            user_parts.append({"type": "text", "text": '[LIVE SCREEN 2 — device="phone" (Android Phone, normalized 0..1000)]:'})
+                            user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_phone}"}})
+                        else:
+                            user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+                            if delta_zoom_b64:
+                                user_parts.append({"type": "text", "text": "[Δ HIGH-RES CHANGED P-FRAME PATCH (newly updated UI region closeup)]:"})
+                                user_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{delta_zoom_b64}"}})
                     messages.append({"role": "user", "content": user_parts})
 
                     if use_stream_act:
@@ -1800,10 +1881,19 @@ class OpenAICompatBrain:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                err_msg = f"API Error: {str(exc)[:68]}"
-                print(f"[CoDive] {err_msg}", file=sys.stderr)
-                self.emit_overlay(OverlayEvent("toast", {"text": err_msg, "duration": 5.0}))
+                friendly_msg, reopen_key = format_friendly_api_error(exc)
+                print(f"[CoDive] {friendly_msg} ({exc})", file=sys.stderr)
+                self.emit_overlay(OverlayEvent("toast", {"text": friendly_msg, "duration": 5.5}))
+                if reopen_key:
+                    self.emit_overlay(
+                        OverlayEvent(
+                            "open_apikey_dialog",
+                            {"reason": friendly_msg, "pending_task": raw_goal or ""},
+                        )
+                    )
             finally:
+                if self.guard.state in (AgentState.ACTING, AgentState.GUIDING) and not self._collab_session_active:
+                    self.guard.set_state(AgentState.WATCHING, "就绪")
                 _finalize_rsi_episode(succeeded=False)
                 if self.dispatcher.actor.collab_mode != saved_actor_mode:
                     self.dispatcher.actor.collab_mode = saved_actor_mode
@@ -1953,6 +2043,27 @@ class OpenAICompatBrain:
 
             try:
                 async with client.stream("POST", f"{base_url}/chat/completions", headers=headers, json=payload) as resp:
+                    if getattr(resp, "status_code", 200) in (400, 404, 422) and attempt == 0 and not self._text_only_fallback:
+                        err_body = (await resp.aread()).decode("utf-8", "ignore").lower()
+                        # Seamless fallback if user's DeepSeek key only has text-only `deepseek-chat` (rejecting image_url or model name)!
+                        if any(k in err_body for k in ("model", "image", "multimodal", "vision", "thinking", "content")):
+                            if "deepseek" in base_url.lower() and ("model" in err_body or self.config.openai_model == "deepseek-flash"):
+                                self.config.openai_model = "deepseek-chat"
+                                payload["model"] = "deepseek-chat"
+                            payload.pop("thinking", None)
+                            self._text_only_fallback = True
+                            if hasattr(self.dispatcher, "coord_harness"):
+                                self.dispatcher.coord_harness.profile = "norm_1000"
+                            if hasattr(self.dispatcher, "grounder"):
+                                self.dispatcher.grounder.mode = "none"
+                            struct_snap = await self._build_structural_screen_text_fallback()
+                            for m in payload["messages"]:
+                                if isinstance(m.get("content"), list):
+                                    txt_only = [c for c in m["content"] if c.get("type") != "image_url"]
+                                    if m is payload["messages"][-1]:
+                                        txt_only.append({"type": "text", "text": struct_snap})
+                                    m["content"] = txt_only
+                            continue
                     resp.raise_for_status()
                     async for line in resp.aiter_lines():
                         if self.guard.should_abort(epoch)[0] or residual_brake_triggered:
@@ -1976,19 +2087,19 @@ class OpenAICompatBrain:
                 if not residual_brake_triggered:
                     for kind, ev in parser.flush():
                         handle_parsed(kind, ev)
-
-                stream_eof = True
-                act_ready.set()
-                await worker
                 break
             except (httpx.TransportError, httpx.TimeoutException):
-                stream_eof = True
-                act_ready.set()
-                await worker
                 if attempt == 0 and not action_logs and not self.guard.should_abort(epoch)[0]:
                     await asyncio.sleep(0.6)
                     continue
                 raise
+            finally:
+                stream_eof = True
+                act_ready.set()
+                try:
+                    await worker
+                except Exception:
+                    pass
 
         joined = "".join(full_text)
         if not said_any and not action_logs and joined.strip():

@@ -11,8 +11,12 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 import httpx
-from google import genai
-from google.genai import types
+try:
+    from google import genai
+    from google.genai import types
+except Exception:  # pragma: no cover - optional when packaged without google-genai
+    genai = None  # type: ignore[assignment]
+    types = None  # type: ignore[assignment]
 
 from .protocol import Config
 from .screen import ScreenStreamer

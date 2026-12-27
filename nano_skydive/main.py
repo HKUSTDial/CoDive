@@ -22,7 +22,16 @@ from .grounder import VisualGrounder
 from .imitate import TrajectoryRecorder
 from .mesh import MultiDeviceDispatcher, SkydiveMeshHub
 from .mobile_adb import connect_wireless_adb
-from .overlay import NullOverlay, SkydiveBackgroundPopup, SkydiveCommandBar, SkydiveMeshPanel, SkydiveOverlay
+from .onboarding import apply_consumer_defaults_and_saved_key, has_usable_api_key
+from .overlay import (
+    NullOverlay,
+    SkydiveApiKeyDialog,
+    SkydiveBackgroundPopup,
+    SkydiveCommandBar,
+    SkydiveConfirmDialog,
+    SkydiveMeshPanel,
+    SkydiveOverlay,
+)
 from .protocol import AgentState, CollabMode, Config, OverlayEvent
 from .rsi import BackgroundSelfPlayEvolver, RSIEngine
 from .screen import CoordinateMapper, ScreenStreamer, enable_dpi_awareness
@@ -55,6 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model", help="Override model name for the selected provider.")
     p.add_argument("--task", help="Execute an initial instruction immediately and exit.")
     p.add_argument("--mic", action="store_true", help="Start hands-free microphone voice listening immediately.")
+    p.add_argument("--setup-key", action="store_true", help="Open the 1-step DeepSeek API key setup card on startup.")
+    p.add_argument("--pro-ui", action="store_true", help="Show all developer pills (RSI, Region, Foreground/Background, Imitate) in drawer.")
     p.add_argument("--no-bar", action="store_true", help="Hide the bottom floating Spotlight command & voice dock.")
     p.add_argument("--demo", action="store_true", help="Run zero-API-key visual HUD & Tutor showcase (safe dry-run).")
     p.add_argument("--demo-once", action="store_true", help="Run visual demo tour once and exit automatically.")
@@ -196,6 +207,12 @@ def load_config(argv: Optional[list[str]] = None) -> tuple[Config, argparse.Name
         cfg.background_mode = True
         cfg.overlay_enabled = False
 
+    apply_consumer_defaults_and_saved_key(
+        cfg,
+        explicit_provider=bool(args.provider or args.demo or args.demo_once),
+        explicit_base_url=bool(args.base_url),
+        explicit_model=bool(args.model),
+    )
     cfg.__post_init__()
     active_model = cfg.gemini_model if cfg.provider == "gemini" else cfg.openai_model
     resolved_coord = infer_coord_profile(active_model, cfg.provider, cfg.coord_space)
@@ -266,6 +283,21 @@ def main(argv: Optional[list[str]] = None) -> int:
     guard.on_toggle_region = lambda: ui_cmd_queue.put("/region")
     guard.start_listeners()
 
+    def _confirm_sensitive_action(summary: str) -> bool:
+        if app is not None and cfg.overlay_enabled:
+            if threading.current_thread() is threading.main_thread():
+                return SkydiveConfirmDialog.ask(
+                    monitor_geo=overlay.geometry(),
+                    summary=summary,
+                    exclude_from_capture=not (args.capture_overlay or cfg.demo_mode),
+                )
+            done_ev = threading.Event()
+            res_box = [False]
+            emit_overlay(OverlayEvent("confirm_action", {"summary": summary, "event": done_ev, "result": res_box}))
+            done_ev.wait(timeout=60.0)
+            return bool(res_box[0])
+        return _terminal_confirm(summary)
+
     fg_actor = DesktopActor(
         mapper=fg_mapper,
         guard=guard,
@@ -273,7 +305,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         dry_run=cfg.dry_run,
         collab_mode=cfg.collab_mode,
         confirm_sensitive=cfg.confirm_sensitive,
-        confirm_callback=_terminal_confirm,
+        confirm_callback=_confirm_sensitive_action,
         verify_execution=cfg.verify_execution,
         thumb_fn=fg_streamer.quick_thumb,
         phantom_cursor=cfg.phantom_cursor,
@@ -447,6 +479,53 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         overlay.attach_bg_popup(bg_popup)
 
+        def _apply_live_apikey(new_key: str, new_base: str, new_model: str, resume_task: str) -> None:
+            cfg.provider = "openai_compat"
+            cfg.openai_api_key = new_key
+            cfg.openai_base_url = new_base
+            cfg.openai_model = new_model
+            if hasattr(dispatcher, "coord_harness"):
+                dispatcher.coord_harness.profile = infer_coord_profile(new_model, "openai_compat", cfg.coord_space)
+            emit_overlay(
+                OverlayEvent(
+                    "toast",
+                    {"text": "✦ DeepSeek 密钥已保存！直接打字或点『语音』告诉我你想做什么吧", "duration": 4.2},
+                )
+            )
+            if resume_task.strip():
+                ui_cmd_queue.put(resume_task.strip())
+
+        overlay.attach_apikey_handler(
+            get_current_key_fn=lambda: cfg.openai_api_key,
+            on_saved_fn=_apply_live_apikey,
+        )
+
+        # First-launch 1-step DeepSeek onboarding card when no API key is configured yet!
+        if (getattr(args, "setup_key", False) or not has_usable_api_key(cfg)) and not cfg.demo_mode:
+            first_dlg = SkydiveApiKeyDialog(
+                monitor_geo=overlay.geometry(),
+                initial_key=cfg.openai_api_key,
+                allow_demo_fallback=True,
+                on_saved=_apply_live_apikey,
+                exclude_from_capture=not (args.capture_overlay or cfg.demo_mode),
+            )
+            first_dlg.exec()
+            if first_dlg.demo_requested:
+                cfg.demo_mode = True
+                cfg.provider = "mock"
+                cfg.dry_run = True
+                fg_actor.dry_run = True
+                bg_workspace.dry_run = True
+            provider = cfg.provider.lower().strip()
+            uses_vad_listener = provider in ("openai_compat", "mock") or not cfg.voice_enabled
+            if uses_vad_listener and voice_listener is None:
+                voice_listener = VoiceListener(
+                    on_transcript=lambda txt: ui_cmd_queue.put(txt),
+                    on_barge_in=lambda: emit_overlay(OverlayEvent("stop_speech", {})),
+                    on_status=lambda txt, spk: emit_overlay(OverlayEvent("voice_status", {"text": txt, "speaking": spk})),
+                    is_tts_playing=lambda: bool(overlay.command_bar and overlay.command_bar.is_speaking()),
+                )
+
         def toggle_rsi(enabled: bool) -> None:
             rsi_engine.enabled = enabled
             st = rsi_engine.stats_summary()
@@ -464,12 +543,14 @@ def main(argv: Optional[list[str]] = None) -> int:
             on_toggle_bg_mode=lambda en: actor.set_background_mode(en, source="pc"),
             on_toggle_popup=bg_popup.toggle_popup,
             on_toggle_rsi=toggle_rsi,
+            on_open_apikey=lambda: overlay.open_apikey_dialog(),
             rsi_active=rsi_engine.enabled,
             rsi_skills_count=rsi_engine.stats_summary()["skills_count"],
             background_mode=cfg.background_mode,
             exclude_from_capture=not (args.capture_overlay or cfg.demo_mode),
             mic_active=auto_mic if uses_vad_listener else cfg.voice_enabled,
             tts_active=cfg.voice_enabled,
+            simple_ui=not getattr(args, "pro_ui", False),
         )
         overlay.attach_command_bar(bar)
         bar.show()

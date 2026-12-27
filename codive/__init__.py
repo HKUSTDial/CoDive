@@ -14,6 +14,15 @@ from nano_skydive.frontier import (
     UIControlNode,
 )
 from nano_skydive.main import build_parser, load_config, main
+from nano_skydive.onboarding import (
+    DEEPSEEK_DEFAULT_BASE_URL,
+    DEEPSEEK_DEFAULT_MODEL,
+    UserSettings,
+    clean_pasted_api_key,
+    load_user_settings,
+    save_user_settings,
+    verify_deepseek_api_key,
+)
 from nano_skydive.protocol import TOOL_SCHEMAS, AgentState, CollabMode, Config, MonitorRect, OverlayEvent
 from nano_skydive.rsi import BackgroundSelfPlayEvolver, RSIEngine
 from nano_skydive.temporal_codec import (
@@ -50,6 +59,7 @@ __all__ = [
     "TemporalFrameCodec",
     "ToolDispatcher",
     "UIControlNode",
+    "UserSettings",
     "VisualDeltaFocuser",
     "WorkspaceRoutedActor",
     "WorkspaceRoutedStreamer",
@@ -57,7 +67,11 @@ __all__ = [
     "__repo_url__",
     "__version__",
     "build_parser",
+    "clean_pasted_api_key",
     "infer_coord_profile",
     "load_config",
+    "load_user_settings",
     "main",
+    "save_user_settings",
+    "verify_deepseek_api_key",
 ]
