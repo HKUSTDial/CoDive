@@ -270,8 +270,10 @@ def test_command_bar_rsi_badge_ui() -> None:
 
 def test_codive_package_and_env_compat(monkeypatch: pytest.MonkeyPatch) -> None:
     import codive
+    import nano_skydive
 
-    assert codive.__version__ == "0.3.0"
+    assert codive.__version__ == nano_skydive.__version__
+    assert tuple(int(x) for x in codive.__version__.split(".")[:2]) >= (0, 5)
     monkeypatch.setenv("CODIVE_PROVIDER", "openai_compat")
     monkeypatch.setenv("CODIVE_OPENAI_MODEL", "deepseek-flash")
     cfg = codive.Config()

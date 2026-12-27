@@ -31,8 +31,10 @@ from PIL import Image, ImageFilter
 
 SDP_FRAME_SCREEN_JPEG = 0x11
 SDP_FRAME_SCREEN_DELTA = 0x14
+SDP_FRAME_SCREEN_SCROLL = 0x15
 _DELTA_COUNT_STRUCT = struct.Struct(">H")
 _DELTA_TILE_STRUCT = struct.Struct(">HHHHI")  # x, y, w, h, jpg_len (12 bytes)
+_SCROLL_SHIFT_STRUCT = struct.Struct(">h")  # signed int16 dy (y_new = y_old + dy)
 
 
 @dataclass(frozen=True)
@@ -63,13 +65,14 @@ class DirtyRect:
 @dataclass(frozen=True)
 class EncodedVideoPacket:
     is_keyframe: bool
-    frame_type: int  # 0x11 (I-Frame) | 0x14 (P-Frame Dirty-Tile Delta)
+    frame_type: int  # 0x11 (I-Frame) | 0x14 (P-Frame Dirty-Tile Delta) | 0x15 (CopyRect Scroll + Strip Delta)
     width: int
     height: int
     payload: bytes
     dirty_rects: list[DirtyRect] = field(default_factory=list)
     dirty_area_ratio: float = 1.0
     full_iframe_bytes_est: int = 0
+    scroll_dy: int = 0
 
 
 def detect_dirty_macroblocks(
@@ -79,6 +82,7 @@ def detect_dirty_macroblocks(
     grid_rows: int = 10,
     block_mad_threshold: float = 1.8,
     block_max_threshold: float = 32.0,
+    force_dirty_y_span: Optional[tuple[int, int]] = None,
 ) -> tuple[list[DirtyRect], float]:
     """Detect and coalesce changed macroblocks between two `(H, W, 3)` uint8 RGB frames in <0.8ms (catches single-char edits!)."""
     if prev_rgb.shape != cur_rgb.shape or prev_rgb.ndim != 3:
@@ -105,6 +109,16 @@ def detect_dirty_macroblocks(
     # Require at least 3 pixels in the block with strong delta (>= block_max_threshold) or mean shift >= block_mad_threshold
     strong_px = (diff.max(axis=2) >= block_max_threshold).reshape(rows, bh, cols, bw).sum(axis=(1, 3))
     dirty_mask = (block_mad >= block_mad_threshold) | (strong_px >= 3)
+
+    if force_dirty_y_span is not None:
+        fy0 = max(0, int(force_dirty_y_span[0]))
+        fy1 = min(h, int(force_dirty_y_span[1]))
+        if fy1 > fy0:
+            for r in range(rows):
+                ry0 = round((r / float(rows)) * h)
+                ry1 = round(((r + 1) / float(rows)) * h)
+                if ry1 > fy0 and ry0 < fy1:
+                    dirty_mask[r, :] = True
 
     dirty_count = int(np.count_nonzero(dirty_mask))
     if dirty_count == 0:
@@ -188,6 +202,101 @@ def unpack_delta_tiles_payload(payload: bytes) -> list[tuple[int, int, int, int,
     return tiles
 
 
+def apply_vertical_scroll_copyrect(rgb: np.ndarray, dy: int) -> np.ndarray:
+    """Shift an RGB frame vertically by `dy` pixels (`y_new = y_old + dy`), matching RFB CopyRect & PIL/Canvas."""
+    h = rgb.shape[0]
+    out = np.array(rgb, copy=True)
+    if dy < 0:
+        s = -int(dy)
+        if 0 < s < h:
+            out[0 : h - s] = rgb[s:h]
+    elif dy > 0:
+        s = int(dy)
+        if 0 < s < h:
+            out[s:h] = rgb[0 : h - s]
+    return out
+
+
+def estimate_vertical_scroll_shift(
+    prev_rgb: np.ndarray,
+    cur_rgb: np.ndarray,
+    min_shift: int = 12,
+    max_shift_ratio: float = 0.46,
+) -> int:
+    """Estimate global vertical scroll shift `dy` (`y_new = y_old + dy`) in <0.5ms via 1D row luma+gradient profiles."""
+    if prev_rgb.shape != cur_rgb.shape or prev_rgb.ndim != 3:
+        return 0
+    h, w, _ = cur_rgb.shape
+    if h < 80 or w < 80:
+        return 0
+
+    x0 = int(w * 0.10)
+    x1 = max(x0 + 16, int(w * 0.90))
+    p_band = prev_rgb[:, x0:x1:4, :].astype(np.float32)
+    c_band = cur_rgb[:, x0:x1:4, :].astype(np.float32)
+    if p_band.shape[1] < 4:
+        return 0
+
+    p_grad = np.abs(p_band[:, 1:, :] - p_band[:, :-1, :]).mean(axis=(1, 2))[:, None] * 1.5
+    c_grad = np.abs(c_band[:, 1:, :] - c_band[:, :-1, :]).mean(axis=(1, 2))[:, None] * 1.5
+    f_prev = np.concatenate([p_band.mean(axis=1), p_grad], axis=1)
+    f_cur = np.concatenate([c_band.mean(axis=1), c_grad], axis=1)
+
+    y0 = int(h * 0.12)
+    y1 = int(h * 0.88)
+    span = y1 - y0
+    if span < 48:
+        return 0
+
+    # Reject featureless blank canvases so uniform colors never trigger spurious scroll shifts
+    row_texture = float(np.std(f_cur[y0:y1, 0]) + np.std(f_cur[y0:y1, 3]))
+    if row_texture < 2.2:
+        return 0
+
+    err0 = float(np.mean(np.abs(f_cur[y0:y1] - f_prev[y0:y1])))
+    if err0 < 1.5:
+        return 0
+
+    max_s = min(int(h * max_shift_ratio), span - 24)
+    if max_s < min_shift:
+        return 0
+
+    def _shift_err(cand_dy: int) -> float:
+        if cand_dy < 0:
+            s = -cand_dy
+            return float(np.mean(np.abs(f_cur[y0 : y1 - s] - f_prev[y0 + s : y1])))
+        s = cand_dy
+        return float(np.mean(np.abs(f_cur[y0 + s : y1] - f_prev[y0 : y1 - s])))
+
+    best_dy = 0
+    best_err = err0
+    for cand in range(-max_s, -min_shift + 1, 4):
+        e = _shift_err(cand)
+        if e < best_err:
+            best_err, best_dy = e, cand
+    for cand in range(min_shift, max_s + 1, 4):
+        e = _shift_err(cand)
+        if e < best_err:
+            best_err, best_dy = e, cand
+
+    if best_dy == 0:
+        return 0
+
+    # 1-pixel fine refinement around coarse optimum
+    fine_lo = max(-max_s, best_dy - 3)
+    fine_hi = min(max_s, best_dy + 3)
+    for cand in range(fine_lo, fine_hi + 1):
+        if abs(cand) < min_shift:
+            continue
+        e = _shift_err(cand)
+        if e < best_err:
+            best_err, best_dy = e, cand
+
+    if best_err <= 4.8 and best_err < (err0 * 0.42):
+        return int(best_dy)
+    return 0
+
+
 class TemporalFrameCodec:
     """Stateful I-Frame / P-Frame Dirty-Macroblock encoder & decoder for `SDP/1.0` screen streams."""
 
@@ -211,6 +320,7 @@ class TemporalFrameCodec:
         # Live compression telemetry
         self.i_frames: int = 0
         self.p_frames: int = 0
+        self.scroll_frames: int = 0
         self.skipped_frames: int = 0
         self.bytes_sent: int = 0
         self.bytes_iframe_equivalent: int = 0
@@ -277,6 +387,44 @@ class TemporalFrameCodec:
                         full_iframe_bytes_est=est_full,
                     )
 
+            # RFB CopyRect + Residual Strip Motion Compensation (`0x15`) when viewport scrolled vertically!
+            dy = estimate_vertical_scroll_shift(self._ref_rgb, cur_rgb)
+            if abs(dy) >= 12:
+                shifted_ref = apply_vertical_scroll_copyrect(self._ref_rgb, dy)
+                exposed_span = (max(0, h + dy), h) if dy < 0 else (0, min(h, dy))
+                s_rects, s_ratio = detect_dirty_macroblocks(
+                    shifted_ref,
+                    cur_rgb,
+                    grid_cols=self.grid_cols,
+                    grid_rows=self.grid_rows,
+                    force_dirty_y_span=exposed_span,
+                )
+                if s_rects and s_ratio <= 0.68:
+                    scroll_payload = _SCROLL_SHIFT_STRUCT.pack(int(dy)) + pack_delta_tiles_payload(
+                        pil_img, s_rects, quality=self.jpeg_quality + 4
+                    )
+                    est_full = len(raw_jpeg) if raw_jpeg is not None else (self._last_iframe_bytes_est or len(scroll_payload) * 2)
+                    if len(scroll_payload) < int(est_full * 0.78):
+                        for r in s_rects:
+                            shifted_ref[r.y : r.y + r.h, r.x : r.x + r.w] = cur_rgb[r.y : r.y + r.h, r.x : r.x + r.w]
+                        self._ref_rgb = shifted_ref
+                        self._frames_since_iframe += 1
+                        self.p_frames += 1
+                        self.scroll_frames += 1
+                        self.bytes_sent += len(scroll_payload)
+                        self.bytes_iframe_equivalent += est_full
+                        return EncodedVideoPacket(
+                            is_keyframe=False,
+                            frame_type=SDP_FRAME_SCREEN_SCROLL,
+                            width=w,
+                            height=h,
+                            payload=scroll_payload,
+                            dirty_rects=s_rects,
+                            dirty_area_ratio=s_ratio,
+                            full_iframe_bytes_est=est_full,
+                            scroll_dy=dy,
+                        )
+
         # Emit full I-Frame (0x11)
         if raw_jpeg is None:
             buf = io.BytesIO()
@@ -320,6 +468,23 @@ class TemporalFrameCodec:
                 return None
             out = canvas_pil.copy()
             for x, y, tw, th, t_jpg in unpack_delta_tiles_payload(payload):
+                tile = Image.open(io.BytesIO(t_jpg)).convert("RGB")
+                if tile.size != (tw, th) and tw > 0 and th > 0:
+                    tile = tile.resize((tw, th), Image.Resampling.BILINEAR)
+                out.paste(tile, (x, y))
+            return out
+
+        if frame_type == SDP_FRAME_SCREEN_SCROLL:
+            if (
+                canvas_pil is None
+                or len(payload) < _SCROLL_SHIFT_STRUCT.size
+                or (width > 0 and height > 0 and canvas_pil.size != (width, height))
+            ):
+                return None
+            (dy,) = _SCROLL_SHIFT_STRUCT.unpack_from(payload, 0)
+            out = canvas_pil.copy()
+            out.paste(canvas_pil, (0, int(dy)))
+            for x, y, tw, th, t_jpg in unpack_delta_tiles_payload(payload[_SCROLL_SHIFT_STRUCT.size :]):
                 tile = Image.open(io.BytesIO(t_jpg)).convert("RGB")
                 if tile.size != (tw, th) and tw > 0 and th > 0:
                     tile = tile.resize((tw, th), Image.Resampling.BILINEAR)

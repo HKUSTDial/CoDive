@@ -1350,6 +1350,13 @@ class BackgroundWorkspace:
 
     def close(self) -> None:
         self._closed = True
+        ws = self._ws
+        self._ws = None
+        if ws is not None and self._loop is not None and self._loop.is_running():
+            try:
+                asyncio.run_coroutine_threadsafe(ws.close(), self._loop).result(timeout=0.8)
+            except Exception:
+                pass
         proc = self._proc
         self._proc = None
         if proc is not None:
@@ -1366,6 +1373,8 @@ class BackgroundWorkspace:
                 self._loop.call_soon_threadsafe(self._loop.stop)
             except Exception:
                 pass
+        if self._loop_thread is not None and self._loop_thread.is_alive():
+            self._loop_thread.join(timeout=0.8)
         if self._user_data_dir and os.path.isdir(self._user_data_dir):
             shutil.rmtree(self._user_data_dir, ignore_errors=True)
 

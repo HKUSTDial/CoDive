@@ -768,6 +768,44 @@ def render_mobile_cockpit_html(default_token: str = "", host_label: str = "Windo
         resBadge.textContent = `${devId.toUpperCase()} ${offC.width}×${offC.height} · PΔ${count}`;
         renderCanvas();
       }
+    } else if (ftype === 0x15) {
+      // CopyRect Vertical Scroll Shift + Strip Delta Patch (0x15)
+      const offC = frames[devId];
+      if (!offC || offC.tagName !== "CANVAS") {
+        sendJson({ type: "WATCH_DEVICE", device_id: devId });
+        return;
+      }
+      if (buf.byteLength < payloadOff + 4) return;
+      const dy = view.getInt16(payloadOff, false);
+      const count = view.getUint16(payloadOff + 2, false);
+      let cursor = payloadOff + 4;
+      const octx = offC.getContext("2d");
+      const tmpC = document.createElement("canvas");
+      tmpC.width = offC.width;
+      tmpC.height = offC.height;
+      tmpC.getContext("2d").drawImage(offC, 0, 0);
+      octx.drawImage(tmpC, 0, dy);
+      for (let i = 0; i < count; i++) {
+        if (cursor + 12 > buf.byteLength) break;
+        const tx = view.getUint16(cursor, false);
+        const ty = view.getUint16(cursor + 2, false);
+        const tw = view.getUint16(cursor + 4, false);
+        const th = view.getUint16(cursor + 6, false);
+        const jlen = view.getUint32(cursor + 8, false);
+        cursor += 12;
+        if (cursor + jlen > buf.byteLength) break;
+        const tBlob = new Blob([new Uint8Array(buf, cursor, jlen)], { type: "image/jpeg" });
+        cursor += jlen;
+        try {
+          const tbmp = await createImageBitmap(tBlob);
+          octx.drawImage(tbmp, tx, ty, tw, th);
+          if (tbmp.close) tbmp.close();
+        } catch (_) {}
+      }
+      if (devId === activeTab) {
+        resBadge.textContent = `${devId.toUpperCase()} ${offC.width}×${offC.height} · ScrollΔ${dy}`;
+        renderCanvas();
+      }
     }
   }
 
