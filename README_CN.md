@@ -8,14 +8,15 @@
 *随时屏幕教学、语音插话打断、动鼠标无感接管 —— 并且通过四层 RSI 越用越快、越点越准。*
 
 <p>
-  <a href="README.md"><strong>English</strong></a> &nbsp;·&nbsp; <strong>简体中文</strong> &nbsp;·&nbsp; <a href="assets/codive-promo.mp4"><strong>🎬 产品发布演示片 (1080p)</strong></a> &nbsp;·&nbsp; <a href="docs/proposals/streaming-imitation.md"><strong>📐 流式模仿提案 (RFC)</strong></a>
+  <a href="README.md"><strong>English</strong></a> &nbsp;·&nbsp; <strong>简体中文</strong> &nbsp;·&nbsp; <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><strong>📥 下载 Windows 免安装傻瓜版 (CoDive.exe)</strong></a> &nbsp;·&nbsp; <a href="assets/codive-promo.mp4"><strong>🎬 产品发布演示片 (1080p)</strong></a> &nbsp;·&nbsp; <a href="docs/proposals/streaming-imitation.md"><strong>📐 流式模仿提案 (RFC)</strong></a>
 </p>
 
 <p>
   <a href="https://github.com/HKUSTDial"><img src="https://img.shields.io/badge/HKUST(GZ)-DIAL%20%E5%AE%9E%E9%AA%8C%E5%AE%A4-003366?style=flat-square" alt="HKUST(GZ) DIAL Lab" /></a>
-  <a href="https://github.com/HKUSTDial/CoDive/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/版本-0.5.0-0A84FF?style=flat-square" alt="Version 0.5.0" /></a>
+  <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><img src="https://img.shields.io/badge/版本-0.6.0-0A84FF?style=flat-square" alt="Version 0.6.0" /></a>
+  <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><img src="https://img.shields.io/badge/Windows%20傻瓜版-单文件%20EXE%20直下即用-0078D4?style=flat-square&logo=windows" alt="Download CoDive.exe" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" /></a>
-  <a href="https://github.com/HKUSTDial/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/测试-85%20%2F%2085%20全绿通过-30D158?style=flat-square" alt="85/85 Tests Passed" /></a>
+  <a href="https://github.com/HKUSTDial/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/测试-99%20%2F%2099%20全绿通过-30D158?style=flat-square" alt="99/99 Tests Passed" /></a>
   <img src="https://img.shields.io/badge/前台鼠标抢占-0%20px%20(默认后台沙盒)-5E5CE6?style=flat-square" alt="0px Mouse Conflict" />
   <img src="https://img.shields.io/badge/四层%20RSI%20自进化-7步%20%E2%86%92%201次技能直调-BF5AF2?style=flat-square" alt="4-Layer RSI" />
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/开源协议-MIT-F5F5F7?style=flat-square" alt="MIT License" /></a>

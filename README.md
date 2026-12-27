@@ -8,14 +8,15 @@
 *Teach, barge in, or touch your mouse anytime — and watch it get **7× faster** as it learns.*
 
 <p>
-  <strong>English</strong> &nbsp;·&nbsp; <a href="README_CN.md"><strong>简体中文</strong></a> &nbsp;·&nbsp; <a href="assets/codive-promo.mp4"><strong>🎬 Product Launch Film (1080p)</strong></a> &nbsp;·&nbsp; <a href="docs/proposals/streaming-imitation.md"><strong>📐 Streaming Imitation RFC</strong></a>
+  <strong>English</strong> &nbsp;·&nbsp; <a href="README_CN.md"><strong>简体中文</strong></a> &nbsp;·&nbsp; <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><strong>📥 Download Windows EXE (One-Click Release)</strong></a> &nbsp;·&nbsp; <a href="assets/codive-promo.mp4"><strong>🎬 Product Launch Film (1080p)</strong></a> &nbsp;·&nbsp; <a href="docs/proposals/streaming-imitation.md"><strong>📐 Streaming Imitation RFC</strong></a>
 </p>
 
 <p>
   <a href="https://github.com/HKUSTDial"><img src="https://img.shields.io/badge/HKUST(GZ)-DIAL%20Lab-003366?style=flat-square" alt="HKUST(GZ) DIAL Lab" /></a>
-  <a href="https://github.com/HKUSTDial/CoDive/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/version-0.5.0-0A84FF?style=flat-square" alt="Version 0.5.0" /></a>
+  <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><img src="https://img.shields.io/badge/version-0.6.0-0A84FF?style=flat-square" alt="Version 0.6.0" /></a>
+  <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><img src="https://img.shields.io/badge/Windows%20EXE-Zero--Setup%20Download-0078D4?style=flat-square&logo=windows" alt="Download CoDive.exe" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" /></a>
-  <a href="https://github.com/HKUSTDial/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/tests-85%20%2F%2085%20passed-30D158?style=flat-square" alt="85/85 Tests Passed" /></a>
+  <a href="https://github.com/HKUSTDial/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/tests-99%20%2F%2099%20passed-30D158?style=flat-square" alt="99/99 Tests Passed" /></a>
   <img src="https://img.shields.io/badge/mouse%20conflict-0%20px%20(Background%20Sandbox)-5E5CE6?style=flat-square" alt="0px Mouse Conflict" />
   <img src="https://img.shields.io/badge/4--Layer%20RSI-7%20%E2%86%92%201%20skill%20call-BF5AF2?style=flat-square" alt="4-Layer RSI" />
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/license-MIT-F5F5F7?style=flat-square" alt="MIT License" /></a>

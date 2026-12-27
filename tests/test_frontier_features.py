@@ -297,7 +297,7 @@ def test_package_version_exports_and_cli_version_flag(capsys: pytest.CaptureFixt
     import codive
     from nano_skydive.main import build_parser
 
-    assert codive.__version__ == "0.5.0"
+    assert codive.__version__ == "0.6.0"
     assert codive.__org__ == "HKUSTDial"
     assert "HKUSTDial/CoDive" in codive.__repo_url__
     assert hasattr(codive, "TemporalFrameCodec")
@@ -307,6 +307,6 @@ def test_package_version_exports_and_cli_version_flag(capsys: pytest.CaptureFixt
         build_parser().parse_args(["--version"])
     assert exc.value.code == 0
     out = capsys.readouterr().out
-    assert "codive 0.5.0 (HKUSTDial)" in out
+    assert "codive 0.6.0 (HKUSTDial)" in out
 
 

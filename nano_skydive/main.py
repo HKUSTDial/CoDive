@@ -246,9 +246,17 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     app = None
     if cfg.overlay_enabled:
+        from pathlib import Path
+        from PyQt6.QtGui import QIcon
         from PyQt6.QtWidgets import QApplication
 
         app = QApplication.instance() or QApplication(sys.argv[:1])
+        app.setApplicationName("CoDive")
+        app.setOrganizationName("HKUSTDial")
+        base_res = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+        ico_p = base_res / "assets" / "codive.ico"
+        if ico_p.is_file():
+            app.setWindowIcon(QIcon(str(ico_p)))
         exclude_capture = not (args.capture_overlay or cfg.demo_mode)
         overlay: Any = SkydiveOverlay(fg_streamer.monitor_rect, exclude_from_capture=exclude_capture)
         overlay._bg_mode_active = cfg.background_mode

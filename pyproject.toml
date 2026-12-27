@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "codive"
-version = "0.5.0"
+version = "0.6.0"
 description = "CoDive — A Full-Duplex Computer & Mobile Agent That Works With You (Background Sandbox, I/P-Frame Delta Codec, Predictive Residual Execution, MoG Grounding, F8 Region Lens, Time-Machine Undo & 4-Layer RSI)."
 readme = "README.md"
 license = { text = "MIT" }

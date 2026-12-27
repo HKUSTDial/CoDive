@@ -1,0 +1,60 @@
+name: Release Windows Standalone EXE
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to upload release assets to (optional)"
+        required: false
+        type: string
+      clobber:
+        description: "Overwrite existing release assets if release already exists"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pyinstaller
+
+      - name: Build single-file customer CoDive.exe & portable ZIP
+        run: |
+          python scripts/gen_app_icon.py
+          python scripts/build_release_exe.py --release
+
+      - name: Upload assets to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $existing = gh release view $tag --json assets --jq ".assets[].name" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            if ("${{ inputs.clobber }}" -eq "true" -or -not ($existing -contains "CoDive.exe")) {
+              gh release upload $tag dist/release/* --clobber
+            } else {
+              Write-Host "Release $tag already has verified CoDive.exe uploaded; skipping clobber."
+            }
+          } else {
+            gh release create $tag dist/release/* --title "CoDive $tag — Windows 零门槛单文件版" --generate-notes
+          }
