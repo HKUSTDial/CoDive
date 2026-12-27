@@ -31,6 +31,7 @@ from .frontier import (
     StructuralGrounder,
     detect_ambient_context_intent,
     is_undo_utterance,
+    wrap_untrusted_context_block,
 )
 from .grounder import VisualGrounder
 from .imitate import DemoStep, LearnerStepWatcher, TrajectoryRecorder, build_imitation_prompt
@@ -1439,10 +1440,8 @@ class OpenAICompatBrain:
             grabbed = await asyncio.to_thread(ContextBridge.grab, self.dispatcher.actor, ambient_src, 5000)
             g_txt = str(grabbed.get("content") or "").strip()
             if g_txt:
-                task = (
-                    f"{task}\n\n[LIVE CAPTURED USER {ambient_src.upper()} CONTENT ({len(g_txt)} chars, lossless — no OCR needed)]:\n"
-                    f"```\n{g_txt}\n```"
-                )
+                inj_flags = grabbed.get("injection_flags") or []
+                task = f"{task}\n\n{wrap_untrusted_context_block(ambient_src, g_txt, inj_flags)}"
 
         has_phone_init = bool(self.mesh_hub is not None and self.mesh_hub.has_device("phone"))
         bg_active_init = bool(getattr(self.dispatcher.actor, "effective_background_active", False))
