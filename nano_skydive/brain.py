@@ -148,6 +148,7 @@ class ToolDispatcher:
         epoch: Optional[int] = None,
         _from_skill: bool = False,
         _already_norm1000: bool = False,
+        _skip_grounding: bool = False,
     ) -> dict[str, Any]:
         act_epoch = self.actor.guard.current_epoch if epoch is None else epoch
         aborted, why = self.actor.guard.should_abort(act_epoch)
@@ -230,6 +231,7 @@ class ToolDispatcher:
         matched_ctl_label = ""
         if (
             not _from_skill
+            and not _skip_grounding
             and not rsi_locked_anchor
             and self.mog_enabled
             and name in ("click", "long_press", "type_text", "paste_text")
@@ -275,7 +277,7 @@ class ToolDispatcher:
                 mog_half_span = mog_res.recommended_half_span
 
         # Stage-2 VisualGrounder (explicit modes always run; `auto` runs ONLY when MoG flags uncertainty!)
-        run_vlm_grounder = self.grounder.enabled and (
+        run_vlm_grounder = (not _skip_grounding) and self.grounder.enabled and (
             self.grounder.mode != "auto" or (not mog_locked and mog_needs_zoom)
         )
         grounding_meta: dict[str, Any] = {}

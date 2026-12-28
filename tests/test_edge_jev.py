@@ -17,6 +17,7 @@ from nano_skydive.edge_jev import (
     compile_canvas_shape_points,
     decompose_task_clauses,
     extract_deterministic_slots,
+    parse_im_workflow,
 )
 from nano_skydive.frontier import UIControlNode
 from nano_skydive.main import load_config
@@ -80,6 +81,7 @@ class _FakeDispatcher:
         epoch: int | None = None,
         _from_skill: bool = False,
         _already_norm1000: bool = False,
+        _skip_grounding: bool = False,
     ) -> dict[str, Any]:
         args = dict(raw_args or {})
         if name == "run_skill" and not _from_skill:
@@ -255,3 +257,39 @@ def test_teach_mode_and_canvas_l2_uncertainty_gate() -> None:
     m_canvas = asyncio.run(brain.run_task("点击游戏画布里的开始战斗图标"))
     assert m_canvas["tier_counts"]["L2_escalation"] == 1
     assert any(t == "checkpoint_user" for t, _ in actor.executed)
+
+
+def test_wechat_im_parser_and_multiturn_slot_continuation() -> None:
+    # 1) Vague user command: "打开微信发个消息" -> wakes WeChat & awaits recipient + message slots
+    s_vague = parse_im_workflow("打开微信发个消息")
+    assert s_vague.is_im is True
+    assert s_vague.app_name == "wechat"
+    assert s_vague.recipient == ""
+    assert s_vague.message == ""
+
+    # 2) Multi-turn continuation after vague command
+    pending = {"app_name": "wechat", "app_label": "微信", "recipient": "", "message": "", "chat_opened": False}
+    s_cont = parse_im_workflow("给文件传输助手发一句：测试通过", pending_im=pending)
+    assert s_cont.is_im is True
+    assert s_cont.recipient == "文件传输助手"
+    assert s_cont.message == "测试通过"
+
+    # 3) Test message default -> safely targets 文件传输助手
+    s_test = parse_im_workflow("打开微信发个测试消息")
+    assert s_test.is_im is True
+    assert s_test.recipient == "文件传输助手"
+    assert "测试消息" in s_test.message
+
+    # 4) WorkspaceRoutedActor auto-switches from Background Studio to Foreground Desktop on native desktop apps
+    from nano_skydive.actor import DesktopActor
+    from nano_skydive.background import BackgroundWorkspace, WorkspaceRoutedActor
+    from nano_skydive.screen import CoordinateMapper
+
+    guard = SafetyGuard()
+    fg_a = DesktopActor(CoordinateMapper(MonitorRect(0, 0, 1920, 1080)), guard, lambda _e: None, dry_run=True)
+    bg_w = BackgroundWorkspace(guard, lambda _e: None, dry_run=True)
+    routed = WorkspaceRoutedActor(fg_a, bg_w, background_mode=True)
+    assert routed.background_mode is True
+    routed.execute("launch_app", {"app": "wechat"}, epoch=guard.current_epoch)
+    assert routed.background_mode is False
+    bg_w.close()

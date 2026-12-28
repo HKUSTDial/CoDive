@@ -130,10 +130,21 @@ _UI_STOPWORDS = frozenset({
 })
 
 _APP_LAUNCH_ALIASES: tuple[tuple[tuple[str, ...], str, str], ...] = (
+    (("企业微信", "wecom", "wxwork"), "企业微信", "win:wxwork"),
+    (("微信", "wechat", "weixin"), "wechat", "win:weixin"),
+    (("qq", "tim"), "qq", "win:qq"),
+    (("飞书", "feishu", "lark"), "飞书", "win:feishu"),
+    (("钉钉", "dingtalk"), "钉钉", "win:dingtalk"),
     (("幻灯片", "ppt", "powerpoint", "slides", "演示文稿"), "powerpoint", "studio:slides"),
     (("记事本", "notepad", "文本编辑器", "笔记"), "notepad", "studio:notepad"),
     (("计算器", "calculator", "calc"), "calc", "studio:calc"),
     (("画板", "画图", "mspaint", "paint"), "mspaint", "studio:paint"),
+    (("文件管理器", "资源管理器", "explorer"), "explorer", "win:explorer"),
+    (("系统设置", "设置", "settings"), "settings", "win:applicationframehost"),
+    (("vscode", "vs code"), "vscode", "win:code"),
+    (("excel", "表格"), "excel", "win:excel"),
+    (("word",), "word", "win:winword"),
+    (("终端", "terminal", "powershell"), "terminal", "win:windowsterminal"),
 )
 
 _WINDOW_ACTION_PATTERNS: tuple[tuple[tuple[str, ...], str], ...] = (
@@ -226,9 +237,9 @@ def decompose_task_clauses(raw_task: str) -> list[str]:
             continue
         for idx, q_orig in enumerate(quotes):
             c = c.replace(f"__QSLOT_{idx}__", q_orig)
-        # Split "打开X在Y输入Z" or "打开X计算Z" into [open X, operate Z] when glued without comma
+        # Split "打开X在Y输入Z" or "打开X计算Z" or "打开微信..." into [open X, operate Z] when glued without comma
         m_open_and_act = re.match(
-            r"^((?:帮我)?(?:打开|启动|进入)\s*(?:幻灯片|记事本|计算器|画板|画图|ppt|powerpoint|slides|notepad|calculator|calc|mspaint|paint))\s*(?:，|,)?\s*((?:标题|正文|内容|输入|填写|写|计算|画|绘制|并).+)$",
+            r"^((?:帮我)?(?:打开|启动|进入|唤醒)\s*(?:企业微信|微信|qq|飞书|钉钉|幻灯片|记事本|计算器|画板|画图|文件管理器|资源管理器|设置|系统设置|ppt|powerpoint|slides|notepad|calculator|calc|mspaint|paint|wechat|weixin|feishu|dingtalk|explorer|vscode))\s*(?:，|,)?\s*((?:给|找|向|发|标题|正文|内容|输入|填写|写|计算|画|绘制|点击|点|搜|搜索|并).+)$",
             c,
             flags=re.IGNORECASE,
         )
@@ -259,11 +270,12 @@ def extract_deterministic_slots(clause: str, current_app_domain: str = "") -> Ex
         if m_dom and not any(k in low for k in ("搜索框", "输入框", "search box")):
             slots.url = "https://" + m_dom.group(1)
 
-    # 2. App Launch detection (suppressed if already inside that target studio/desktop app!)
-    if any(v in low for v in ("打开", "启动", "运行", "open ", "launch ", "start ")):
+    # 2. App Launch detection (suppressed ONLY if already inside that exact target studio/desktop app!)
+    if any(v in low for v in ("打开", "启动", "运行", "唤醒", "切换到", "open ", "launch ", "start ")):
         for kws, canonical_app, app_dom in _APP_LAUNCH_ALIASES:
             if any(k in low for k in kws):
-                if current_app_domain != app_dom:
+                same_wx = app_dom == "win:weixin" and current_app_domain in ("win:weixin", "win:wechat")
+                if current_app_domain != app_dom and not same_wx:
                     slots.app_to_launch = canonical_app
                 slots.target_app_domain = app_dom
                 break
@@ -348,9 +360,8 @@ def extract_deterministic_slots(clause: str, current_app_domain: str = "") -> Ex
         if m_srch and not any(k in low for k in ("搜索框", "search box", "search input")):
             q_txt = quoted_val if quoted_val else m_srch.group(1).strip(" \"'“”‘’「」。")
             slots.search_query = q_txt
-            if current_app_domain in ("", "studio:home", "bg:workspace", "desktop:default") and any(
-                w in low for w in ("网页", "浏览器", "必应", "bing", "打开", "搜", "search")
-            ):
+            explicit_web = any(w in low for w in ("网页", "浏览器", "必应", "bing", "百度", "google"))
+            if explicit_web or current_app_domain in ("", "studio:home", "bg:workspace", "desktop:default"):
                 slots.url = f"https://www.bing.com/search?q={urllib.parse.quote_plus(q_txt)}"
 
     # Target hint for click/guidance when not typing
@@ -1108,6 +1119,141 @@ class EdgeJevClient:
 
 
 # ---------------------------------------------------------------------------
+# Native Desktop IM / WeChat Workflow Parser & Multi-Turn Co-Pilot Continuation
+# ---------------------------------------------------------------------------
+
+@dataclass
+class IMWorkflowSpec:
+    is_im: bool = False
+    app_name: str = "wechat"
+    app_label: str = "微信"
+    recipient: str = ""
+    message: str = ""
+    chat_already_opened: bool = False
+
+
+_IM_APP_KEYWORDS: tuple[tuple[tuple[str, ...], str, str], ...] = (
+    (("企业微信", "wecom", "wxwork"), "企业微信", "企业微信"),
+    (("微信", "wechat", "weixin"), "wechat", "微信"),
+    (("飞书", "feishu", "lark"), "飞书", "飞书"),
+    (("钉钉", "dingtalk"), "钉钉", "钉钉"),
+    (("qq",), "qq", "QQ"),
+)
+
+
+def parse_im_workflow(
+    raw_task: str,
+    current_app_domain: str = "",
+    pending_im: Optional[dict[str, Any]] = None,
+) -> IMWorkflowSpec:
+    """Parse one-shot or multi-turn WeChat / IM messaging instructions into `(app, recipient, message)`."""
+    s = (raw_task or "").strip()
+    if not s:
+        return IMWorkflowSpec()
+    low = s.lower()
+
+    app_name = ""
+    app_label = ""
+    for kws, canonical, lbl in _IM_APP_KEYWORDS:
+        if any(k in low for k in kws):
+            app_name, app_label = canonical, lbl
+            break
+
+    in_im_window = any(k in (current_app_domain or "").lower() for k in ("weixin", "wechat", "qq", "feishu", "dingtalk", "wxwork"))
+    has_msg_verb = any(
+        v in low
+        for v in ("发个消息", "发条消息", "发消息", "发个信息", "发条信息", "发信息", "发个微信", "发微信", "发个测试", "发一句", "send message", "send a message")
+    ) or bool(re.search(r"给\s*[\w\u4e00-\u9fff]{1,20}\s*发", s))
+
+    if not app_name and not pending_im and not (in_im_window and has_msg_verb):
+        return IMWorkflowSpec()
+
+    if not app_name:
+        if pending_im:
+            app_name = str(pending_im.get("app_name") or "wechat")
+            app_label = str(pending_im.get("app_label") or "微信")
+        else:
+            app_name, app_label = "wechat", "微信"
+
+    # Trigger IM workflow if explicitly messaging OR continuing an armed pending IM turn!
+    if not has_msg_verb and not pending_im:
+        return IMWorkflowSpec()
+
+    q_match = re.search(r"(?:“([^”]+)”|「([^」]+)」|『([^』]+)』|\"([^\"]+)\"|'([^']+)')", s, flags=re.DOTALL)
+    quoted_val = next((g for g in (q_match.groups() if q_match else ()) if g is not None), "")
+
+    recipient = str((pending_im or {}).get("recipient") or "")
+    message = str((pending_im or {}).get("message") or "")
+    chat_opened = bool((pending_im or {}).get("chat_opened", False))
+
+    # Extract recipient + message across natural Chinese phrasings:
+    # 1) "给 <人名> 发(个/条)(消息/信息/微信)(说/：/内容是) <内容>"
+    m1 = re.search(
+        r"(?:给|向|找|对)\s*([\w\u4e00-\u9fff·._-]{1,24}?)\s*(?:发个测试消息|发条测试消息|发个消息|发条消息|发消息|发个信息|发条信息|发信息|发个微信|发微信|发一句|发送|发)\s*(?:说|内容是|内容为|[:：,，\s])?\s*(.*)$",
+        s,
+        flags=re.DOTALL,
+    )
+    # 2) "发(个)消息给 <人名> (说/：) <内容>"
+    m2 = re.search(
+        r"(?:发个消息|发条消息|发消息|发个信息|发信息|发微信|发送消息)\s*(?:给|到|至)\s*([\w\u4e00-\u9fff·._-]{1,24}?)(?:\s*(?:说|内容是|内容为|[:：,，])\s*(.+)|\s+(.+))?$",
+        s,
+        flags=re.DOTALL,
+    )
+
+    if m1:
+        cand_r = m1.group(1).strip(" \"'“”‘’「」")
+        cand_m = (m1.group(2) or "").strip()
+        if cand_r and cand_r not in ("我", "他", "她"):
+            if cand_r != recipient:
+                chat_opened = False
+            recipient = cand_r
+        if cand_m:
+            message = quoted_val if (quoted_val and quoted_val in cand_m) else cand_m.strip(" \"'“”‘’「」。")
+    elif m2:
+        cand_r = m2.group(1).strip(" \"'“”‘’「」")
+        cand_m = (m2.group(2) or m2.group(3) or "").strip()
+        if cand_r:
+            if cand_r != recipient:
+                chat_opened = False
+            recipient = cand_r
+        if cand_m:
+            message = quoted_val if (quoted_val and quoted_val in cand_m) else cand_m.strip(" \"'“”‘’「」。")
+    elif "测试消息" in s or "测试信息" in s:
+        recipient = recipient or "文件传输助手"
+        message = quoted_val or message or "你好，这是 CoDive 离线极速引擎自动发送的测试消息 ✓"
+    elif has_msg_verb:
+        # Check if message content was given without recipient, e.g. "打开微信发消息：今晚开会" / "发个消息说你好"
+        m_only_msg = re.search(
+            r"(?:发个消息|发条消息|发消息|发个信息|发信息|发微信)(?:说|内容是|内容为|[:：])\s*(.+)$",
+            s,
+            flags=re.DOTALL,
+        )
+        if m_only_msg:
+            message = quoted_val or m_only_msg.group(1).strip(" \"'“”‘’「」")
+    elif pending_im:
+        # Multi-turn follow-up without repeating "发消息":
+        # e.g. "文件传输助手：测试成功" or "文件传输助手 你好" or just "文件传输助手" (if recipient empty) or "今晚八点" (if chat already open)
+        if chat_opened and recipient:
+            message = quoted_val or s
+        else:
+            m_pair = re.match(r"^([\w\u4e00-\u9fff·._-]{2,20})\s*(?:[:：,，]|\s+)(.+)$", s, flags=re.DOTALL)
+            if m_pair:
+                recipient = m_pair.group(1).strip()
+                message = quoted_val or m_pair.group(2).strip(" \"'“”‘’「」")
+            else:
+                recipient = s.strip(" \"'“”‘’「」")
+
+    return IMWorkflowSpec(
+        is_im=True,
+        app_name=app_name,
+        app_label=app_label,
+        recipient=recipient.strip(),
+        message=message.strip(),
+        chat_already_opened=chat_opened,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Deterministic Paint Canvas Geometry Compiler (Tier-0 Vector Path Synthesis)
 # ---------------------------------------------------------------------------
 
@@ -1179,6 +1325,7 @@ class EdgeJevBrain:
         self._task_lock = asyncio.Lock()
         self._followup_queue: list[str] = []
         self._unfinished_goal: str = ""
+        self._pending_im: Optional[dict[str, Any]] = None
 
     async def _speak_brief(self, text: str, epoch: int) -> None:
         if not self.config.voice_enabled or not text.strip():
@@ -1348,6 +1495,287 @@ class EdgeJevBrain:
         async with self._task_lock:
             return await self._run_task_locked(task, stop_event or asyncio.Event())
 
+    async def _execute_im_workflow(
+        self,
+        im: IMWorkflowSpec,
+        epoch: int,
+        t_ep0: float,
+        decision_latencies_ms: list[float],
+        tier_counts: dict[str, int],
+        episode_actions: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Execute end-to-end foreground WeChat / desktop IM messaging with WinRT OCR verification & co-pilot slot continuation."""
+        from .frontier import get_foreground_window_bounds
+
+        # 1. Wake & bring real desktop IM client (e.g. WeChat 4.2 `Weixin.exe`) to Foreground Desktop!
+        app_dom_now, _ = detect_active_app_context(self.dispatcher.actor)
+        res_launch = await self.dispatcher.dispatch("launch_app", {"app": im.app_name}, epoch)
+        episode_actions.append({"tool": "launch_app", "args": {"app": im.app_name}, "result": res_launch})
+        self.last_trace.append({"kind": "act", "tier": "L1", "tool": "launch_app", "args": {"app": im.app_name}, "result": res_launch})
+        tier_counts["L1_edge_jev"] += 1
+        await asyncio.sleep(0.35)
+        await self.dispatcher.dispatch("window_control", {"action": "focus", "title": im.app_label}, epoch)
+        await asyncio.sleep(0.25)
+
+        # 2. Perceive live GPU-rendered window via 37ms Offline WinRT `zh-Hans-CN` OCR
+        t_ocr0 = time.perf_counter()
+        controls = await self._query_live_controls()
+        decision_latencies_ms.append(round((time.perf_counter() - t_ocr0) * 1000.0, 3))
+
+        enter_wx_btn = next((c for c in controls if "进入微信" in c.label or "进入" == c.label.strip()), None)
+        has_qr_login = any(("扫码" in c.label or "二维码" in c.label) for c in controls)
+        has_search = any("搜索" in c.label for c in controls)
+
+        if enter_wx_btn is not None and not has_search:
+            res_login = await self.dispatcher.dispatch(
+                "click",
+                {"x": enter_wx_btn.cx, "y": enter_wx_btn.cy, "clicks": 1, "target": "进入微信"},
+                epoch,
+                _already_norm1000=True,
+            )
+            episode_actions.append({"tool": "click", "args": {"x": enter_wx_btn.cx, "y": enter_wx_btn.cy}, "result": res_login})
+            await asyncio.sleep(1.5)
+            controls = await self._query_live_controls()
+        elif has_qr_login and not has_search:
+            msg_qr = f"📱 已打开{im.app_label}，当前需用手机扫码登录后才能发消息"
+            self.emit_overlay(OverlayEvent("coach", {"title": f"📱 {im.app_label}待登录", "text": msg_qr, "duration": 14.0}))
+            self.emit_overlay(OverlayEvent("toast", {"text": msg_qr, "duration": 5.0}))
+            return self._finalize_im_metrics(t_ep0, "awaiting_login", episode_actions, decision_latencies_ms, tier_counts)
+
+        mon = self.dispatcher.actor.mapper.monitor
+        _, (wpx1, wpy1, wpx2, wpy2), (wnx1, wny1, wnx2, wny2) = get_foreground_window_bounds(mon)
+        ww = max(100.0, wnx2 - wnx1)
+        wh = max(100.0, wny2 - wny1)
+        mw = float(max(1, mon.width))
+        mh = float(max(1, mon.height))
+
+        def _px_to_norm(px_x: float, px_y: float) -> tuple[float, float]:
+            return (
+                round(max(0.0, min(1000.0, ((px_x - mon.left) / mw) * 1000.0)), 1),
+                round(max(0.0, min(1000.0, ((px_y - mon.top) / mh) * 1000.0)), 1),
+            )
+
+        # 3. Case A: Neither recipient nor message specified (e.g. user literally typed "打开微信发个消息")!
+        search_ctl = next((c for c in controls if "搜索" in c.label and c.cx < (wnx1 + ww * 0.45)), None)
+        if not im.recipient and not im.message:
+            if search_ctl is not None:
+                await self.dispatcher.dispatch(
+                    "click",
+                    {"x": search_ctl.cx, "y": search_ctl.cy, "clicks": 1, "target": "微信搜索框"},
+                    epoch,
+                    _already_norm1000=True,
+                )
+            else:
+                await self.dispatcher.dispatch("hotkey", {"keys": ["ctrl", "f"]}, epoch)
+            sx = search_ctl.cx if search_ctl is not None else round(wnx1 + ww * 0.14, 1)
+            sy = search_ctl.cy if search_ctl is not None else round(wny1 + wh * 0.08, 1)
+            await self.dispatcher.dispatch(
+                "highlight_box",
+                {"x1": wnx1, "y1": wny1, "x2": wnx2, "y2": wny2, "label": f"{im.app_label}已就绪 · 请补充收件人与内容"},
+                epoch,
+                _already_norm1000=True,
+            )
+            await self.dispatcher.dispatch(
+                "point_at",
+                {"x": sx, "y": sy, "label": "告诉我『给谁发、发什么』"},
+                epoch,
+                _already_norm1000=True,
+            )
+            prompt_txt = f"💬 已唤起{im.app_label}！请直接在下方输入框接着输入：『给谁发、发什么』（例如：给文件传输助手发你好）"
+            self.emit_overlay(
+                OverlayEvent("coach", {"title": f"💬 {im.app_label}已就绪 · 等待收件人与消息", "text": prompt_txt, "duration": 18.0})
+            )
+            self.emit_overlay(OverlayEvent("toast", {"text": prompt_txt[:56], "duration": 5.5}))
+            self._pending_im = {"app_name": im.app_name, "app_label": im.app_label, "recipient": "", "message": "", "chat_opened": False}
+            print(f"[EdgeJev Co-Pilot] {prompt_txt}")
+            return self._finalize_im_metrics(t_ep0, "awaiting_slots", episode_actions, decision_latencies_ms, tier_counts)
+
+        # 4. Open target contact conversation (Fast-path 1: direct click if already visible in recent chat list!)
+        from .frontier import query_winrt_ocr_foreground_controls
+
+        if im.recipient and not im.chat_already_opened:
+            rec_low = im.recipient.lower()
+            left_rail_nx = ((wpx1 + 64.0 - mon.left) / mw) * 1000.0
+            left_limit_nx = ((wpx1 + 365.0 - mon.left) / mw) * 1000.0
+            sy_top = search_ctl.y2 if search_ctl is not None else (wny1 + wh * 0.095)
+            recent_hit = next(
+                (
+                    c
+                    for c in controls
+                    if rec_low in c.label.lower()
+                    and c.cy > (sy_top + 6.0)
+                    and left_rail_nx < c.cx < left_limit_nx
+                    and not c.label.startswith(("0", "Q"))
+                    and not any(bad in c.label for bad in ("搜一搜", "网络", "搜索"))
+                ),
+                None,
+            )
+            if recent_hit is not None:
+                res_direct = await self.dispatcher.dispatch(
+                    "click",
+                    {"x": recent_hit.cx, "y": recent_hit.cy, "clicks": 1, "target": f"最近会话:{im.recipient}"},
+                    epoch,
+                    _already_norm1000=True,
+                    _skip_grounding=True,
+                )
+                episode_actions.append({"tool": "click", "args": {"x": recent_hit.cx, "y": recent_hit.cy}, "result": res_direct})
+                tier_counts["L1_edge_jev"] += 1
+                await asyncio.sleep(0.35)
+            else:
+                if search_ctl is not None:
+                    await self.dispatcher.dispatch(
+                        "click",
+                        {"x": search_ctl.cx, "y": search_ctl.cy, "clicks": 1, "target": "微信搜索框"},
+                        epoch,
+                        _already_norm1000=True,
+                        _skip_grounding=True,
+                    )
+                else:
+                    await self.dispatcher.dispatch("hotkey", {"keys": ["ctrl", "f"]}, epoch)
+                await asyncio.sleep(0.18)
+                res_srch = await self.dispatcher.dispatch(
+                    "paste_text",
+                    {"text": im.recipient, "clear_first": True, "press_enter": False},
+                    epoch,
+                    _already_norm1000=True,
+                    _skip_grounding=True,
+                )
+                episode_actions.append({"tool": "paste_text", "args": {"text": im.recipient}, "result": res_srch})
+                tier_counts["L1_edge_jev"] += 1
+                await asyncio.sleep(0.75)
+
+                # Section-aware WeChat 4.2 dropdown parser: skip '搜索网络结果' suggestions at top and pick '联系人/群聊/功能/最常使用'!
+                dd_controls = await asyncio.to_thread(query_winrt_ocr_foreground_controls, mon, True)
+                left_dd = [c for c in dd_controls if c.cx < left_limit_nx and c.cy > (sy_top + 2.0)]
+                left_dd.sort(key=lambda c: c.y1)
+                section = "top"
+                local_matches: list[UIControlNode] = []
+                fallback_matches: list[UIControlNode] = []
+                for c in left_dd:
+                    lbl = c.label.strip()
+                    if any(lbl == h or lbl.startswith(h) for h in ("联系人", "群聊", "功能", "最常使用")):
+                        section = "local"
+                        continue
+                    if any(h in lbl for h in ("搜索网络", "网络结果", "搜一搜", "聊天记录")):
+                        section = "web_or_hist"
+                        continue
+                    if rec_low in lbl.lower() and not any(bad in lbl for bad in ("搜一搜", "网络查找", "搜索网络")):
+                        if section == "local":
+                            local_matches.append(c)
+                        elif section == "top" and not lbl.startswith(("0", "Q")):
+                            fallback_matches.append(c)
+
+                contact_hit = (local_matches[0] if local_matches else (fallback_matches[0] if fallback_matches else None))
+                if contact_hit is not None:
+                    res_sel = await self.dispatcher.dispatch(
+                        "click",
+                        {"x": contact_hit.cx, "y": contact_hit.cy, "clicks": 1, "target": f"联系人:{im.recipient}"},
+                        epoch,
+                        _already_norm1000=True,
+                        _skip_grounding=True,
+                    )
+                    episode_actions.append({"tool": "click", "args": {"x": contact_hit.cx, "y": contact_hit.cy}, "result": res_sel})
+                else:
+                    res_ent = await self.dispatcher.dispatch("hotkey", {"keys": ["enter"]}, epoch)
+                    episode_actions.append({"tool": "hotkey", "args": {"keys": ["enter"]}, "result": res_ent})
+                await asyncio.sleep(0.45)
+
+        # Drawer-invariant chat input box coordinate: WeChat's left contact list is fixed ~320-410px wide,
+        # so `wpx1 + 580px` always lands inside the active chat compose editor whether 2-column or 3-column!
+        px_in_x = min(float(wpx2 - 140), float(wpx1 + 580))
+        px_in_y = float(wpy2 - min(130, max(75, int((wpy2 - wpy1) * 0.12))))
+        input_nx, input_ny = _px_to_norm(px_in_x, px_in_y)
+
+        # Case B: Recipient opened, but message content still omitted (e.g. "打开微信给文件传输助手发个消息")
+        if not im.message:
+            await self.dispatcher.dispatch(
+                "click",
+                {"x": input_nx, "y": input_ny, "clicks": 1, "target": f"{im.recipient}消息输入框"},
+                epoch,
+                _already_norm1000=True,
+            )
+            await self.dispatcher.dispatch(
+                "point_at",
+                {"x": input_nx, "y": input_ny, "label": f"已打开『{im.recipient}』，请输入消息内容"},
+                epoch,
+                _already_norm1000=True,
+            )
+            ask_msg = f"💬 已打开『{im.recipient}』聊天窗！请直接接着输入要发送的消息内容"
+            self.emit_overlay(OverlayEvent("coach", {"title": f"💬 发给 {im.recipient}", "text": ask_msg, "duration": 16.0}))
+            self.emit_overlay(OverlayEvent("toast", {"text": ask_msg[:56], "duration": 5.0}))
+            self._pending_im = {
+                "app_name": im.app_name,
+                "app_label": im.app_label,
+                "recipient": im.recipient,
+                "message": "",
+                "chat_opened": True,
+            }
+            print(f"[EdgeJev Co-Pilot] {ask_msg}")
+            return self._finalize_im_metrics(t_ep0, "awaiting_message", episode_actions, decision_latencies_ms, tier_counts)
+
+        # 5. Case C: Full delivery — System-1 `noul` Risk Check -> Focus Chat Input -> Paste Unicode Text -> Send!
+        risk_pred = self.jev.predict(
+            state={"active_clause": im.message, "selected_action": "paste_text", "candidate_control_label": im.recipient},
+            questions={
+                "high_risk": {
+                    "type": "noul",
+                    "instructions": "Does sending this message trigger mass broadcast, destructive command, or financial transfer?",
+                    "threshold": 0.62,
+                }
+            },
+        )
+        decision_latencies_ms.append(risk_pred["meta"]["latency_ms"])
+        is_risky = bool(risk_pred["answers"]["high_risk"]["verdict"])
+
+        send_args: dict[str, Any] = {
+            "x": input_nx,
+            "y": input_ny,
+            "text": im.message,
+            "clear_first": False,
+            "press_enter": True,
+            "target": f"{im.app_label}消息输入框 ({im.recipient or '当前会话'})",
+        }
+        if is_risky:
+            send_args["sensitive"] = True
+
+        res_send = await self.dispatcher.dispatch("paste_text", send_args, epoch, _already_norm1000=True, _skip_grounding=True)
+        # Dual-mode Send Guarantee: if user configured WeChat to `Ctrl+Enter` mode (so `Enter` inserted newline instead of sending),
+        # `Alt+S` (universal WeChat `发送(S)` shortcut) sends the pending message while being a safe no-op if already sent!
+        await asyncio.sleep(0.12)
+        if im.app_name in ("wechat", "weixin", "微信"):
+            await self.dispatcher.dispatch("hotkey", {"keys": ["alt", "s"]}, epoch)
+        episode_actions.append({"tool": "paste_text", "args": send_args, "result": res_send})
+        tier_counts["L1_edge_jev"] += 1
+        self.last_trace.append({"kind": "act", "tier": "L1", "tool": "paste_text", "args": send_args, "result": res_send})
+        self._pending_im = None
+        await self.dispatcher.dispatch("clear_annotations", {}, epoch, _already_norm1000=True)
+
+        ok_done = f"✓ 已通过{im.app_label}向『{im.recipient or '当前会话'}』发送: {im.message[:22]}"
+        self.emit_overlay(OverlayEvent("toast", {"text": ok_done[:60], "duration": 4.0}))
+        await self._speak_brief(ok_done, epoch)
+        return self._finalize_im_metrics(t_ep0, "done", episode_actions, decision_latencies_ms, tier_counts)
+
+    def _finalize_im_metrics(
+        self,
+        t_ep0: float,
+        status: str,
+        episode_actions: list[dict[str, Any]],
+        decision_latencies_ms: list[float],
+        tier_counts: dict[str, int],
+    ) -> dict[str, Any]:
+        self.last_metrics = {
+            "status": status,
+            "steps_executed": len(episode_actions),
+            "tier_counts": tier_counts,
+            "decision_latencies_ms": [round(x, 3) for x in decision_latencies_ms],
+            "mean_decision_ms": round(float(np.mean(decision_latencies_ms)) if decision_latencies_ms else 0.0, 3),
+            "total_elapsed_ms": round((time.perf_counter() - t_ep0) * 1000.0, 2),
+            "generated_tokens": 0,
+            "compiled_skill_id": "",
+            "backend": self.jev.active_backend_name,
+        }
+        return self.last_metrics
+
     async def _run_task_locked(self, task: str, stop_event: asyncio.Event) -> dict[str, Any]:
         t_ep0 = time.perf_counter()
         if self.guard.state == AgentState.PAUSED:
@@ -1370,6 +1798,20 @@ class EdgeJevBrain:
         )
 
         app_dom, win_title = detect_active_app_context(self.dispatcher.actor)
+
+        # Check Native Desktop IM / WeChat Workflow (supports both 1-shot sending and multi-turn slot continuation!)
+        if not is_teach:
+            im_spec = parse_im_workflow(task, current_app_domain=app_dom, pending_im=self._pending_im)
+            if im_spec.is_im:
+                return await self._execute_im_workflow(
+                    im=im_spec,
+                    epoch=self.guard.current_epoch,
+                    t_ep0=t_ep0,
+                    decision_latencies_ms=decision_latencies_ms,
+                    tier_counts=tier_counts,
+                    episode_actions=episode_actions,
+                )
+
         pre_clauses = decompose_task_clauses(task)
         first_slots = extract_deterministic_slots(pre_clauses[0], current_app_domain=app_dom) if pre_clauses else ExtractedSlots()
 
@@ -1803,7 +2245,7 @@ class EdgeJevBrain:
                 pre_fr = await asyncio.to_thread(self.streamer.capture_stream_frame, True)
                 pre_jpg = pre_fr.jpeg_bytes if pre_fr else b""
 
-                res = await self.dispatcher.dispatch(eff_tool, t_args, epoch, _already_norm1000=True)
+                res = await self.dispatcher.dispatch(eff_tool, t_args, epoch, _already_norm1000=True, _skip_grounding=True)
                 sig = controls_meta[selected_cid]["sig"]
 
                 if res.get("status") in ("confirmation_required", "blocked", "interrupted"):

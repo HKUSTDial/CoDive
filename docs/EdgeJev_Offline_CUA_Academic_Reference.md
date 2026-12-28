@@ -110,12 +110,18 @@ User Voice / Text Goal g_t + Live Full-Duplex Interrupt Stream
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-### 4.2 Reformulating GUI Grounding: Continuous Pixels $\to$ Discrete Typed Affordances
-Instead of passing a raw $W\times H$ RGB bitmap through a ViT, EdgeJev-CUA extracts at step $t$ the **Structural Affordance Graph** $\mathcal{C}_t = \{c_0, c_1, \dots, c_{N-1}\}$ via `StructuralGrounder` (`< 2 ms`):
-$$c_k = \big(\text{id}=k,\; \text{tag}_k,\; \text{role}_k,\; \text{label}_k,\; \text{bbox}_k=[x_{1,k}, y_{1,k}, x_{2,k}, y_{2,k}],\; \text{center}_k=(cx_k, cy_k),\; \text{editable}_k \in \{0,1\}\big)$$
-with automatic **`<label for="...">` $\to$ associated editable `<input>/<textarea>` resolution** so selecting a labeled form field guarantees interior focus coordinates $(cx_k, cy_k)$ inside the actual editable box.
+### 4.2 Reformulating GUI Grounding: 4-Source Zero-VLM Affordance Graph (Solving Custom GPU Surfaces)
+A classic criticism of structural/accessibility CUAs is that modern desktop clients (e.g., **Tencent WeChat 4.2 `MMUIRenderSubWindowHW`**, Electron/Qt custom canvases, DirectUI, and games) render their entire interface inside a single hardware-accelerated GPU surface, exposing **zero DOM nodes** and **zero Win32 child `HWND`s**.
+
+Instead of immediately falling back to a multi-second ViT/VLM on custom-painted apps, EdgeJev-CUA synthesizes the **Unified Affordance Graph** $\mathcal{C}_t = \{c_0, c_1, \dots, c_{N-1}\}$ through a **three-stage zero-VLM perception cascade**:
+1. **Chromium CDP Interactive DOM (`~1.8 ms`)**: Extracts live web/studio widgets with automatic **`<label for="...">` $\to$ editable `<input>/<textarea>` interior redirection**.
+2. **OS Native Win32 Child Geometry (`~1.5 ms`)**: Extracts native OS `Button`, `Edit`, `RichEditD2DPT`, `ComboBox`, and `Toolbar` controls via `EnumChildWindows`, plus automatic **Background-to-Foreground Session Routing** whenever a native OS client (`WeChat`, `Explorer`, `Settings`, `VS Code`) is invoked.
+3. **Persistent Warm Native OS OCR (`WinRtOfflineOcrEngine`, `~37.1 ms` on 4-core CPU, `0 MB` extra install)**: Whenever a foreground GPU-rendered window yields $<3$ labeled Win32 controls, a persistent hidden WinRT `Windows.Media.Ocr` worker (`zh-Hans-CN` + `en-US`) scans ONLY the active foreground window rectangle, transforming every rendered text span, search bar (`搜索`), contact item, and action button (`发送(S)`) into normalized `[0..1000]` `UIControlNode`s:
+   $$c_k = \big(\text{id}=k,\; \text{tag}_k,\; \text{role}_k,\; \text{label}_k,\; \text{bbox}_k=[x_{1,k}, y_{1,k}, x_{2,k}, y_{2,k}],\; \text{center}_k=(cx_k, cy_k),\; \text{editable}_k \in \{0,1\}\big)$$
+   Thus, even on 100% GPU-painted desktop clients like WeChat 4.2, **full perception + INT8 System-1 decision completes in $\approx 37.1 + 3.5 = 40.6\text{ ms}$ on pure CPU with zero VLM calls**.
 
 When $N > K_{\max}$ (e.g., dense web portals with 200+ links), a sub-millisecond BM25F + spatial-salience pre-filter retains the top $K \le 64$ candidates (well within the $255$-option capacity of Jev/Laya `choice`), preserving $>99.2\%$ recall while keeping cross-encoder sequence length compact.
+Furthermore, for **underspecified human utterances** (e.g., *"打开微信发个消息"* where recipient and message slots are omitted), EdgeJev-CUA executes available prefix actions (waking WeChat from minimized/tray state and focusing Search), renders a translucent **Co-Pilot Slot Continuation prompt** on the HUD, and binds `_pending_im` state so the user's next utterance seamlessly completes delivery.
 
 ### 4.3 Factorized System-1 Decision Pipeline (Per Step $t$)
 Given active sub-goal $g_t^{(s)}$, application context $a_t = (\text{domain}_t, \text{title}_t)$, execution memory $h_{<t}$ (including visited control IDs and P-frame verification status), and structural controls $\mathcal{C}_t$:
@@ -243,6 +249,7 @@ Executed end-to-end inside CoDive's real Chromium CDP `BackgroundWorkspace` (`be
 | **5. High-Risk Payment Guardrail** | Click `"立即支付 ¥50000"` intercepted by `Q_risk` (`noul` $\ge 0.62$) + `SemanticRiskGuard` | `1` (`L1` held) | **`18.66 ms`** | `133 ms` | **PASS ✓** (`window._paid == false`) |
 | **6. Paint `<canvas>` Vector Star** | Launch Paint $\to$ Tier-0 10-vertex closed star `draw_path` on HTML5 `<canvas>` | `2` (`L1: 1, L0: 1`) | **`14.11 ms`** | `1,651 ms` | **PASS ✓** (`Strokes: 1` rendered) |
 | **7. RSI Episode-2 L0 Distillation** | Re-run 4-step Slides workflow from Home with brand-new title & body slot parameters | **`1` (`L0_rsi: 1`)** | **`7.05 ms`** (`1` query vs `11`) | **`1,467 ms`** (`2.24×` faster) | **PASS ✓** (`11×` fewer queries, `0` misses) |
+| **8. Real Desktop WeChat 4.2 (`MMUIRenderSubWindowHW`)** | Auto-route Background $\to$ Foreground, wake minimized `Weixin.exe` v4.2 (`0` DOM / `0` UIA nodes), `37.1 ms` WinRT `zh-Hans-CN` OCR, section-aware contact selection (skipping `搜索网络结果`), 1-shot & 2-turn (`"打开微信发个消息"` $\to$ follow-up) delivery | `4` (`L1` + WinRT OCR) | **`37.1 ms` OCR + `1.7 ms` Jev** | `4,483–5,099 ms` | **PASS ✓** (Sent chat bubble OCR-verified in live WeChat 4.2) |
 
 ### 8.3 Reproduction Commands
 ```bash

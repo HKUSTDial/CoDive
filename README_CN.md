@@ -16,7 +16,7 @@
   <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><img src="https://img.shields.io/badge/版本-0.6.0-0A84FF?style=flat-square" alt="Version 0.6.0" /></a>
   <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><img src="https://img.shields.io/badge/Windows%20傻瓜版-单文件%20EXE%20直下即用-0078D4?style=flat-square&logo=windows" alt="Download CoDive.exe" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" /></a>
-  <a href="https://github.com/HKUSTDial/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/测试-105%20%2F%20105%20全绿通过-30D158?style=flat-square" alt="105/105 Tests Passed" /></a>
+  <a href="https://github.com/HKUSTDial/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/测试-106%20%2F%20106%20全绿通过-30D158?style=flat-square" alt="106/106 Tests Passed" /></a>
   <img src="https://img.shields.io/badge/前台鼠标抢占-0%20px%20(默认后台沙盒)-5E5CE6?style=flat-square" alt="0px Mouse Conflict" />
   <img src="https://img.shields.io/badge/四层%20RSI%20自进化-7步%20%E2%86%92%201次技能直调-BF5AF2?style=flat-square" alt="4-Layer RSI" />
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/开源协议-MIT-F5F5F7?style=flat-square" alt="MIT License" /></a>
@@ -163,7 +163,7 @@ codive --provider edge_jev
 | **I/P 帧脏块增量编码 (`0x14`) 与中央凹压缩** | **节省 `75% – 90%` 画面带宽** | `8×5` 宏块差分合并脏矩形补丁 + 大模型静态区降熵与 `[Δ P-FRAME]` 局部变化高清特写 |
 | **预测投机连发与 P 帧残差刹车** | **`< 4 ms` 异常残差急停** | 单轮连发 `获焦→输入→提交` 预测链；遇突发遮挡弹窗或前置空点立即截断后续预测动作 |
 | **`EdgeJev-CUA` 离线纯 CPU 决策延迟** | **`3.2 – 9.9 ms` (`0` Token)** | RLCD 校准 INT8 ONNX System-1 决策头（`choice`/`noul`/`score`）+ `< 2 ms` 控件树提取 + L0 RSI 技能蒸馏 |
-| **自动化单元、UI、RSI 与安全测试** | **`105 / 105 全部通过`** | 覆盖 EdgeJev 离线引擎、I/P 帧编解码、残差刹车、MoG 定位、框选裁剪、时光回退、四层 RSI、双端协同与密钥扫描 |
+| **自动化单元、UI、RSI 与安全测试** | **`106 / 106 全部通过`** | 覆盖 EdgeJev 离线引擎、WinRT 37ms 离线 OCR、微信端到端协同、I/P 帧编解码、残差刹车、MoG 定位、框选裁剪、时光回退、四层 RSI、双端协同与密钥扫描 |
 
 ---
 

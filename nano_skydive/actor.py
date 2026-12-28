@@ -488,7 +488,16 @@ class DesktopActor:
             return []
         from .frontier import query_win32_foreground_controls
 
-        return query_win32_foreground_controls(self.mapper.monitor)
+        nodes = query_win32_foreground_controls(self.mapper.monitor)
+        if not self.dry_run and sys.platform == "win32":
+            labeled = [n for n in nodes if n.label.strip()]
+            if len(labeled) < 3:
+                from .frontier import query_winrt_ocr_foreground_controls
+
+                ocr_nodes = query_winrt_ocr_foreground_controls(self.mapper.monitor)
+                if ocr_nodes:
+                    nodes = list(nodes) + ocr_nodes
+        return nodes
 
     def execute(self, name: str, args: dict[str, Any], epoch: Optional[int] = None) -> dict[str, Any]:
         act_epoch = self.guard.current_epoch if epoch is None else epoch
@@ -1021,9 +1030,15 @@ def _win32_set_clipboard_unicode(text: str) -> bool:
 _WINDOW_APP_ALIASES: dict[str, tuple[str, ...]] = {
     "微信": ("微信", "wechat", "weixin"),
     "wechat": ("微信", "wechat", "weixin"),
-    "qq": ("qq",),
+    "weixin": ("微信", "wechat", "weixin"),
+    "企业微信": ("企业微信", "wxwork", "wecom"),
+    "wecom": ("企业微信", "wxwork", "wecom"),
+    "qq": ("qq", "tim"),
     "飞书": ("飞书", "feishu", "lark"),
+    "feishu": ("飞书", "feishu", "lark"),
+    "lark": ("飞书", "feishu", "lark"),
     "钉钉": ("钉钉", "dingtalk"),
+    "dingtalk": ("钉钉", "dingtalk"),
     "浏览器": ("chrome", "edge", "firefox", "brave"),
     "chrome": ("chrome",),
     "edge": ("edge", "msedge"),
@@ -1031,15 +1046,31 @@ _WINDOW_APP_ALIASES: dict[str, tuple[str, ...]] = {
     "code": ("visual studio code", "code.exe"),
     "记事本": ("记事本", "notepad"),
     "notepad": ("记事本", "notepad"),
+    "计算器": ("计算器", "calculator", "calc"),
+    "calc": ("计算器", "calculator", "calc"),
+    "calculator": ("计算器", "calculator", "calc"),
     "画图": ("画图", "paint", "mspaint"),
     "paint": ("画图", "paint", "mspaint"),
     "ppt": ("powerpoint", "演示文稿", "powerpnt", "wpp"),
     "powerpoint": ("powerpoint", "演示文稿", "powerpnt", "wpp"),
-    "excel": ("excel", "工作簿"),
-    "word": ("word", "文档", "winword"),
+    "excel": ("excel", "工作簿", "et.exe"),
+    "word": ("word", "文档", "winword", "wps.exe"),
     "文件管理器": ("文件资源管理器", "资源管理器", "explorer"),
+    "资源管理器": ("文件资源管理器", "资源管理器", "explorer"),
     "explorer": ("文件资源管理器", "explorer"),
+    "设置": ("设置", "settings", "systemsettings"),
+    "settings": ("设置", "settings", "systemsettings"),
 }
+
+_HELPER_WINDOW_CLASSES = (
+    "ime",
+    "msctfime",
+    "trayiconmessagewindow",
+    "systemmessagewindow",
+    "powermessagewindow",
+    "tooltips_class32",
+    "dummy",
+)
 
 
 def _win32_control_window(action: str, title_query: str, monitor: Any = None) -> tuple[bool, str]:
@@ -1067,17 +1098,32 @@ def _win32_control_window(action: str, title_query: str, monitor: Any = None) ->
     else:
         kws = _WINDOW_APP_ALIASES.get(q, (q,))
         WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-        candidates: list[tuple[int, str]] = []
+        scored_candidates: list[tuple[int, int, str]] = []
+
+        class _WRECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
         def _cb(h: int, _lp: int) -> bool:
-            if not user32.IsWindowVisible(h) and act != "restore":
+            is_vis = bool(user32.IsWindowVisible(h))
+            is_ico = bool(user32.IsIconic(h))
+            if not is_vis and act not in ("restore", "focus"):
+                return True
+            cbuf = ctypes.create_unicode_buffer(128)
+            user32.GetClassNameW(h, cbuf, 128)
+            cls_low = cbuf.value.strip().lower()
+            if any(hc in cls_low for hc in _HELPER_WINDOW_CLASSES):
                 return True
             ln = user32.GetWindowTextLengthW(h)
             title_val = ""
             if ln > 0:
                 buf = ctypes.create_unicode_buffer(ln + 1)
                 user32.GetWindowTextW(h, buf, ln + 1)
-                title_val = buf.value
+                title_val = buf.value.strip()
+            rc = _WRECT()
+            user32.GetWindowRect(h, ctypes.byref(rc))
+            w_px, h_px = rc.right - rc.left, rc.bottom - rc.top
+            if not is_ico and (w_px < 40 or h_px < 25):
+                return True
             proc_name = ""
             pid = ctypes.c_ulong()
             user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
@@ -1091,15 +1137,27 @@ def _win32_control_window(action: str, title_query: str, monitor: Any = None) ->
                             proc_name = os.path.basename(pbuf.value).lower()
                     finally:
                         kernel32.CloseHandle(h_proc)
-            hay = f"{title_val.lower()} {proc_name}"
+            t_low = title_val.lower()
+            hay = f"{t_low} {proc_name}"
             if (title_val or proc_name) and any(k in hay for k in kws):
-                candidates.append((int(h), title_val or proc_name))
+                # Rank real main UI windows (with matching title + visible/iconic state + large area) above hidden tray helpers
+                rank = (
+                    (1000 if (t_low and any(k in t_low for k in kws)) else 0)
+                    + (400 if is_vis else 0)
+                    + (200 if is_ico else 0)
+                    + (150 if ("qwindow" in cls_low or "mainwnd" in cls_low) else 0)
+                    + min(300, max(0, (w_px * h_px) // 5000))
+                )
+                if not is_vis and not title_val:
+                    return True
+                scored_candidates.append((rank, int(h), title_val or proc_name))
             return True
 
         user32.EnumWindows(WNDENUMPROC(_cb), 0)
-        if not candidates:
+        if not scored_candidates:
             return False, f"No open window matching {title_query!r} found."
-        hwnd, matched_label = candidates[0]
+        scored_candidates.sort(key=lambda item: item[0], reverse=True)
+        _, hwnd, matched_label = scored_candidates[0]
 
     if act == "minimize":
         user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
@@ -1108,8 +1166,8 @@ def _win32_control_window(action: str, title_query: str, monitor: Any = None) ->
     elif act == "restore":
         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
     elif act == "focus":
-        if user32.IsIconic(hwnd):
-            user32.ShowWindow(hwnd, 9)
+        if user32.IsIconic(hwnd) or not user32.IsWindowVisible(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE un-minimizes AND unhides main window
         user32.keybd_event(0x12, 0, 0, 0)
         user32.SetForegroundWindow(hwnd)
         user32.keybd_event(0x12, 0, 2, 0)
@@ -1180,8 +1238,8 @@ def _win32_focus_window_matching(pid: Optional[int], title_keywords: tuple[str, 
             try:
                 if user32.IsIconic(hwnd):
                     user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-                else:
-                    user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE for crisp desktop visibility
+                elif not user32.IsWindowVisible(hwnd):
+                    user32.ShowWindow(hwnd, 5)  # SW_SHOW without forcing awkward 2K fullscreen on chat/calc apps
                 # Press & release Alt virtual key (0x12) so Windows allows background SetForegroundWindow
                 user32.keybd_event(0x12, 0, 0, 0)
                 user32.SetForegroundWindow(hwnd)
@@ -1192,13 +1250,97 @@ def _win32_focus_window_matching(pid: Optional[int], title_keywords: tuple[str, 
         time.sleep(0.18)
 
 
+def _discover_windows_installed_app(query: str) -> Optional[str]:
+    """Locate any installed Windows desktop app via Uninstall Registry or Start Menu `.lnk` shortcuts."""
+    if sys.platform != "win32" or not query:
+        return None
+    q_low = query.lower().strip()
+    kws = _WINDOW_APP_ALIASES.get(q_low, (q_low,))
+
+    # 1. Search Windows Uninstall Registry (`DisplayName` -> `DisplayIcon` / `InstallLocation`)
+    try:
+        import winreg
+
+        uninstall_roots = (
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+        )
+        for hive, subkey in uninstall_roots:
+            try:
+                with winreg.OpenKey(hive, subkey) as root_k:
+                    count = winreg.QueryInfoKey(root_k)[0]
+                    for i in range(count):
+                        try:
+                            sk_name = winreg.EnumKey(root_k, i)
+                            with winreg.OpenKey(root_k, sk_name) as item_k:
+                                dname = ""
+                                try:
+                                    dname = str(winreg.QueryValueEx(item_k, "DisplayName")[0] or "").lower()
+                                except OSError:
+                                    pass
+                                hay = f"{sk_name.lower()} {dname}"
+                                if not any(k in hay for k in kws):
+                                    continue
+                                try:
+                                    icon_v = str(winreg.QueryValueEx(item_k, "DisplayIcon")[0] or "").strip().strip('"')
+                                    icon_exe = icon_v.split(",")[0].strip().strip('"')
+                                    if icon_exe.lower().endswith(".exe") and "uninst" not in icon_exe.lower() and os.path.isfile(icon_exe):
+                                        return icon_exe
+                                except OSError:
+                                    pass
+                                try:
+                                    inst_dir = str(winreg.QueryValueEx(item_k, "InstallLocation")[0] or "").strip().strip('"')
+                                    if inst_dir and os.path.isdir(inst_dir):
+                                        for fn in os.listdir(inst_dir):
+                                            if fn.lower().endswith(".exe") and "uninst" not in fn.lower() and "bugreport" not in fn.lower():
+                                                full_p = os.path.join(inst_dir, fn)
+                                                if any(k in fn.lower() for k in kws) or any(k in dname for k in kws):
+                                                    return full_p
+                                except OSError:
+                                    pass
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+    except Exception:
+        pass
+
+    # 2. Search Windows Start Menu `.lnk` shortcuts (strictly skipping uninstallers!)
+    start_dirs = [
+        os.path.join(os.getenv("ProgramData", r"C:\ProgramData"), r"Microsoft\Windows\Start Menu\Programs"),
+        os.path.join(os.getenv("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs"),
+    ]
+    for sdir in start_dirs:
+        if not sdir or not os.path.isdir(sdir):
+            continue
+        for root, _dirs, files in os.walk(sdir):
+            for fn in files:
+                fn_low = fn.lower()
+                if not fn_low.endswith(".lnk"):
+                    continue
+                if "卸载" in fn_low or "uninstall" in fn_low:
+                    continue
+                stem = fn_low[:-4]
+                if any(k == stem or k in stem for k in kws):
+                    return os.path.join(root, fn)
+    return None
+
+
 def _launch_safe_app(app_raw: str) -> tuple[bool, str]:
-    """Safely launch common desktop apps (including Office PowerPoint/Excel/Word) without shell injection."""
+    """Safely wake or launch desktop apps (WeChat, QQ, Feishu, Office, Browsers, Start Menu apps) without shell injection."""
     key = app_raw.lower().strip()
     if key in ("browser", "web", "浏览器", "默认浏览器"):
         webbrowser.open("https://www.bing.com", new=2)
         _win32_focus_window_matching(None, ("chrome", "edge", "firefox", "bing"), wait_sec=1.8)
         return True, "default_browser"
+
+    # Fast-path 0: If the target desktop app (e.g. WeChat 4.2 `Weixin.exe`) is ALREADY open or minimized, restore & focus it!
+    if sys.platform == "win32" and key in _WINDOW_APP_ALIASES and key not in ("notepad", "记事本"):
+        ok_focus, matched_win = _win32_control_window("focus", key)
+        if ok_focus:
+            time.sleep(0.20)
+            return True, f"focused_existing:{matched_win}"
 
     # Registry App Paths + standard paths for Office & desktop apps
     reg_map: dict[str, tuple[str, list[str], tuple[str, ...]]] = {
@@ -1216,6 +1358,9 @@ def _launch_safe_app(app_raw: str) -> tuple[bool, str]:
         "google chrome": ("chrome.exe", [], ("chrome",)),
         "edge": ("msedge.exe", [], ("edge",)),
         "msedge": ("msedge.exe", [], ("edge",)),
+        "wechat": ("Weixin.exe", [], ("微信", "wechat", "weixin")),
+        "weixin": ("Weixin.exe", [], ("微信", "wechat", "weixin")),
+        "微信": ("Weixin.exe", [], ("微信", "wechat", "weixin")),
     }
 
     if key in reg_map:
@@ -1226,7 +1371,36 @@ def _launch_safe_app(app_raw: str) -> tuple[bool, str]:
             _win32_focus_window_matching(proc.pid, title_kws, wait_sec=3.5)
             return True, reg_exe
 
+    local_app = os.getenv("LOCALAPPDATA", "")
     win_aliases: dict[str, list[str]] = {
+        "wechat": [
+            r"C:\Program Files\Tencent\Weixin\Weixin.exe",
+            r"C:\Program Files\Tencent\WeChat\WeChat.exe",
+            r"C:\Program Files (x86)\Tencent\WeChat\WeChat.exe",
+        ],
+        "weixin": [
+            r"C:\Program Files\Tencent\Weixin\Weixin.exe",
+            r"C:\Program Files\Tencent\WeChat\WeChat.exe",
+            r"C:\Program Files (x86)\Tencent\WeChat\WeChat.exe",
+        ],
+        "微信": [
+            r"C:\Program Files\Tencent\Weixin\Weixin.exe",
+            r"C:\Program Files\Tencent\WeChat\WeChat.exe",
+            r"C:\Program Files (x86)\Tencent\WeChat\WeChat.exe",
+        ],
+        "企业微信": [
+            r"C:\Program Files (x86)\WXWork\WXWork.exe",
+            r"C:\Program Files\WXWork\WXWork.exe",
+        ],
+        "wecom": [r"C:\Program Files (x86)\WXWork\WXWork.exe", r"C:\Program Files\WXWork\WXWork.exe"],
+        "qq": [
+            r"C:\Program Files\Tencent\QQNT\QQ.exe",
+            r"C:\Program Files (x86)\Tencent\QQ\Bin\QQScLauncher.exe",
+        ],
+        "飞书": [os.path.join(local_app, r"Feishu\Feishu.exe")] if local_app else [],
+        "feishu": [os.path.join(local_app, r"Feishu\Feishu.exe")] if local_app else [],
+        "钉钉": [r"C:\Program Files (x86)\DingDing\DingtalkLauncher.exe"],
+        "dingtalk": [r"C:\Program Files (x86)\DingDing\DingtalkLauncher.exe"],
         "ppt": [r"C:\Program Files\Microsoft Office\root\Office16\POWERPNT.EXE", "wpp.exe"],
         "powerpoint": [r"C:\Program Files\Microsoft Office\root\Office16\POWERPNT.EXE", "wpp.exe"],
         "chrome": ["chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"],
@@ -1248,19 +1422,39 @@ def _launch_safe_app(app_raw: str) -> tuple[bool, str]:
         "画图": ["mspaint.exe"],
         "cmd": ["cmd.exe"],
         "powershell": ["powershell.exe"],
+        "终端": ["wt.exe", "powershell.exe"],
+        "terminal": ["wt.exe", "powershell.exe"],
     }
     if sys.platform == "win32" and key in ("settings", "设置", "系统设置"):
         os.startfile("ms-settings:")  # type: ignore[attr-defined]
         return True, "ms-settings:"
 
+    focus_kws = _WINDOW_APP_ALIASES.get(key, (key, "微信", "powerpoint", "chrome", "edge", "记事本", "notepad"))
     candidates = win_aliases.get(key, [key])
     for cand in candidates:
         resolved = shutil.which(cand) or (cand if os.path.isfile(cand) else None)
         if resolved:
             extra = ["/B"] if resolved.lower().endswith("powerpnt.exe") else []
             proc = subprocess.Popen([resolved, *extra], close_fds=True)
-            _win32_focus_window_matching(proc.pid, (key, "powerpoint", "chrome", "edge", "记事本", "notepad"), wait_sec=2.5)
+            time.sleep(0.35)
+            _win32_control_window("focus", key)
+            _win32_focus_window_matching(proc.pid, focus_kws, wait_sec=2.2)
             return True, resolved
+
+    # Dynamic Uninstall Registry + Start Menu `.lnk` discovery for any installed Windows software
+    discovered = _discover_windows_installed_app(app_raw)
+    if discovered:
+        if discovered.lower().endswith(".lnk"):
+            os.startfile(discovered)  # type: ignore[attr-defined]
+            time.sleep(0.5)
+            _win32_control_window("focus", key)
+            return True, discovered
+        proc = subprocess.Popen([discovered], close_fds=True)
+        time.sleep(0.35)
+        _win32_control_window("focus", key)
+        _win32_focus_window_matching(proc.pid, focus_kws, wait_sec=2.2)
+        return True, discovered
+
     if sys.platform == "win32" and key.isalnum():
         try:
             os.startfile(key)  # type: ignore[attr-defined]

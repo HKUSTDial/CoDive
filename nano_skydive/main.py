@@ -229,6 +229,9 @@ def load_config(argv: Optional[list[str]] = None) -> tuple[Config, argparse.Name
         cfg.jev_l2_url = args.jev_l2_url
     if getattr(args, "jev_l2_model", None):
         cfg.jev_l2_model = args.jev_l2_model
+    if cfg.provider.lower().strip() == "edge_jev" and not args.grounder:
+        # Pure offline EdgeJev already grounds directly on DOM/Win32/WinRT-OCR nodes — never call cloud VLM grounder!
+        cfg.grounder = "none"
 
     apply_consumer_defaults_and_saved_key(
         cfg,

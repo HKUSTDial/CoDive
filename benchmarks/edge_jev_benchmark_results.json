@@ -3,14 +3,14 @@
   "scenarios_total": 7,
   "scenarios_passed": 7,
   "success_rate_pct": 100.0,
-  "decision_latency_p50_ms": 6.676,
-  "decision_latency_mean_ms": 17.592,
-  "decision_latency_max_ms": 49.834,
+  "decision_latency_p50_ms": 6.828,
+  "decision_latency_mean_ms": 17.712,
+  "decision_latency_max_ms": 47.097,
   "total_generated_tokens": 0,
-  "python_heap_peak_mb": 3.33,
+  "python_heap_peak_mb": 3.43,
   "episode1_vs_episode2_total_ms": {
-    "ep1_l1_total_ms": 3279.28,
-    "ep2_l0_total_ms": 1467.0,
+    "ep1_l1_total_ms": 3179.92,
+    "ep2_l0_total_ms": 1466.84,
     "ep1_decisions": 11,
     "ep2_decisions": 1
   },
@@ -29,20 +29,20 @@
         "L2_escalation": 0
       },
       "decision_latencies_ms": [
-        25.908,
-        27.184,
-        5.161,
-        3.03,
-        49.834,
-        6.676,
-        4.342,
-        26.91,
-        6.171,
-        3.346,
-        3.658
+        28.57,
+        33.736,
+        7.182,
+        4.763,
+        37.604,
+        6.828,
+        5.058,
+        28.554,
+        6.349,
+        3.89,
+        4.065
       ],
-      "mean_decision_ms": 14.747,
-      "total_elapsed_ms": 3279.28,
+      "mean_decision_ms": 15.145,
+      "total_elapsed_ms": 3179.92,
       "generated_tokens": 0,
       "compiled_skill_id": "skill_studio_slides_cdf93e",
       "backend": "lite_numpy_int8"
@@ -62,15 +62,15 @@
         "L2_escalation": 0
       },
       "decision_latencies_ms": [
-        7.514,
-        36.864,
-        29.817,
-        23.804,
-        3.856,
-        3.231
+        6.247,
+        39.931,
+        33.841,
+        23.834,
+        3.796,
+        3.899
       ],
-      "mean_decision_ms": 17.514,
-      "total_elapsed_ms": 979.4,
+      "mean_decision_ms": 18.591,
+      "total_elapsed_ms": 992.27,
       "generated_tokens": 0,
       "compiled_skill_id": "skill_studio_calc_78cc50",
       "backend": "lite_numpy_int8"
@@ -89,15 +89,15 @@
         "L2_escalation": 0
       },
       "decision_latencies_ms": [
-        5.369,
-        38.856,
-        29.194,
-        4.893,
-        3.803,
-        3.536
+        5.513,
+        29.875,
+        36.019,
+        5.549,
+        5.07,
+        4.449
       ],
-      "mean_decision_ms": 14.275,
-      "total_elapsed_ms": 734.66,
+      "mean_decision_ms": 14.413,
+      "total_elapsed_ms": 749.79,
       "generated_tokens": 0,
       "compiled_skill_id": "skill_studio_notepad_885e3f",
       "backend": "lite_numpy_int8",
@@ -118,19 +118,19 @@
         "L2_escalation": 0
       },
       "decision_latencies_ms": [
-        31.052,
-        44.273,
-        3.779,
-        44.391,
-        37.335,
-        5.322,
-        32.345,
-        37.449,
-        4.515,
-        3.845
+        37.906,
+        47.097,
+        3.796,
+        31.404,
+        35.418,
+        4.237,
+        27.727,
+        34.725,
+        3.488,
+        3.97
       ],
-      "mean_decision_ms": 24.431,
-      "total_elapsed_ms": 1368.29,
+      "mean_decision_ms": 22.977,
+      "total_elapsed_ms": 1301.9,
       "generated_tokens": 0,
       "compiled_skill_id": "skill_studio_app_2d45c5",
       "backend": "lite_numpy_int8"
@@ -150,13 +150,13 @@
         "L2_escalation": 0
       },
       "decision_latencies_ms": [
-        5.596,
-        29.449,
-        36.253,
-        3.333
+        6.23,
+        32.558,
+        35.348,
+        5.758
       ],
-      "mean_decision_ms": 18.658,
-      "total_elapsed_ms": 133.07,
+      "mean_decision_ms": 19.973,
+      "total_elapsed_ms": 144.17,
       "generated_tokens": 0,
       "compiled_skill_id": "",
       "backend": "lite_numpy_int8"
@@ -176,12 +176,12 @@
         "L2_escalation": 0
       },
       "decision_latencies_ms": [
-        6.13,
-        31.818,
-        4.393
+        6.718,
+        29.333,
+        4.404
       ],
-      "mean_decision_ms": 14.114,
-      "total_elapsed_ms": 1650.72,
+      "mean_decision_ms": 13.485,
+      "total_elapsed_ms": 1657.15,
       "generated_tokens": 0,
       "compiled_skill_id": "skill_studio_paint_a5ac75",
       "backend": "lite_numpy_int8"
@@ -197,13 +197,13 @@
         "L2_escalation": 0
       },
       "decision_latencies_ms": [
-        7.049
+        11.454
       ],
-      "mean_decision_ms": 7.049,
-      "total_elapsed_ms": 1467.0,
+      "mean_decision_ms": 11.454,
+      "total_elapsed_ms": 1466.84,
       "generated_tokens": 0,
       "backend": "lite_numpy_int8"
     }
   ],
-  "suite_wall_sec": 12.49
+  "suite_wall_sec": 12.44
 }

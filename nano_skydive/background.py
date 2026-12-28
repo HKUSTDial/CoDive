@@ -1544,10 +1544,25 @@ class WorkspaceRoutedActor:
             )
         return self.fg_actor._dispatch_input(name, args, epoch)
 
+    STUDIO_SANDBOX_APPS: frozenset[str] = frozenset({
+        "mspaint", "paint", "画图", "画板",
+        "ppt", "powerpoint", "powerpnt", "幻灯片", "microsoft powerpoint", "slides",
+        "notepad", "记事本",
+        "calc", "calculator", "计算器",
+        "chrome", "google chrome", "谷歌浏览器", "edge", "msedge", "browser", "web", "浏览器",
+    })
+
     def execute(self, name: str, args: dict[str, Any], epoch: Optional[int] = None) -> dict[str, Any]:
         # Native OS `window_control` (e.g. "最小化微信") never touches the physical mouse — execute directly on Win32!
         if name == "window_control":
             return self.fg_actor.execute(name, args, epoch)
+        # Native desktop client apps (WeChat/微信, QQ, Feishu, DingTalk, Explorer, Settings, VS Code, Excel, etc.)
+        # CANNOT run inside the isolated headless Chromium Studio — automatically switch session to Foreground Desktop!
+        if name == "launch_app" and self.effective_background_active:
+            app_key = str(args.get("app") or "").lower().strip()
+            if app_key and app_key not in self.STUDIO_SANDBOX_APPS:
+                self.set_background_mode(False, source="auto_native_desktop_app")
+                return self.fg_actor.execute(name, args, epoch)
         if self.effective_background_active:
             if self.fg_actor._is_sensitive(name, args) and self.fg_actor.confirm_sensitive:
                 approved = self.fg_actor.confirm_callback(f"{name}({args})") if self.fg_actor.confirm_callback else False
