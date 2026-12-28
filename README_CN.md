@@ -8,7 +8,7 @@
 *随时屏幕教学、语音插话打断、动鼠标无感接管 —— 并且通过四层 RSI 越用越快、越点越准。*
 
 <p>
-  <a href="README.md"><strong>English</strong></a> &nbsp;·&nbsp; <strong>简体中文</strong> &nbsp;·&nbsp; <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><strong>📥 下载 Windows 免安装傻瓜版 (CoDive.exe)</strong></a> &nbsp;·&nbsp; <a href="assets/codive-promo.mp4"><strong>🎬 产品发布演示片 (1080p)</strong></a> &nbsp;·&nbsp; <a href="docs/proposals/streaming-imitation.md"><strong>📐 流式模仿提案 (RFC)</strong></a>
+  <a href="README.md"><strong>English</strong></a> &nbsp;·&nbsp; <strong>简体中文</strong> &nbsp;·&nbsp; <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><strong>📥 下载 Windows 免安装傻瓜版 (CoDive.exe)</strong></a> &nbsp;·&nbsp; <a href="assets/codive-promo.mp4"><strong>🎬 产品发布演示片 (1080p)</strong></a> &nbsp;·&nbsp; <a href="docs/EdgeJev_Offline_CUA_Academic_Reference.md"><strong>📄 EdgeJev 离线低算力架构白皮书</strong></a> &nbsp;·&nbsp; <a href="docs/proposals/streaming-imitation.md"><strong>📐 流式模仿提案 (RFC)</strong></a>
 </p>
 
 <p>
@@ -16,7 +16,7 @@
   <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><img src="https://img.shields.io/badge/版本-0.6.0-0A84FF?style=flat-square" alt="Version 0.6.0" /></a>
   <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><img src="https://img.shields.io/badge/Windows%20傻瓜版-单文件%20EXE%20直下即用-0078D4?style=flat-square&logo=windows" alt="Download CoDive.exe" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" /></a>
-  <a href="https://github.com/HKUSTDial/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/测试-99%20%2F%2099%20全绿通过-30D158?style=flat-square" alt="99/99 Tests Passed" /></a>
+  <a href="https://github.com/HKUSTDial/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/测试-105%20%2F%20105%20全绿通过-30D158?style=flat-square" alt="105/105 Tests Passed" /></a>
   <img src="https://img.shields.io/badge/前台鼠标抢占-0%20px%20(默认后台沙盒)-5E5CE6?style=flat-square" alt="0px Mouse Conflict" />
   <img src="https://img.shields.io/badge/四层%20RSI%20自进化-7步%20%E2%86%92%201次技能直调-BF5AF2?style=flat-square" alt="4-Layer RSI" />
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/开源协议-MIT-F5F5F7?style=flat-square" alt="MIT License" /></a>
@@ -52,6 +52,7 @@
 | **系统级动作空间** | 连“最小化微信”都要看图去猜 12px 标题栏小按钮 | **键鼠 + 原生系统命令融合** — `~2 ms` 免鼠标 `window_control`、剪贴板秒级中文 `paste_text`、长按三连、多点路径绘制 |
 | **越用越聪明（RSI）** | 无状态记忆，同样弹窗和偏移每天重复踩坑 | **四层 RSI 自进化引擎** — 在线拟合坐标偏差、2D `dHash` 追踪界面偏移、把多步视觉轨迹编译为 **1 次 `run_skill` 复合技能** |
 | **视频编码级画面与动作预测** | 每步重传整张全屏大图，每点一下都要干等一轮大模型往返 | **I/P 帧脏块增量流（`0x14`）+ 残差门控预测投机执行** — 同屏带宽直降 **~80%+**、大模型静态背景降熵 + 变化区高清特写，多步连发遇异常弹窗 **`< 4 ms` 残差刹车** |
+| **断网弱机离线部署** | 依赖云端 API 或 `16 GB` 独显；小 VLM 在纯 CPU 上卡 `10s+` 且频繁吐崩 JSON | **`EdgeJev-CUA`（`--provider edge_jev`）** — `16.7 KB` INT8 ONNX System-1 决策头 + `MoG` 控件树：**纯 CPU `~3–10 ms` 极速决策**、`0` Token 生成、`0%` 格式报错、100% 物理断网可用 |
 | **跨端协同能力** | 仅限单台电脑桌面 | **`0.28 ms` `SDP/1.0` 二进制双端协同** — 桌面 PC ↔ 无线安卓手机同屏操控 + 双端共享剪贴板保险箱 |
 
 ---
@@ -141,6 +142,9 @@ codive --provider openai_compat --foreground
 
 # 如需开启 PC <-> 安卓手机无线协同（默认关闭，保持桌面端纯粹轻量）：
 codive --mesh
+
+# 100% 物理断网弱算力边缘模式（免 API Key、纯 CPU ~3-10ms INT8 System-1 极速决策，支持可选本地小模型兜底）：
+codive --provider edge_jev
 ```
 
 > **小米 / 红米 HyperOS 无线触控提示**：开启手机「开发者选项 → 无线调试」配对连接后，请同时打开下方的 **「USB 调试（安全设置）」** 以允许电脑端注入触控事件（可直接在电脑协同面板点击 **`开发者选项 ↗`** 一键跳转）。
@@ -158,7 +162,8 @@ codive --mesh
 | **`SDP/1.0` 手机↔电脑局域网延迟** | **`0.22 – 0.35 ms`** | 纯二进制 WebSocket 帧（`0x11` 画面流 / `0x13` 触控流），零 Base64 膨胀 |
 | **I/P 帧脏块增量编码 (`0x14`) 与中央凹压缩** | **节省 `75% – 90%` 画面带宽** | `8×5` 宏块差分合并脏矩形补丁 + 大模型静态区降熵与 `[Δ P-FRAME]` 局部变化高清特写 |
 | **预测投机连发与 P 帧残差刹车** | **`< 4 ms` 异常残差急停** | 单轮连发 `获焦→输入→提交` 预测链；遇突发遮挡弹窗或前置空点立即截断后续预测动作 |
-| **自动化单元、UI、RSI 与安全测试** | **`85 / 85 全部通过`** | 覆盖 I/P 帧编解码、残差刹车、MoG 定位、框选裁剪、时光回退、四层 RSI、双端协同与密钥扫描 |
+| **`EdgeJev-CUA` 离线纯 CPU 决策延迟** | **`3.2 – 9.9 ms` (`0` Token)** | RLCD 校准 INT8 ONNX System-1 决策头（`choice`/`noul`/`score`）+ `< 2 ms` 控件树提取 + L0 RSI 技能蒸馏 |
+| **自动化单元、UI、RSI 与安全测试** | **`105 / 105 全部通过`** | 覆盖 EdgeJev 离线引擎、I/P 帧编解码、残差刹车、MoG 定位、框选裁剪、时光回退、四层 RSI、双端协同与密钥扫描 |
 
 ---
 

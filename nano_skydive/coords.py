@@ -46,6 +46,8 @@ def infer_coord_profile(model_name: str, provider: str = "", configured: str = "
     m = (model_name or "").lower().strip()
     p = (provider or "").lower().strip()
 
+    if p == "edge_jev":
+        return "norm_1000"
     if any(k in m for k in ("claude", "anthropic")):
         return "claude_px"
     if any(k in m for k in ("kimi", "moonshot", "showui", "seeclick", "ferret")):

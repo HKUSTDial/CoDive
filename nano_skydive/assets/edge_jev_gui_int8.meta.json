@@ -1,0 +1,44 @@
+{
+  "temp_choice": 2.3734,
+  "temp_noul": 1.0,
+  "dataset_sizes": {
+    "total": 2506,
+    "train": 1804,
+    "cal": 350,
+    "test": 352
+  },
+  "artifact_sizes_kb": {
+    "fp32_onnx_kb": 47.05,
+    "int8_onnx_kb": 16.66,
+    "int8_npz_kb": 11.37
+  },
+  "test_accuracy_by_task": {
+    "action": 97.5,
+    "complete": 100.0,
+    "compose": 100.0,
+    "control": 100.0,
+    "mode": 100.0,
+    "progress": 100.0,
+    "risk": 100.0,
+    "skill": 100.0,
+    "utterance": 100.0
+  },
+  "overall_test_accuracy_pct": 99.43,
+  "calibration": {
+    "ece_uncalibrated": 0.0069,
+    "ece_rlcd_calibrated": 0.0108,
+    "mean_brier_score": 0.00088
+  },
+  "quantization_parity": {
+    "onnx_int8_max_prob_diff": 0.02503,
+    "onnx_int8_argmax_flip_pct": 0.0,
+    "lite_int8_max_prob_diff": 0.01301,
+    "lite_int8_argmax_flip_pct": 0.0
+  },
+  "cpu_3question_26control_latency_ms": {
+    "onnx_int8_p50_ms": 9.899,
+    "onnx_int8_p95_ms": 12.829,
+    "lite_int8_p50_ms": 9.66,
+    "lite_int8_p95_ms": 12.451
+  }
+}

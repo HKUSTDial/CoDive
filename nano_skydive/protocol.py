@@ -128,6 +128,14 @@ class Config:
         default_factory=lambda: _env("CODIVE_ADB", "NANO_SKYDIVE_ADB", "true").lower() not in ("0", "false", "no")
     )
     adb_connect: str = field(default_factory=lambda: _env("CODIVE_ADB_CONNECT", "NANO_SKYDIVE_ADB_CONNECT", ""))
+    jev_backend: str = field(default_factory=lambda: _env("CODIVE_JEV_BACKEND", "NANO_SKYDIVE_JEV_BACKEND", "auto"))
+    jev_model_path: str = field(default_factory=lambda: _env("CODIVE_JEV_MODEL_PATH", "NANO_SKYDIVE_JEV_MODEL_PATH", ""))
+    jev_url: str = field(default_factory=lambda: _env("CODIVE_JEV_URL", "NANO_SKYDIVE_JEV_URL", ""))
+    jev_confidence_threshold: float = field(
+        default_factory=lambda: float(_env("CODIVE_JEV_THRESHOLD", "NANO_SKYDIVE_JEV_THRESHOLD", "0.40"))
+    )
+    jev_l2_url: str = field(default_factory=lambda: _env("CODIVE_JEV_L2_URL", "NANO_SKYDIVE_JEV_L2_URL", ""))
+    jev_l2_model: str = field(default_factory=lambda: _env("CODIVE_JEV_L2_MODEL", "NANO_SKYDIVE_JEV_L2_MODEL", ""))
 
     def __post_init__(self) -> None:
         if isinstance(self.collab_mode, str):

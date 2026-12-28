@@ -109,9 +109,9 @@ def _is_placeholder_key(k: str) -> bool:
 
 
 def has_usable_api_key(cfg: Any) -> bool:
-    """Return True if the active provider already has a real non-placeholder API key (or is mock/local Ollama)."""
+    """Return True if the active provider already has a real non-placeholder API key (or is mock/edge_jev/local Ollama)."""
     prov = str(getattr(cfg, "provider", "") or "").lower().strip()
-    if prov == "mock" or getattr(cfg, "demo_mode", False):
+    if prov in ("mock", "edge_jev") or getattr(cfg, "demo_mode", False):
         return True
     if prov == "gemini":
         return not _is_placeholder_key(getattr(cfg, "gemini_api_key", ""))

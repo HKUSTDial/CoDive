@@ -8,7 +8,7 @@
 *Teach, barge in, or touch your mouse anytime — and watch it get **7× faster** as it learns.*
 
 <p>
-  <strong>English</strong> &nbsp;·&nbsp; <a href="README_CN.md"><strong>简体中文</strong></a> &nbsp;·&nbsp; <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><strong>📥 Download Windows EXE (One-Click Release)</strong></a> &nbsp;·&nbsp; <a href="assets/codive-promo.mp4"><strong>🎬 Product Launch Film (1080p)</strong></a> &nbsp;·&nbsp; <a href="docs/proposals/streaming-imitation.md"><strong>📐 Streaming Imitation RFC</strong></a>
+  <strong>English</strong> &nbsp;·&nbsp; <a href="README_CN.md"><strong>简体中文</strong></a> &nbsp;·&nbsp; <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><strong>📥 Download Windows EXE (One-Click Release)</strong></a> &nbsp;·&nbsp; <a href="assets/codive-promo.mp4"><strong>🎬 Product Launch Film (1080p)</strong></a> &nbsp;·&nbsp; <a href="docs/EdgeJev_Offline_CUA_Academic_Reference.md"><strong>📄 EdgeJev Offline CUA Spec</strong></a> &nbsp;·&nbsp; <a href="docs/proposals/streaming-imitation.md"><strong>📐 Streaming Imitation RFC</strong></a>
 </p>
 
 <p>
@@ -16,7 +16,7 @@
   <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><img src="https://img.shields.io/badge/version-0.6.0-0A84FF?style=flat-square" alt="Version 0.6.0" /></a>
   <a href="https://github.com/HKUSTDial/CoDive/releases/latest"><img src="https://img.shields.io/badge/Windows%20EXE-Zero--Setup%20Download-0078D4?style=flat-square&logo=windows" alt="Download CoDive.exe" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" /></a>
-  <a href="https://github.com/HKUSTDial/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/tests-99%20%2F%2099%20passed-30D158?style=flat-square" alt="99/99 Tests Passed" /></a>
+  <a href="https://github.com/HKUSTDial/CoDive/tree/main/tests"><img src="https://img.shields.io/badge/tests-105%20%2F%20105%20passed-30D158?style=flat-square" alt="105/105 Tests Passed" /></a>
   <img src="https://img.shields.io/badge/mouse%20conflict-0%20px%20(Background%20Sandbox)-5E5CE6?style=flat-square" alt="0px Mouse Conflict" />
   <img src="https://img.shields.io/badge/4--Layer%20RSI-7%20%E2%86%92%201%20skill%20call-BF5AF2?style=flat-square" alt="4-Layer RSI" />
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/license-MIT-F5F5F7?style=flat-square" alt="MIT License" /></a>
@@ -52,6 +52,7 @@ Most GUI agents still trap you in a **1990s batch loop**: *type a prompt → wai
 | **Action Primitives** | Blindly clicks 12px window buttons for everything | **OS-Native + Visual Hybrid** — `~2 ms` mouse-free `window_control`, instant Unicode `paste_text`, `long_press`, `draw_path` |
 | **Learning Over Time** | Stateless — makes the same mistakes & slow 8-step clicks forever | **4-Layer RSI Engine** — self-calibrates model offset, tracks shifted UI via 2D `dHash`, and compiles trajectories into **1-call `run_skill` macros** |
 | **Frame & Step Codec** | Re-sends full-screen I-frame JPEGs & waits 1 LLM turn per atomic click | **Video-Codec I/P-Frame Delta (`0x14`) + Predictive Residual Execution** — **~80%+ stream bandwidth saved**, foveated VLM delta zoom, and `< 4 ms` residual-gated multi-action chains |
+| **Air-Gapped Weak CPU** | Requires cloud API or `16 GB` GPU VRAM; `<3B` VLMs stall for `10s+` & corrupt JSON | **`EdgeJev-CUA` (`--provider edge_jev`)** — INT8 ONNX System-1 decision head (`16.7 KB`) + `MoG` control tree: **`~3–10 ms` pure-CPU steps**, `0` generated tokens, `0%` JSON errors, `100%` offline |
 | **Device Boundary** | Desktop screen only | **`0.28 ms` `SDP/1.0` Binary Continuity** — simultaneous Desktop PC ↔ Wireless Android Phone control + Shared Clipboard Vault |
 
 ---
@@ -112,6 +113,7 @@ Different VLMs are trained on incompatible coordinate spaces—a major reason li
 | **Anthropic Claude Computer-Use** | `--provider openai_compat` | `claude_px` (`1280×800` / `720p`) | Auto-rescaled WXGA/720p viewport mapping |
 | **Google Gemini 2.5 Live** | `--provider gemini` | `norm_1000` / `gemini_yx` | Native bidirectional audio + live screen stream |
 | **Kimi-VL / Moonshot / Local Ollama & vLLM** | `--provider openai_compat` | `norm_1` (`0.0..1.0`) or `norm_1000` | Automatic float/grid normalization |
+| **EdgeJev Offline System-1 (`Laya` / INT8 ONNX)** | `--provider edge_jev` | `norm_1000` (`0 px` DOM/Win32 snap) | `100%` air-gapped CPU (`~3–10 ms`/decision, `0` tokens, optional `--jev-l2-url` VLM fallback) |
 
 ---
 
@@ -163,6 +165,9 @@ codive --provider openai_compat --foreground
 # Native bidirectional voice + vision via Gemini Live or OpenAI Realtime:
 codive --provider gemini
 codive --provider openai
+
+# 100% Air-Gapped Low-Power CPU Mode (Zero API Key, Zero Cloud Calls, ~3-10ms INT8 System-1 Decisions):
+codive --provider edge_jev
 ```
 
 ### 4. Optional: Wireless Android ↔ PC Continuity (`SDP/1.0`)

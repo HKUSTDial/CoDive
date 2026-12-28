@@ -18,6 +18,7 @@ from .audio import VoiceListener
 from .background import BackgroundWorkspace, WorkspaceRoutedActor, WorkspaceRoutedStreamer
 from .brain import DemoBrain, GeminiLiveBrain, OpenAICompatBrain, OpenAIRealtimeBrain, ToolDispatcher
 from .coords import VALID_COORD_PROFILES, infer_coord_profile, recommended_max_frame_dim
+from .edge_jev import EdgeJevBrain
 from .grounder import VisualGrounder
 from .imitate import TrajectoryRecorder
 from .mesh import MultiDeviceDispatcher, SkydiveMeshHub
@@ -58,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="version",
         version=f"codive {__version__} ({__org__})",
     )
-    p.add_argument("--provider", choices=["gemini", "openai", "openai_compat", "mock"], help="System-1 model provider.")
+    p.add_argument("--provider", choices=["gemini", "openai", "openai_compat", "edge_jev", "mock"], help="System-1 model provider (`edge_jev` = 100%% offline low-power System-1 engine).")
     p.add_argument("--mode", choices=["auto", "act", "teach", "collab", "imitate"], help="Collaboration mode (Act / Teach / Collab / Imitate).")
     p.add_argument("--base-url", help="Base URL for openai_compat provider.")
     p.add_argument("--model", help="Override model name for the selected provider.")
@@ -119,6 +120,16 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="ROUNDS",
         help="Run zero-interference RSI Self-Play Evolution curriculum inside Background Workspace (default: 3 epochs) and exit.",
     )
+    p.add_argument(
+        "--jev-backend",
+        choices=["auto", "onnx", "http", "llm_logit", "lite"],
+        help="Offline EdgeJev System-1 backend (auto = ONNX INT8 if available else Lite INT8 NumPy).",
+    )
+    p.add_argument("--jev-model-path", help="Path to custom INT8/FP32 ONNX System-1 decision model (e.g. Laya / EdgeJev .onnx).")
+    p.add_argument("--jev-url", help="Local yzfly/edgejev HTTP microservice URL (e.g. http://127.0.0.1:8787).")
+    p.add_argument("--jev-threshold", type=float, help="Calibrated confidence gate tau_conf for Tier-2 escalation (default: 0.40).")
+    p.add_argument("--jev-l2-url", help="Optional local Tier-2 micro-VLM/LLM OpenAI-compatible URL (e.g. Ollama http://127.0.0.1:11434/v1).")
+    p.add_argument("--jev-l2-model", help="Optional local Tier-2 micro-VLM/LLM model name (e.g. qwen2.5vl:3b or ui-tars:2b).")
     return p
 
 
@@ -206,6 +217,18 @@ def load_config(argv: Optional[list[str]] = None) -> tuple[Config, argparse.Name
         cfg.evolve_rounds = max(1, int(args.evolve))
         cfg.background_mode = True
         cfg.overlay_enabled = False
+    if getattr(args, "jev_backend", None):
+        cfg.jev_backend = args.jev_backend
+    if getattr(args, "jev_model_path", None):
+        cfg.jev_model_path = args.jev_model_path
+    if getattr(args, "jev_url", None):
+        cfg.jev_url = args.jev_url
+    if getattr(args, "jev_threshold", None) is not None:
+        cfg.jev_confidence_threshold = float(args.jev_threshold)
+    if getattr(args, "jev_l2_url", None):
+        cfg.jev_l2_url = args.jev_l2_url
+    if getattr(args, "jev_l2_model", None):
+        cfg.jev_l2_model = args.jev_l2_model
 
     apply_consumer_defaults_and_saved_key(
         cfg,
@@ -336,7 +359,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     if cfg.background_mode and not cfg.dry_run:
         bg_workspace.start_warmup()
     grounder = VisualGrounder(cfg, streamer)
-    active_model_name = cfg.gemini_model if cfg.provider == "gemini" else cfg.openai_model
+    active_model_name = (
+        f"edge_jev:{cfg.jev_backend}"
+        if cfg.provider == "edge_jev"
+        else (cfg.gemini_model if cfg.provider == "gemini" else cfg.openai_model)
+    )
     rsi_engine = RSIEngine(
         storage_path=cfg.rsi_path if cfg.rsi_path else None,
         enabled=cfg.rsi_enabled,
@@ -446,7 +473,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             overlay.close()
 
     provider = cfg.provider.lower().strip()
-    uses_vad_listener = provider in ("openai_compat", "mock") or not cfg.voice_enabled
+    uses_vad_listener = provider in ("openai_compat", "edge_jev", "mock") or not cfg.voice_enabled
     auto_mic = args.mic or (os.getenv("CODIVE_MIC") or os.getenv("NANO_SKYDIVE_MIC") or "false").lower() in ("1", "true", "yes")
     voice_listener: Optional[VoiceListener] = None
 
@@ -525,7 +552,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 fg_actor.dry_run = True
                 bg_workspace.dry_run = True
             provider = cfg.provider.lower().strip()
-            uses_vad_listener = provider in ("openai_compat", "mock") or not cfg.voice_enabled
+            uses_vad_listener = provider in ("openai_compat", "edge_jev", "mock") or not cfg.voice_enabled
             if uses_vad_listener and voice_listener is None:
                 voice_listener = VoiceListener(
                     on_transcript=lambda txt: ui_cmd_queue.put(txt),
@@ -582,6 +609,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     auto_exit = 0.6 if (args.demo_once or (cfg.demo_mode and not has_ui_input)) else None
     if provider == "mock" or cfg.demo_mode:
         brain: Any = DemoBrain(cfg, streamer, dispatcher, guard, emit_overlay, auto_exit_sec=auto_exit, ui_queue=ui_cmd_queue, mesh_hub=mesh_hub)
+    elif provider == "edge_jev":
+        brain = EdgeJevBrain(cfg, streamer, dispatcher, guard, emit_overlay, ui_queue=ui_cmd_queue, recorder=recorder, mesh_hub=mesh_hub)
     elif provider == "openai_compat":
         brain = OpenAICompatBrain(cfg, streamer, dispatcher, guard, emit_overlay, ui_queue=ui_cmd_queue, recorder=recorder, mesh_hub=mesh_hub)
     elif provider == "openai":

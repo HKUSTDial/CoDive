@@ -5,6 +5,14 @@ from nano_skydive.actor import DesktopActor, SafetyGuard
 from nano_skydive.background import BackgroundWorkspace, WorkspaceRoutedActor, WorkspaceRoutedStreamer
 from nano_skydive.brain import DemoBrain, GeminiLiveBrain, OpenAICompatBrain, OpenAIRealtimeBrain, ToolDispatcher
 from nano_skydive.coords import CoordinateHarness, infer_coord_profile
+from nano_skydive.edge_jev import (
+    CalibratedGuiCrossScorerBackend,
+    EdgeJevBrain,
+    EdgeJevClient,
+    EdgeJevDaemonBackend,
+    LLMAsJevBackend,
+    OnnxEdgeJevBackend,
+)
 from nano_skydive.frontier import (
     ActionTimeMachine,
     ContextBridge,
@@ -43,6 +51,12 @@ __all__ = [
     "CoordinateHarness",
     "DemoBrain",
     "DesktopActor",
+    "EdgeJevBrain",
+    "EdgeJevClient",
+    "EdgeJevDaemonBackend",
+    "CalibratedGuiCrossScorerBackend",
+    "LLMAsJevBackend",
+    "OnnxEdgeJevBackend",
     "GeminiLiveBrain",
     "MonitorRect",
     "OpenAICompatBrain",

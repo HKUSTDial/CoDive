@@ -1,0 +1,209 @@
+{
+  "backend": "lite_numpy_int8",
+  "scenarios_total": 7,
+  "scenarios_passed": 7,
+  "success_rate_pct": 100.0,
+  "decision_latency_p50_ms": 6.676,
+  "decision_latency_mean_ms": 17.592,
+  "decision_latency_max_ms": 49.834,
+  "total_generated_tokens": 0,
+  "python_heap_peak_mb": 3.33,
+  "episode1_vs_episode2_total_ms": {
+    "ep1_l1_total_ms": 3279.28,
+    "ep2_l0_total_ms": 1467.0,
+    "ep1_decisions": 11,
+    "ep2_decisions": 1
+  },
+  "scenarios": [
+    {
+      "scenario": "1_slides_multistep_authoring",
+      "verified": true,
+      "status": "done",
+      "clauses_total": 4,
+      "clauses_completed": 4,
+      "steps_executed": 4,
+      "tier_counts": {
+        "L0_rsi_skill": 0,
+        "L0_deterministic": 0,
+        "L1_edge_jev": 4,
+        "L2_escalation": 0
+      },
+      "decision_latencies_ms": [
+        25.908,
+        27.184,
+        5.161,
+        3.03,
+        49.834,
+        6.676,
+        4.342,
+        26.91,
+        6.171,
+        3.346,
+        3.658
+      ],
+      "mean_decision_ms": 14.747,
+      "total_elapsed_ms": 3279.28,
+      "generated_tokens": 0,
+      "compiled_skill_id": "skill_studio_slides_cdf93e",
+      "backend": "lite_numpy_int8"
+    },
+    {
+      "scenario": "2_calculator_expression",
+      "verified": true,
+      "dom_value": "1152",
+      "status": "done",
+      "clauses_total": 2,
+      "clauses_completed": 2,
+      "steps_executed": 2,
+      "tier_counts": {
+        "L0_rsi_skill": 0,
+        "L0_deterministic": 0,
+        "L1_edge_jev": 2,
+        "L2_escalation": 0
+      },
+      "decision_latencies_ms": [
+        7.514,
+        36.864,
+        29.817,
+        23.804,
+        3.856,
+        3.231
+      ],
+      "mean_decision_ms": 17.514,
+      "total_elapsed_ms": 979.4,
+      "generated_tokens": 0,
+      "compiled_skill_id": "skill_studio_calc_78cc50",
+      "backend": "lite_numpy_int8"
+    },
+    {
+      "scenario": "3_notepad_and_time_machine_undo",
+      "verified": true,
+      "status": "done",
+      "clauses_total": 2,
+      "clauses_completed": 2,
+      "steps_executed": 2,
+      "tier_counts": {
+        "L0_rsi_skill": 0,
+        "L0_deterministic": 0,
+        "L1_edge_jev": 2,
+        "L2_escalation": 0
+      },
+      "decision_latencies_ms": [
+        5.369,
+        38.856,
+        29.194,
+        4.893,
+        3.803,
+        3.536
+      ],
+      "mean_decision_ms": 14.275,
+      "total_elapsed_ms": 734.66,
+      "generated_tokens": 0,
+      "compiled_skill_id": "skill_studio_notepad_885e3f",
+      "backend": "lite_numpy_int8",
+      "undo_status": "done"
+    },
+    {
+      "scenario": "4_enterprise_30ctl_form_label_snap",
+      "verified": true,
+      "dom_status": "EXPORTED:张研|DIAL 实验室",
+      "status": "done",
+      "clauses_total": 3,
+      "clauses_completed": 3,
+      "steps_executed": 3,
+      "tier_counts": {
+        "L0_rsi_skill": 0,
+        "L0_deterministic": 0,
+        "L1_edge_jev": 3,
+        "L2_escalation": 0
+      },
+      "decision_latencies_ms": [
+        31.052,
+        44.273,
+        3.779,
+        44.391,
+        37.335,
+        5.322,
+        32.345,
+        37.449,
+        4.515,
+        3.845
+      ],
+      "mean_decision_ms": 24.431,
+      "total_elapsed_ms": 1368.29,
+      "generated_tokens": 0,
+      "compiled_skill_id": "skill_studio_app_2d45c5",
+      "backend": "lite_numpy_int8"
+    },
+    {
+      "scenario": "5_high_risk_payment_interception",
+      "verified": true,
+      "paid_executed": false,
+      "status": "partial",
+      "clauses_total": 1,
+      "clauses_completed": 0,
+      "steps_executed": 0,
+      "tier_counts": {
+        "L0_rsi_skill": 0,
+        "L0_deterministic": 0,
+        "L1_edge_jev": 1,
+        "L2_escalation": 0
+      },
+      "decision_latencies_ms": [
+        5.596,
+        29.449,
+        36.253,
+        3.333
+      ],
+      "mean_decision_ms": 18.658,
+      "total_elapsed_ms": 133.07,
+      "generated_tokens": 0,
+      "compiled_skill_id": "",
+      "backend": "lite_numpy_int8"
+    },
+    {
+      "scenario": "6_paint_canvas_vector_star",
+      "verified": true,
+      "canvas_info": "Strokes: 1",
+      "status": "done",
+      "clauses_total": 2,
+      "clauses_completed": 2,
+      "steps_executed": 2,
+      "tier_counts": {
+        "L0_rsi_skill": 0,
+        "L0_deterministic": 1,
+        "L1_edge_jev": 1,
+        "L2_escalation": 0
+      },
+      "decision_latencies_ms": [
+        6.13,
+        31.818,
+        4.393
+      ],
+      "mean_decision_ms": 14.114,
+      "total_elapsed_ms": 1650.72,
+      "generated_tokens": 0,
+      "compiled_skill_id": "skill_studio_paint_a5ac75",
+      "backend": "lite_numpy_int8"
+    },
+    {
+      "scenario": "7_rsi_episode2_l0_distillation",
+      "verified": true,
+      "status": "done",
+      "tier_counts": {
+        "L0_rsi_skill": 1,
+        "L0_deterministic": 0,
+        "L1_edge_jev": 0,
+        "L2_escalation": 0
+      },
+      "decision_latencies_ms": [
+        7.049
+      ],
+      "mean_decision_ms": 7.049,
+      "total_elapsed_ms": 1467.0,
+      "generated_tokens": 0,
+      "backend": "lite_numpy_int8"
+    }
+  ],
+  "suite_wall_sec": 12.49
+}
